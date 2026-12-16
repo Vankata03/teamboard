@@ -15,6 +15,7 @@ export function ShortcutsDialog() {
     [`${ALT}1 – ${ALT}9`, "Open the first to ninth project"],
     [`${MOD}${IS_MAC ? "⌥" : "Alt+"}← / →`, "Previous or next project"],
     [`${MOD}S`, "Hide or show the sidebar"],
+    [`${IS_MAC ? "⇧⌘" : "Ctrl+Shift+"}T`, "Edit the project's theme"],
     [`${MOD},`, "Settings"],
     [`${MOD}/`, "Keyboard shortcuts"],
     [`${MOD}B / ${MOD}I`, "Bold or italic in notes"],

@@ -585,6 +585,103 @@ async function shoot(page, name) {
     await settings.getByRole("button", { name: "Done" }).click();
   });
 
+  // The project's theme as stored; `projects` doesn't print it, an export does.
+  const storedTheme = (key) => {
+    const { theme_colors, theme_mode, theme_intensity, theme_grain } = ob(store, "export", "--project", key).projects[0];
+    return { theme_colors, theme_mode, theme_intensity, theme_grain };
+  };
+
+  await check("the project theme tints the sidebar and window", async () => {
+    await page.keyboard.press("Escape");
+    const background = await page.locator(".window").evaluate((element) => element.style.background);
+    expect(background.includes("linear-gradient"), `window background: ${background.slice(0, 80)}`);
+    const wash = await page.locator(".page").evaluate((element) => element.style.background);
+    expect(wash.includes("linear-gradient"), `page background: ${wash.slice(0, 80)}`);
+  });
+
+  await check("the theme editor previews live and saves on close", async () => {
+    const before = storedTheme("OB");
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit theme…" }).click();
+    const editor = page.getByRole("dialog", { name: "Project theme" });
+    await editor.waitFor();
+    await editor.getByRole("radio", { name: "Dark sidebar" }).click();
+    await page.locator(".sidebar.scheme-dark").waitFor({ timeout: 2000 });
+    expect(storedTheme("OB").theme_mode === before.theme_mode, "the mode was saved before the editor closed");
+    await editor.getByRole("button", { name: "#46A758" }).click();
+    if ((await editor.getByRole("button", { name: "Add a color" }).isEnabled())) await editor.getByRole("button", { name: "Add a color" }).click();
+    // Drag the big handle a little: the whole set turns with it.
+    const handle = editor.locator(".theme-handle").first();
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 20, box.y + box.height / 2 + 10, { steps: 5 });
+    await page.mouse.up();
+    const intensity = editor.getByRole("slider", { name: "Intensity" });
+    await intensity.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.press("ArrowLeft");
+    const grain = editor.getByRole("slider", { name: "Grain" });
+    await grain.focus();
+    await page.keyboard.press("Home");
+    for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowRight");
+    expect((await grain.getAttribute("aria-valuenow")) === "40", `grain shows ${await grain.getAttribute("aria-valuenow")}`);
+    await sleep(200);
+    await shoot(page, "theme-editor");
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    await sleep(500);
+    const after = storedTheme("OB");
+    expect(after.theme_mode === "dark", `mode ${after.theme_mode}`);
+    expect(after.theme_intensity === 90 && after.theme_grain === 40, `intensity ${after.theme_intensity}, grain ${after.theme_grain}`);
+    expect(after.theme_colors.length >= 2 && after.theme_colors.length <= 3 && after.theme_colors[0] !== "#46A758", `colors ${after.theme_colors}`);
+    await shoot(page, "themed-board");
+  });
+
+  await check("Edit theme from Project Settings, and No color turns the tint off", async () => {
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    await page.getByRole("dialog", { name: "Project settings" }).getByRole("button", { name: "Edit theme…" }).click();
+    const editor = page.getByRole("dialog", { name: "Project theme" });
+    await editor.waitFor();
+    await editor.getByRole("button", { name: "More colors" }).click();
+    await editor.getByRole("button", { name: "More colors" }).click();
+    await editor.getByRole("button", { name: "No color" }).click();
+    // The Dark sidebar keeps a dark background, without the tint.
+    const background = await page.locator(".window").evaluate((element) => element.style.background);
+    expect(!background.includes("gradient") && (await page.locator(".sidebar.scheme-dark").count()) === 1, `window background with no color: ${background.slice(0, 80)}`);
+    await shoot(page, "theme-no-color");
+    // A swatch brings the tint back at half intensity.
+    await editor.getByRole("button", { name: "Previous colors" }).click();
+    await editor.getByRole("button", { name: "Previous colors" }).click();
+    await editor.getByRole("button", { name: "#8E4EC6" }).click();
+    await editor.getByRole("radio", { name: "Follow the system" }).click();
+    // A click outside closes and saves, like the Mac popover.
+    const sidebar = await page.locator(".sidebar").boundingBox();
+    await page.mouse.click(sidebar.x + sidebar.width / 2, sidebar.y + sidebar.height - 90);
+    await editor.waitFor({ state: "detached" });
+    await sleep(500);
+    const after = storedTheme("OB");
+    expect(after.theme_intensity === 50 && after.theme_mode === "auto" && after.theme_colors[0] === "#8E4EC6", `${JSON.stringify(after)}`);
+  });
+
+  await check("Settings choose where the project theme tints", async () => {
+    const styles = () => page.evaluate(() => [document.querySelector(".window").style.background, document.querySelector(".page").style.background]);
+    await page.keyboard.press("Control+,");
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const scope = settings.getByLabel("Project theme");
+    await scope.selectOption("sidebar");
+    let [window, wash] = await styles();
+    expect(window.includes("gradient") && wash === "", `sidebar only: window ${window.slice(0, 40)}, page ${wash.slice(0, 40)}`);
+    await scope.selectOption("off");
+    [window, wash] = await styles();
+    expect(window === "" && wash === "", `off: window ${window.slice(0, 40)}, page ${wash.slice(0, 40)}`);
+    await scope.selectOption("window");
+    [window, wash] = await styles();
+    expect(window.includes("gradient") && wash.includes("gradient"), "sidebar and window: no tint");
+    await settings.getByRole("button", { name: "Done" }).click();
+  });
+
   await check("Overview counts the project's work items", async () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+1");

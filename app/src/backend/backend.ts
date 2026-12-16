@@ -43,6 +43,8 @@ export interface Backend {
   createProject(name: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<Project>;
   setProjectArchived(id: string, archived: boolean): Promise<Project>;
+  /** Saves name, key, notes, icon, color and theme as given. */
+  updateProject(project: Project): Promise<Project>;
   deleteProject(id: string): Promise<void>;
   /** The linked Git working tree, or null. */
   projectRepository(projectId: string): Promise<string | null>;
@@ -208,6 +210,9 @@ export class TauriBackend implements Backend {
   }
   setProjectArchived(id: string, archived: boolean) {
     return this.call<Project>("set_project_archived", { id, archived });
+  }
+  updateProject(project: Project) {
+    return this.call<Project>("update_project", { project });
   }
   async deleteProject(id: string) {
     await this.call("delete_project", { id });

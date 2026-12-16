@@ -52,8 +52,18 @@ export interface Project {
   color: string;
   notes: string;
   icon: string;
+  /** Up to three `#RRGGBB` gradient colors; none uses the project color. */
+  theme_colors?: string[];
+  theme_mode?: ThemeMode;
+  /** 0 to 100. */
+  theme_intensity?: number;
+  /** 0 to 100. */
+  theme_grain?: number;
   [field: string]: unknown;
 }
+
+/** A project theme's sidebar: follow the system, or always light or dark. */
+export type ThemeMode = "auto" | "light" | "dark";
 
 export interface Lane {
   id: string;

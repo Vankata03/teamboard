@@ -541,6 +541,28 @@ mod tests {
     }
 
     #[test]
+    fn saves_a_project_theme() {
+        let store = store();
+        let mut project = ok(call(&store, "create_project", &json!({ "name": "Website" })));
+        project["theme_colors"] = json!(["#0090ff", " #8e4ec6 "]);
+        project["theme_mode"] = json!("light");
+        project["theme_intensity"] = json!(130);
+        project["theme_grain"] = json!(25);
+        let saved = ok(call(&store, "update_project", &json!({ "project": project })));
+        assert_eq!(saved["theme_colors"], json!(["#0090FF", "#8E4EC6"]));
+        assert_eq!(
+            (saved["theme_mode"].clone(), saved["theme_intensity"].clone(), saved["theme_grain"].clone()),
+            (json!("light"), json!(100), json!(25))
+        );
+        let listed = ok(call(&store, "projects", &json!({ "include_archived": false })));
+        assert_eq!(listed[0]["theme_colors"], saved["theme_colors"]);
+
+        project["theme_colors"] = json!(["#000000", "#111111", "#222222", "#333333"]);
+        let refused = call(&store, "update_project", &json!({ "project": project }));
+        assert!(refused["error"]["message"].as_str().is_some_and(|m| m.contains("at most 3 colors")), "{refused}");
+    }
+
+    #[test]
     fn reports_store_errors_by_kind() {
         let store = store();
         let answer = call(&store, "delete_task", &json!({ "id": "missing" }));
