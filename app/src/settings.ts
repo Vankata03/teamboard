@@ -1,0 +1,51 @@
+// App settings, kept on this computer (the web view's storage): how the app looks and asks.
+// Data settings live in the store; these never sync.
+
+export type Appearance = "system" | "light" | "dark";
+
+export interface Settings {
+  appearance: Appearance;
+  /** A color token; the default is the app's indigo. */
+  accent: string;
+  /** Ask before deleting a work item for good (archived items always ask). */
+  confirmDelete: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true };
+
+export const ACCENTS: { token: string; light: string; dark: string }[] = [
+  { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },
+  { token: "blue", light: "#0b7ad8", dark: "#5eb1ff" },
+  { token: "teal", light: "#0f8f80", dark: "#3fd0bd" },
+  { token: "green", light: "#2b8a57", dark: "#5bd394" },
+  { token: "orange", light: "#d35a0c", dark: "#ff9a56" },
+  { token: "pink", light: "#c43a91", dark: "#f17cc6" },
+  { token: "purple", light: "#7d43b5", dark: "#b88ae6" },
+  { token: "red", light: "#d23b40", dark: "#ff7a7e" },
+];
+
+export function loadSettings(): Settings {
+  try {
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("openboard.settings") ?? "{}") };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSettings(settings: Settings) {
+  try {
+    localStorage.setItem("openboard.settings", JSON.stringify(settings));
+  } catch {
+    // A setting that isn't kept is no reason to fail.
+  }
+}
+
+/** Puts the appearance and accent on the page: `data-theme` and the accent variables. */
+export function applySettings(settings: Settings) {
+  const root = document.documentElement;
+  if (settings.appearance === "system") delete root.dataset.theme;
+  else root.dataset.theme = settings.appearance;
+  const accent = ACCENTS.find((each) => each.token === settings.accent) ?? ACCENTS[0];
+  root.style.setProperty("--accent-light", accent.light);
+  root.style.setProperty("--accent-dark", accent.dark);
+}

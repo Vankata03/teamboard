@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { Backend, TauriBackend, TauriWorkspaces, Workspaces } from "./backend/backend";
-import { Label, Lane, Module, Project, Task, TaskStatus, WorkspaceList } from "./backend/types";
+import { Backend, DataFiles, TauriBackend, TauriDataFiles, TauriWorkspaces, Workspaces } from "./backend/backend";
+import { Label, Lane, Module, Priority, Project, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
 // App state, like the Mac app's AppModel: the loaded arrays are written only here, and every store
@@ -24,6 +25,18 @@ export interface Prompt {
   submit(value: string): Promise<void>;
 }
 
+/** What the New Work Item sheet creates. */
+export interface TaskDraft {
+  laneId: string;
+  title: string;
+  notes: string;
+  priority: Priority;
+  kind: TaskKind;
+  moduleId: string | null;
+  labelIds: string[];
+  dueDate: string | null;
+}
+
 /** A question before something that can't be taken back easily. */
 export interface Confirm {
   kind: "confirm";
@@ -42,6 +55,14 @@ export type Presentation =
   | { kind: "manageProjects" }
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }
+  | { kind: "settings" }
+  /** The New Work Item sheet, starting in a lane when one is given. */
+  | { kind: "newTask"; laneId?: string }
+  /** A work item's right-click menu, at a point in the window. */
+  | { kind: "taskMenu"; taskId: string; x: number; y: number }
+  /** Merge or Replace for the export file at `path`. */
+  | { kind: "importChoice"; path: string }
+  | { kind: "message"; title: string; message: string }
   | Prompt
   | Confirm;
 
@@ -57,6 +78,9 @@ interface State {
   /** The open project's archived work items, loaded while the Archived view shows. */
   archived: Task[];
   selectedId: string | null;
+  /** Items an unfinished item blocks, in the open project. */
+  blocked: string[];
+  settings: Settings;
   display: Display;
   filters: Filters;
   presentation: Presentation;
@@ -74,8 +98,15 @@ interface State {
   select(id: string | null): void;
   present(presentation: Presentation): void;
   setDisplay(display: Display): void;
+  setSettings(settings: Settings): void;
+  /** Creates a work item from the sheet; false when the store refused it. */
+  createTaskFrom(draft: TaskDraft): Promise<boolean>;
+  exportData(projectId: string | null): Promise<void>;
+  importData(): Promise<void>;
+  finishImport(path: string, mode: "merge" | "replace"): Promise<void>;
   setFilters(filters: Filters): void;
-  createTask(): Promise<void>;
+  /** Opens the New Work Item sheet. */
+  createTask(laneId?: string): void;
   moveTask(id: string, laneId: string, index: number): Promise<void>;
   /**
    * Changes some fields of a work item. The change shows at once and builds on the newest copy, so
@@ -115,6 +146,7 @@ function pendingFields(now: Task, sent: Task): Partial<Task> {
   return Object.fromEntries(Object.entries(now).filter(([field, value]) => value !== sent[field]));
 }
 export const workspaces: Workspaces = new TauriWorkspaces();
+export const dataFiles: DataFiles = new TauriDataFiles();
 
 const remembered = {
   project: (): string | null => read("project"),
@@ -184,6 +216,12 @@ export const useModel = create<State>((set, get) => {
     view: remembered.view(),
     archived: [],
     selectedId: null,
+    blocked: [],
+    settings: (() => {
+      const settings = loadSettings();
+      applySettings(settings);
+      return settings;
+    })(),
     display: remembered.display(),
     filters: NO_FILTERS,
     presentation: null,
@@ -221,13 +259,20 @@ export const useModel = create<State>((set, get) => {
           set({ projects, version });
           return;
         }
-        const [lanes, tasks, labels, modules] = await Promise.all([backend.lanes(id), backend.tasks(id), backend.labels(id), backend.modules(id)]);
+        const [lanes, tasks, labels, modules, blocked] = await Promise.all([
+          backend.lanes(id),
+          backend.tasks(id),
+          backend.labels(id),
+          backend.modules(id),
+          backend.blockedTaskIds(id),
+        ]);
         const archived = get().view === "archived" ? await backend.archivedTasks(id) : [];
         set({
           archived,
           projects,
           lanes: [...lanes].sort((a, b) => a.sort_order - b.sort_order),
           tasks,
+          blocked,
           labels: [...labels].sort((a, b) => a.sort_order - b.sort_order),
           modules: [...modules].sort((a, b) => a.sort_order - b.sort_order),
           version,
@@ -257,16 +302,63 @@ export const useModel = create<State>((set, get) => {
       set({ display });
     },
     setFilters: (filters) => set({ filters }),
+    setSettings: (settings) => {
+      saveSettings(settings);
+      applySettings(settings);
+      set({ settings });
+    },
 
-    createTask: () =>
+    createTaskFrom: async (draft) => {
+      const created = await attempt(async () => {
+        const task = await backend.createTask(draft.laneId, draft.title, true);
+        await backend.updateTask({
+          ...task,
+          notes: draft.notes,
+          priority: draft.priority,
+          kind: draft.kind,
+          module_id: draft.moduleId,
+          due_date: draft.dueDate,
+        });
+        if (draft.labelIds.length) await backend.setTaskLabels(task.id, draft.labelIds);
+        return task;
+      });
+      await get().reload();
+      return created !== undefined;
+    },
+
+    exportData: (projectId) =>
       attempt(async () => {
-        const { lanes } = get();
-        const lane = lanes.find((l) => l.status === "todo") ?? lanes[0];
-        if (!lane) return;
-        const task = await backend.createTask(lane.id, "New work item", true);
-        await get().reload();
-        set({ selectedId: task.id });
+        const project = get().projects.find((p) => p.id === projectId);
+        const day = new Date().toISOString().slice(0, 10);
+        const suggested = project ? `OpenBoard ${project.name} ${day}.json` : `OpenBoard ${day}.json`;
+        const path = await dataFiles.exportFile(projectId, suggested);
+        if (path) set({ presentation: { kind: "message", title: "Exported", message: `Saved to ${path}` } });
       }).then(() => undefined),
+
+    importData: () =>
+      attempt(async () => {
+        const path = await dataFiles.pickImportFile();
+        if (path) set({ presentation: { kind: "importChoice", path } });
+      }).then(() => undefined),
+
+    finishImport: (path, mode) =>
+      attempt(async () => {
+        const summary = await dataFiles.importFile(path, mode);
+        set({ projectId: null });
+        await loadWorkspace();
+        const counts = `${summary.projects} project${summary.projects === 1 ? "" : "s"} and ${summary.tasks} work item${summary.tasks === 1 ? "" : "s"}`;
+        set({
+          presentation: {
+            kind: "message",
+            title: "Imported",
+            message: summary.backup ? `Imported ${counts}. The data it replaced is saved in ${summary.backup}.` : `Imported ${counts}.`,
+          },
+        });
+      }).then(() => undefined),
+
+    createTask: (laneId) => {
+      if (get().projectId) set({ presentation: { kind: "newTask", laneId } });
+    },
 
     moveTask: (id, laneId, index) =>
       attempt(async () => {
@@ -312,6 +404,16 @@ export const useModel = create<State>((set, get) => {
       }).then(() => undefined),
 
     deleteTask: (task) => {
+      const remove = async () => {
+        await attempt(() => backend.deleteTask(task.id));
+        if (get().selectedId === task.id) set({ selectedId: null });
+        await get().reload();
+      };
+      // Archived items always ask: they are on their way out, and nothing else shows them.
+      if (!get().settings.confirmDelete && !task.archived_at) {
+        remove();
+        return;
+      }
       const key = get().projects.find((p) => p.id === task.project_id)?.key ?? "";
       set({
         presentation: {
@@ -319,11 +421,7 @@ export const useModel = create<State>((set, get) => {
           title: `Delete ${key}-${task.number}?`,
           message: "It is deleted for good, with its History. Archive keeps it out of sight instead.",
           action: "Delete",
-          confirm: async () => {
-            await attempt(() => backend.deleteTask(task.id));
-            if (get().selectedId === task.id) set({ selectedId: null });
-            await get().reload();
-          },
+          confirm: remove,
         },
       });
     },

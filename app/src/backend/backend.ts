@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Label, Lane, Module, Project, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Project, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -57,6 +57,22 @@ export interface Backend {
   deleteLane(id: string, moveTasksTo: string): Promise<void>;
 
   search(query: string, limit: number): Promise<SearchResults>;
+
+  /** Links that start or end at the item. */
+  itemLinks(taskId: string): Promise<ItemLink[]>;
+  /** `target` is a work item id for `blocks` and `relates`, a URL or path for `evidence`. */
+  createItemLink(sourceId: string, kind: LinkKind, target: string): Promise<ItemLink>;
+  deleteItemLink(id: string): Promise<void>;
+  /** Items in the project an unfinished item blocks. */
+  blockedTaskIds(projectId: string): Promise<string[]>;
+}
+
+/** Export and import through files the user picks: the desktop app's own, like `Workspaces`. */
+export interface DataFiles {
+  /** All data (no project) or one project; the saved path, or null when the user cancelled. */
+  exportFile(projectId: string | null, suggested: string): Promise<string | null>;
+  pickImportFile(): Promise<string | null>;
+  importFile(path: string, mode: "merge" | "replace"): Promise<ImportSummary>;
 }
 
 /** The desktop app's workspaces. The browser has one workspace, its server's, and no such list. */
@@ -192,6 +208,37 @@ export class TauriBackend implements Backend {
 
   search(query: string, limit: number) {
     return this.call<SearchResults>("search", { query, limit });
+  }
+
+  itemLinks(taskId: string) {
+    return this.call<ItemLink[]>("item_links", { task_id: taskId });
+  }
+  createItemLink(sourceId: string, kind: LinkKind, target: string) {
+    const evidence = kind === "evidence";
+    return this.call<ItemLink>("create_item_link", {
+      source_item: sourceId,
+      kind,
+      target_item: evidence ? null : target,
+      target_ref: evidence ? target : null,
+    });
+  }
+  async deleteItemLink(id: string) {
+    await this.call("delete_item_link", { id });
+  }
+  blockedTaskIds(projectId: string) {
+    return this.call<string[]>("blocked_task_ids", { project_id: projectId });
+  }
+}
+
+export class TauriDataFiles implements DataFiles {
+  exportFile(projectId: string | null, suggested: string) {
+    return command<string | null>("export_file", { projectId, suggested });
+  }
+  pickImportFile() {
+    return command<string | null>("pick_import_file", {});
+  }
+  importFile(path: string, mode: "merge" | "replace") {
+    return command<ImportSummary>("import_file", { path, mode });
   }
 }
 

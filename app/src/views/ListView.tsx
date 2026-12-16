@@ -11,10 +11,11 @@ interface ListProps {
   display: Display;
   selectedId: string | null;
   onSelect(task: Task): void;
+  onMenu(task: Task, x: number, y: number): void;
 }
 
 /** The work items as rows, grouped by lane in board order. */
-export function ListView({ project, lanes, tasks, labels, modules, display, selectedId, onSelect }: ListProps) {
+export function ListView({ project, lanes, tasks, labels, modules, display, selectedId, onSelect, onMenu }: ListProps) {
   return (
     <div className={`list density-${display.density}`}>
       {lanes.map((lane) => {
@@ -27,7 +28,12 @@ export function ListView({ project, lanes, tasks, labels, modules, display, sele
               <span className="lane-count">{rows.length}</span>
             </header>
             {rows.map((task) => (
-              <button key={task.id} className={`list-row${task.id === selectedId ? " selected" : ""}`} onClick={() => onSelect(task)}>
+              <button key={task.id} className={`list-row${task.id === selectedId ? " selected" : ""}`} onClick={() => onSelect(task)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  onMenu(task, event.clientX, event.clientY);
+                }}
+              >
                 <span className="card-id">
                   {project.key}-{task.number}
                 </span>

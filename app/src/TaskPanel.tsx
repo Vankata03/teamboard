@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
 import { today } from "./display";
+import { Links } from "./components/Links";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
 import { backend, useModel } from "./model";
 
@@ -84,7 +85,7 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
           </button>
         ))}
       </div>
-      {tab === "history" && <History taskId={task.id} version={version} />}
+      {tab === "history" && <History task={task} version={version} />}
       <div className="properties" hidden={tab !== "details"}>
         <label className="property">
           <span>Status</span>
@@ -185,6 +186,9 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         )}
       </div>
       <div hidden={tab !== "details"}>
+        <Links task={task} projectKey={projectKey} />
+      </div>
+      <div hidden={tab !== "details"}>
         <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />
       </div>
     </aside>
@@ -192,7 +196,9 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
 }
 
 /** The item's History, newest first. Each entry can set its value back, as a new edit. */
-function History({ taskId, version }: { taskId: string; version: number | null }) {
+/** Refetched when another connection writes (`version`) or this item changes (a new `task`). */
+function History({ task, version }: { task: Task; version: number | null }) {
+  const taskId = task.id;
   const [changes, setChanges] = useState<TaskChange[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<number | null>(null);
@@ -206,7 +212,7 @@ function History({ taskId, version }: { taskId: string; version: number | null }
     return () => {
       current = false;
     };
-  }, [taskId, version]);
+  }, [task, version]);
 
   const restore = async (seq: number) => {
     setRestoring(seq);

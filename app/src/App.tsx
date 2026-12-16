@@ -1,11 +1,14 @@
 import { useEffect } from "react";
 import { Board } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
+import { NewTaskSheet } from "./components/NewTaskSheet";
 import { ManageProjectsDialog, ModuleDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { TaskMenu } from "./components/TaskMenu";
 import { filtering, storeIndex, visibleTasks } from "./display";
 import { LabelsView } from "./views/LabelsView";
 import { ModulesView } from "./views/ModulesView";
-import { ConfirmDialog, PromptDialog } from "./components/Dialogs";
+import { ConfirmDialog, ImportChoiceDialog, MessageDialog, PromptDialog } from "./components/Dialogs";
 import { Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
 import { isMod, MOD } from "./platform";
@@ -17,7 +20,7 @@ import { ListView } from "./views/ListView";
 
 export default function App() {
   const model = useModel();
-  const { workspaces, projects, projectId, lanes, tasks, labels, modules, display, filters, view, selectedId, presentation, error } = model;
+  const { workspaces, projects, projectId, lanes, tasks, labels, modules, blocked, display, filters, view, selectedId, presentation, error } = model;
 
   useEffect(() => {
     useModel.getState().start();
@@ -40,6 +43,7 @@ export default function App() {
   const boardLanes = display.backlog ? lanes : lanes.filter((lane) => lane.status !== "backlog");
   const scope = modules.find((m) => m.id === filters.module);
   // The board reports a drop as the lane's shown order; the store wants an index in the whole lane.
+  const menu = (task: { id: string }, x: number, y: number) => model.present({ kind: "taskMenu", taskId: task.id, x, y });
   const move = (id: string, laneId: string, order: string[]) => {
     const all = tasks.filter((task) => task.lane_id === laneId).sort((a, b) => a.sort_order - b.sort_order).map((task) => task.id);
     model.moveTask(id, laneId, storeIndex(id, order, all));
@@ -62,6 +66,11 @@ export default function App() {
           </button>
         ))}
         {projects.length === 0 && <div className="empty">No projects in {current?.name ?? "this workspace"} yet.</div>}
+        <div className="sidebar-footer">
+          <button className="button small" title={`Settings (${MOD},)`} onClick={() => model.present({ kind: "settings" })}>
+            Settings
+          </button>
+        </div>
       </nav>
       <main className="page">
         <header className="page-header">
@@ -96,7 +105,7 @@ export default function App() {
                   <DisplayMenu />
                 </>
               )}
-              <button className="button" onClick={model.createTask} title={`New work item (${MOD}N)`}>
+              <button className="button" onClick={() => model.createTask()} title={`New work item (${MOD}N)`}>
                 New work item
               </button>
               <Menu
@@ -111,6 +120,7 @@ export default function App() {
                   { label: "New module…", run: () => model.present({ kind: "module" }) },
                   null,
                   { label: "Project settings…", run: () => model.present({ kind: "projectSettings" }) },
+                  { label: "Export project…", run: () => model.exportData(project.id) },
                   { label: "Rename project…", run: model.renameProject },
                   { label: "Manage projects…", run: () => model.present({ kind: "manageProjects" }) },
                   { label: "Archive project…", destructive: true, run: model.archiveProject },
@@ -134,6 +144,8 @@ export default function App() {
               labels={labels}
               modules={modules}
               display={display}
+              blocked={blocked}
+              onMenu={menu}
               filtered={filtering(filters)}
               selectedId={selectedId ?? undefined}
               onSelect={(task) => model.select(task.id)}
@@ -146,7 +158,7 @@ export default function App() {
           ) : view === "labels" ? (
             <LabelsView />
           ) : (
-            <ListView project={project} lanes={lanes} tasks={shown} labels={labels} modules={modules} display={display} selectedId={selectedId} onSelect={(task) => model.select(task.id)} />
+            <ListView project={project} lanes={lanes} tasks={shown} labels={labels} modules={modules} display={display} selectedId={selectedId} onSelect={(task) => model.select(task.id)} onMenu={menu} />
           ))}
       </main>
       {selected && project && <TaskPanel key={selected.id} task={selected} projectKey={project.key} />}
@@ -156,6 +168,11 @@ export default function App() {
       {presentation?.kind === "projectSettings" && <ProjectSettingsDialog />}
       {presentation?.kind === "manageProjects" && <ManageProjectsDialog />}
       {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
+      {presentation?.kind === "settings" && <SettingsDialog />}
+      {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
+      {presentation?.kind === "taskMenu" && <TaskMenu taskId={presentation.taskId} x={presentation.x} y={presentation.y} />}
+      {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
+      {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
     </div>
   );
 }
@@ -195,7 +212,8 @@ function shortcuts(event: KeyboardEvent) {
   const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable=true], .cm-editor");
   if (isMod(event) && !event.shiftKey && !event.altKey) {
     const key = event.key.toLowerCase();
-    if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });
+    if (key === ",") model.present({ kind: "settings" });
+    else if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });
     else if (key === "n" && model.workspaces?.current && model.projectId) model.createTask();
     else if (key >= "1" && key <= String(TABS.length)) model.setView(TABS[Number(key) - 1].view);
     else return;

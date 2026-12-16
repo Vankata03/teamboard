@@ -1,8 +1,10 @@
 //! The desktop shell. The front end reaches the open workspace's store through one command,
 //! `store_call`, which runs a store method by name with JSON arguments over the same JSON bridge
 //! the Windows app uses (`openboard_core::ffi::call`), so every rule stays in the core. The
-//! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`).
+//! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
+//! `import_file` move data through files the user picks (`files.rs`).
 
+mod files;
 mod workspaces;
 
 use std::path::{Path, PathBuf};
@@ -50,8 +52,12 @@ impl App {
     }
 
     fn store(&self) -> Result<Arc<ProjectStore>, String> {
+        Ok(self.current()?.1)
+    }
+
+    fn current(&self) -> Result<(Workspace, Arc<ProjectStore>), String> {
         let open = self.open.lock().map_err(|_| "the app's state is broken")?;
-        open.as_ref().map(|(_, store)| store.clone()).ok_or_else(|| "No workspace is open.".into())
+        open.clone().ok_or_else(|| "No workspace is open.".into())
     }
 }
 
@@ -111,6 +117,42 @@ async fn store_call(app: State<'_, App>, method: String, args: Value) -> Result<
         .map_err(|error| error.to_string())
 }
 
+/// Asks where to save, then writes all data or one project there. `None` when the user cancelled.
+#[tauri::command]
+async fn export_file(
+    handle: tauri::AppHandle,
+    app: State<'_, App>,
+    project_id: Option<String>,
+    suggested: String,
+) -> Result<Option<String>, String> {
+    let store = app.store()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = files::save_path(&handle, &suggested) else { return Ok(None) };
+        files::export(&store, project_id, &path)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Asks for an export file to import. `None` when the user cancelled.
+#[tauri::command]
+async fn pick_import_file(handle: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || files::open_path(&handle).map(|path| path.display().to_string()))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Imports the file in `mode` (`merge` or `replace`); the answer counts what came in and names the
+/// backup a replace made.
+#[tauri::command]
+async fn import_file(app: State<'_, App>, path: String, mode: String) -> Result<Value, String> {
+    let (workspace, store) = app.current()?;
+    tauri::async_runtime::spawn_blocking(move || files::import(&store, &workspace.path, Path::new(&path), &mode))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let default_store = openboard_core::cli::default_store_path();
@@ -127,12 +169,21 @@ pub fn run() {
         let _ = app.open(workspace);
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             open_window(app)?;
             Ok(())
         })
         .manage(app)
-        .invoke_handler(tauri::generate_handler![store_call, workspace_list, workspace_create_local, workspace_open])
+        .invoke_handler(tauri::generate_handler![
+            store_call,
+            workspace_list,
+            workspace_create_local,
+            workspace_open,
+            export_file,
+            pick_import_file,
+            import_file
+        ])
         .run(tauri::generate_context!())
         .expect("the app starts");
 }

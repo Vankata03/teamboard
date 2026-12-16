@@ -2,11 +2,11 @@ import { useState } from "react";
 import { Confirm, Prompt, useModel } from "../model";
 
 /** A modal over the window: Escape or a click outside closes it. */
-export function Modal({ title, children }: { title: string; children: React.ReactNode }) {
+export function Modal({ title, wide, children }: { title: string; wide?: boolean; children: React.ReactNode }) {
   const close = () => useModel.getState().present(null);
   return (
     <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()} onKeyDown={(event) => event.key === "Escape" && close()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`dialog${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {children}
       </div>
@@ -57,6 +57,48 @@ export function ConfirmDialog({ confirm }: { confirm: Confirm }) {
         </button>
         <button className="button destructive" disabled={busy} onClick={run}>
           {confirm.action}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Merge the export file into this workspace, or replace everything with it. */
+export function ImportChoiceDialog({ path }: { path: string }) {
+  const [busy, setBusy] = useState(false);
+  const finish = async (mode: "merge" | "replace") => {
+    setBusy(true);
+    await useModel.getState().finishImport(path, mode);
+    setBusy(false);
+  };
+  return (
+    <Modal title="Import">
+      <p className="dialog-message">
+        <code>{path}</code>
+      </p>
+      <p className="dialog-message">Merge adds the file's projects and work items and overwrites items with the same ID. Replace All deletes everything here first; the data it deletes is saved to a backup file.</p>
+      <div className="dialog-buttons">
+        <button className="button" onClick={() => useModel.getState().present(null)}>
+          Cancel
+        </button>
+        <button className="button destructive" disabled={busy} onClick={() => finish("replace")}>
+          Replace All
+        </button>
+        <button className="button prominent" autoFocus disabled={busy} onClick={() => finish("merge")}>
+          Merge
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function MessageDialog({ title, message }: { title: string; message: string }) {
+  return (
+    <Modal title={title}>
+      <p className="dialog-message">{message}</p>
+      <div className="dialog-buttons">
+        <button className="button prominent" autoFocus onClick={() => useModel.getState().present(null)}>
+          OK
         </button>
       </div>
     </Modal>

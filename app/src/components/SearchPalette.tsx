@@ -49,6 +49,11 @@ export function SearchPalette() {
       { key: "c-list", group: "Commands", title: "Show list", run: () => (close(), model.setView("list")) },
       { key: "c-archived", group: "Commands", title: "Show archived work items", run: () => (close(), model.setView("archived")) },
       { key: "c-lane", group: "Commands", title: "New lane", run: () => model.newLane() },
+      { key: "c-modules", group: "Commands", title: "Show modules", run: () => (close(), model.setView("modules")) },
+      { key: "c-labels", group: "Commands", title: "Show labels", run: () => (close(), model.setView("labels")) },
+      { key: "c-settings", group: "Commands", title: "Settings", detail: `${MOD},`, run: () => model.present({ kind: "settings" }) },
+      { key: "c-export", group: "Commands", title: "Export all data", run: () => (close(), model.exportData(null)) },
+      { key: "c-import", group: "Commands", title: "Import data", run: () => (close(), model.importData()) },
       { key: "c-workspace", group: "Commands", title: "Add workspace", run: () => model.present({ kind: "addWorkspace" }) },
     ].filter((row) => !words || words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)));
     if (!results) {

@@ -10,6 +10,20 @@ export type AgentSession = "" | "working" | "blocked" | "idle";
 export interface ImportSummary {
   projects: number;
   tasks: number;
+  /** Where a Replace import saved the data it deleted; null for Merge. */
+  backup: string | null;
+}
+
+export type LinkKind = "blocks" | "relates" | "evidence";
+
+/** A link between two work items (`blocks`, `relates`), or from one to a URL or path (`evidence`). */
+export interface ItemLink {
+  id: string;
+  source_item: string;
+  kind: LinkKind;
+  target_item: string | null;
+  target_ref: string | null;
+  created_at: number;
 }
 
 export interface Project {

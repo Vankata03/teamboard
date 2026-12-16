@@ -1,0 +1,156 @@
+import { useState } from "react";
+import { Priority, TaskKind } from "../backend/types";
+import { today } from "../display";
+import { MarkdownEditor } from "../editor/MarkdownEditor";
+import { TaskDraft, useModel } from "../model";
+import { Modal } from "./Dialogs";
+
+const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
+const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
+const title = (word: string) => word[0].toUpperCase() + word.slice(1);
+
+/**
+ * The New Work Item sheet: every field at once, created at the top of its lane. "Create more"
+ * keeps the sheet open, with the same lane and properties, for the next item.
+ */
+export function NewTaskSheet({ laneId }: { laneId?: string }) {
+  const { lanes, labels, modules, filters, createTaskFrom, present, error } = useModel();
+  const start = laneId ?? (lanes.find((lane) => lane.status === "todo") ?? lanes[0])?.id ?? "";
+  const blank = (): TaskDraft => ({
+    laneId: start,
+    title: "",
+    notes: "",
+    priority: "none",
+    kind: "task",
+    // An item made while the board shows one module belongs to it.
+    moduleId: filters.module && filters.module !== "none" ? filters.module : null,
+    labelIds: [],
+    dueDate: null,
+  });
+  const [draft, setDraft] = useState<TaskDraft>(blank);
+  const [more, setMore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A new editor for each item, so "Create more" starts with empty notes.
+  const [round, setRound] = useState(0);
+  const change = (patch: Partial<TaskDraft>) => setDraft({ ...draft, ...patch });
+
+  const create = async () => {
+    if (!draft.title.trim() || busy) return;
+    setBusy(true);
+    const created = await createTaskFrom({ ...draft, title: draft.title.trim() });
+    setBusy(false);
+    if (!created) return;
+    if (more) {
+      setDraft({ ...draft, title: "", notes: "" });
+      setRound(round + 1);
+    } else present(null);
+  };
+
+  return (
+    <Modal title="New work item" wide>
+      <input
+        className="sheet-title"
+        aria-label="Title"
+        placeholder="Title"
+        autoFocus
+        value={draft.title}
+        onChange={(event) => change({ title: event.target.value })}
+        onKeyDown={(event) => event.key === "Enter" && create()}
+      />
+      <div className="sheet-notes">
+        <MarkdownEditor key={round} value={draft.notes} placeholder="Notes" onChange={(notes) => setDraft((current) => ({ ...current, notes }))} />
+      </div>
+      <div className="sheet-properties">
+        <label className="field">
+          <span>Status</span>
+          <select value={draft.laneId} onChange={(event) => change({ laneId: event.target.value })}>
+            {lanes.map((lane) => (
+              <option key={lane.id} value={lane.id}>
+                {lane.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Priority</span>
+          <select value={draft.priority} onChange={(event) => change({ priority: event.target.value as Priority })}>
+            {PRIORITIES.map((priority) => (
+              <option key={priority} value={priority}>
+                {priority === "none" ? "No priority" : title(priority)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Type</span>
+          <select value={draft.kind} onChange={(event) => change({ kind: event.target.value as TaskKind })}>
+            {KINDS.map((kind) => (
+              <option key={kind} value={kind}>
+                {title(kind)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Module</span>
+          <select value={draft.moduleId ?? ""} onChange={(event) => change({ moduleId: event.target.value || null })}>
+            <option value="">No module</option>
+            {modules.map((module) => (
+              <option key={module.id} value={module.id}>
+                {module.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Due</span>
+          <input type="date" aria-label="Due date" value={draft.dueDate ?? ""} onChange={(event) => change({ dueDate: event.target.value || null })} />
+        </label>
+        <div className="field">
+          <span>Due presets</span>
+          <div className="preset-row">
+            <button className="button small" onClick={() => change({ dueDate: today() })}>
+              Today
+            </button>
+            <button className="button small" onClick={() => change({ dueDate: today(new Date(Date.now() + 86_400_000)) })}>
+              Tomorrow
+            </button>
+            <button className="button small" onClick={() => change({ dueDate: today(new Date(Date.now() + 7 * 86_400_000)) })}>
+              In a week
+            </button>
+          </div>
+        </div>
+      </div>
+      {labels.length > 0 && (
+        <div className="label-picker" role="group" aria-label="Labels">
+          {labels.map((label) => {
+            const on = draft.labelIds.includes(label.id);
+            return (
+              <button
+                key={label.id}
+                className={`chip label-chip color-${label.color}${on ? " on" : ""}`}
+                aria-pressed={on}
+                onClick={() => change({ labelIds: on ? draft.labelIds.filter((id) => id !== label.id) : [...draft.labelIds, label.id] })}
+              >
+                {label.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {error && <div className="error">{error}</div>}
+      <div className="dialog-buttons">
+        <label className="choice create-more">
+          <input type="checkbox" checked={more} onChange={() => setMore(!more)} />
+          Create more
+        </label>
+        <button className="button" onClick={() => present(null)}>
+          Cancel
+        </button>
+        <button className="button prominent" disabled={!draft.title.trim() || busy} onClick={create}>
+          Create
+        </button>
+      </div>
+    </Modal>
+  );
+}

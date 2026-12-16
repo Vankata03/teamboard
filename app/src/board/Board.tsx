@@ -40,6 +40,10 @@ interface BoardProps {
   labels: Label[];
   modules: Module[];
   display: Display;
+  /** Items an unfinished item blocks: their cards show a Blocked chip. */
+  blocked: string[];
+  /** Opens the item's right-click menu. */
+  onMenu(task: Task, x: number, y: number): void;
   /** True while filters hide some items: an empty lane then says nothing matches. */
   filtered: boolean;
   selectedId?: string;
@@ -48,8 +52,8 @@ interface BoardProps {
   onMove(taskId: string, laneId: string, shown: string[]): void;
 }
 
-export function Board({ project, lanes, tasks, labels, modules, display, filtered, selectedId, onSelect, onMove }: BoardProps) {
-  const chips = (task: Task) => <TaskChips task={task} labels={labels} modules={modules} display={display} />;
+export function Board({ project, lanes, tasks, labels, modules, display, blocked, onMenu, filtered, selectedId, onSelect, onMove }: BoardProps) {
+  const chips = (task: Task) => <TaskChips task={task} labels={labels} modules={modules} display={display} blocked={blocked.includes(task.id)} />;
   const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const [dragging, setDragging] = useState<{ id: string; columns: Columns } | null>(null);
   const columns = dragging?.columns ?? columnsOf(lanes, tasks);
@@ -105,7 +109,7 @@ export function Board({ project, lanes, tasks, labels, modules, display, filtere
           <Column key={lane.id} lane={lane} ids={columns[lane.id] ?? []} first={lane.id === boardLanes[0]?.id} last={lane.id === boardLanes[boardLanes.length - 1]?.id} filtered={filtered}>
             {(columns[lane.id] ?? []).map((id) => {
               const task = byId.get(id);
-              return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} chips={chips(task)} /> : null;
+              return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} onMenu={onMenu} chips={chips(task)} /> : null;
             })}
           </Column>
         ))}
@@ -125,6 +129,7 @@ function Column({ lane, ids, first, last, filtered, children }: { lane: Lane; id
         <span className={`state state-${lane.status}`} />
         <span className="lane-name">{lane.name}</span>
         <span className="lane-count">{ids.length}</span>
+        <NewInLane lane={lane} />
         <LaneMenu lane={lane} first={first} last={last} />
       </header>
       <SortableContext id={lane.id} items={ids} strategy={verticalListSortingStrategy}>
@@ -137,7 +142,16 @@ function Column({ lane, ids, first, last, filtered, children }: { lane: Lane; id
   );
 }
 
-function Card({ task, projectKey, selected, onSelect, chips }: { task: Task; projectKey: string; selected: boolean; onSelect(task: Task): void; chips: React.ReactNode }) {
+interface CardProps {
+  task: Task;
+  projectKey: string;
+  selected: boolean;
+  onSelect(task: Task): void;
+  onMenu(task: Task, x: number, y: number): void;
+  chips: React.ReactNode;
+}
+
+function Card({ task, projectKey, selected, onSelect, onMenu, chips }: CardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
   return (
     <div
@@ -146,6 +160,10 @@ function Card({ task, projectKey, selected, onSelect, chips }: { task: Task; pro
       {...attributes}
       {...listeners}
       onClick={() => onSelect(task)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu(task, event.clientX, event.clientY);
+      }}
     >
       <CardBody task={task} projectKey={projectKey} selected={selected} chips={chips} />
     </div>
@@ -161,6 +179,15 @@ function CardBody({ task, projectKey, selected, lifted, chips }: { task: Task; p
       <div className="card-title">{task.title}</div>
       <div className="card-meta">{chips}</div>
     </article>
+  );
+}
+
+function NewInLane({ lane }: { lane: Lane }) {
+  const createTask = useModel((state) => state.createTask);
+  return (
+    <button className="button icon small lane-add" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={() => createTask(lane.id)}>
+      +
+    </button>
   );
 }
 

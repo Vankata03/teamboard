@@ -2,7 +2,7 @@ import { Label, Module, Task } from "../backend/types";
 import { Display, shortDate, today } from "../display";
 
 /** The property chips under a card's title and at the end of a list row, as the Display menu chooses. */
-export function TaskChips({ task, labels, modules, display }: { task: Task; labels: Label[]; modules: Module[]; display: Display }) {
+export function TaskChips({ task, labels, modules, display, blocked }: { task: Task; labels: Label[]; modules: Module[]; display: Display; blocked?: boolean }) {
   const { fields } = display;
   const own = labels.filter((label) => task.label_ids.includes(label.id));
   const module = modules.find((m) => m.id === task.module_id);
@@ -10,6 +10,11 @@ export function TaskChips({ task, labels, modules, display }: { task: Task; labe
   return (
     <>
       <span className={`chip kind-${task.kind}`}>{task.kind}</span>
+      {blocked && (
+        <span className="chip blocked-chip" title="An unfinished work item blocks it">
+          Blocked
+        </span>
+      )}
       {fields.priority && task.priority !== "none" && <span className={`chip priority-${task.priority}`}>{task.priority}</span>}
       {fields.labels &&
         (own.length > 2 ? (

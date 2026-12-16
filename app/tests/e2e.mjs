@@ -10,7 +10,7 @@
 // Never touches the real store: APPDATA and OPENBOARD_STORE point into the output folder.
 
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -127,7 +127,9 @@ async function shoot(page, name) {
 {
   const store = join(out, "main", "store.sqlite");
   mkdirSync(join(out, "main"), { recursive: true });
-  const { page, stop } = await launch("main", { OPENBOARD_STORE: store });
+  // Export and import use this file in place of their dialogs.
+  const exchange = join(out, "main", "exchange.json");
+  const { page, stop } = await launch("main", { OPENBOARD_STORE: store, OPENBOARD_TEST_FILE: exchange });
   // The app creates the store; the command fills it while the app runs, which also checks live reload.
   for (let attempt = 0; attempt < 40 && !existsSync(store); attempt++) await sleep(250);
   run(["--store", store, "import", join(root, "samples/sample-data.json")]);
@@ -214,6 +216,21 @@ async function shoot(page, name) {
     await page.locator(".history-entry").first().waitFor({ timeout: 5000 });
     expect((await page.locator(".history-entry").count()) >= 2, "fewer than two entries");
     await shoot(page, "history");
+  });
+
+  await check("Restore this sets a History entry's value back", async () => {
+    // An entry brings back the value it set: move off Urgent, then restore the entry that set it.
+    await page.getByRole("tab", { name: "Details" }).click();
+    await page.locator(".property", { hasText: "Priority" }).locator("select").selectOption("low");
+    await sleep(500);
+    await page.getByRole("tab", { name: "History" }).click();
+    const entries = page.locator(".history-entry");
+    await entries.filter({ hasText: "→ Low" }).waitFor({ timeout: 5000 });
+    const before = await entries.count();
+    await entries.filter({ hasText: "→ Urgent" }).first().getByRole("button", { name: "Restore this" }).click();
+    await page.waitForFunction((count) => document.querySelectorAll(".history-entry").length > count, before, { timeout: 5000 });
+    const priority = ob(store, "show", "OB-8").priority;
+    expect(priority === "urgent", `priority is ${priority}`);
     await page.getByRole("tab", { name: "Details" }).click();
   });
 
@@ -317,11 +334,29 @@ async function shoot(page, name) {
     expect(!labels().includes("E2E renamed"), `labels are ${labels()}`);
   });
 
-  await check("delete a work item after confirming", async () => {
+  await check("the New Work Item sheet creates items, and Create more keeps it open", async () => {
     await page.keyboard.press("Control+1");
     await page.keyboard.press("Control+N");
+    const sheet = page.getByRole("dialog", { name: "New work item" });
+    await sheet.getByLabel("Title").fill("E2E sheet one");
+    await sheet.locator(".field", { hasText: "Priority" }).locator("select").selectOption("high");
+    await sheet.getByRole("button", { name: "Design" }).click();
+    await sheet.getByLabel("Create more").check();
+    await shoot(page, "new-task-sheet");
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Title"]')?.value === "");
+    await sheet.getByLabel("Title").fill("E2E sheet two");
+    await page.keyboard.press("Enter");
+    await sleep(600);
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    const made = ob(store, "tasks", "OB").filter((task) => task.title.startsWith("E2E sheet"));
+    expect(made.length === 2, `${made.length} items made`);
+    expect(made.every((task) => task.priority === "high" && task.labels.includes("Design")), JSON.stringify(made));
+  });
+
+  await check("delete a work item after confirming", async () => {
+    await page.locator(".card", { hasText: "E2E sheet two" }).click();
     const id = (await page.locator(".panel .copy-id").innerText({ timeout: 5000 })).trim();
-    ob(store, "show", id);
     await page.locator(".panel").getByRole("button", { name: "Delete", exact: true }).click();
     await shoot(page, "delete-task");
     await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
@@ -333,6 +368,47 @@ async function shoot(page, name) {
       gone = true;
     }
     expect(gone, `${id} is still in the store`);
+  });
+
+  await check("the right-click menu moves a work item and sets its priority", async () => {
+    await page.locator(".card", { hasText: "OB-11" }).click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "OB-11 actions" });
+    await shoot(page, "task-menu");
+    await menu.getByRole("menuitemradio", { name: "Review" }).click();
+    await sleep(600);
+    await page.locator(".card", { hasText: "OB-11" }).click({ button: "right" });
+    await menu.getByRole("menuitemradio", { name: "Urgent" }).click();
+    await sleep(600);
+    const task = ob(store, "show", "OB-11");
+    expect(task.lane === "Review" && task.priority === "urgent", `OB-11 is in ${task.lane}, ${task.priority}`);
+  });
+
+  await check("a Blocked by link shows the Blocked chip", async () => {
+    await page.locator(".card", { hasText: "OB-10" }).click();
+    await page.getByRole("button", { name: "Add link" }).click();
+    await page.getByLabel("Link kind").selectOption("blocked-by");
+    await page.getByLabel("Link target").selectOption({ label: "OB-11 Accessibility pass: VoiceOver labels on cards and chips" });
+    await page.locator(".link-form").getByRole("button", { name: "Add", exact: true }).click();
+    await page.locator(".card", { hasText: "OB-10" }).locator(".blocked-chip").waitFor({ timeout: 5000 });
+    expect(ob(store, "show", "OB-10").links.length === 1, "no link in the store");
+    await page.locator(".link-row", { hasText: "Blocked by OB-11" }).waitFor({ timeout: 3000 });
+    await shoot(page, "links");
+  });
+
+  await check("Settings switch the appearance and accent", async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+,");
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("radio", { name: "Dark" }).click();
+    await settings.getByRole("radio", { name: "Teal" }).click();
+    expect((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "data-theme isn't dark");
+    const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
+    expect(accent === "#3fd0bd", `accent is ${accent}`);
+    await page.screenshot({ path: join(out, "settings-forced-dark.png") });
+    await settings.getByRole("radio", { name: "System" }).click();
+    await settings.getByRole("radio", { name: "Indigo" }).click();
+    await shoot(page, "settings");
+    await settings.getByRole("button", { name: "Done" }).click();
   });
 
   await check("new project from the sidebar", async () => {
@@ -402,6 +478,37 @@ async function shoot(page, name) {
     await page.locator(".list-group").first().waitFor();
     await shoot(page, "list");
     await page.keyboard.press("Control+1");
+  });
+
+  await check("export a project to a file", async () => {
+    await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Export project…" }).click();
+    await page.getByRole("dialog", { name: "Exported" }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "OK" }).click();
+    const file = JSON.parse(readFileSync(exchange, "utf8"));
+    expect(file.projects.length === 1 && file.projects[0].name === "OpenBoard App", `projects: ${file.projects.map((p) => p.name)}`);
+  });
+
+  await check("import merges, then Replace All keeps a backup", async () => {
+    const before = ob(store, "projects").length;
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("dialog", { name: "Import" }).waitFor();
+    await shoot(page, "import");
+    await page.getByRole("button", { name: "Merge" }).click();
+    await page.getByRole("dialog", { name: "Imported" }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "OK" }).click();
+    expect(ob(store, "projects").length === before, "merging the same project changed the project count");
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("button", { name: "Replace All" }).click();
+    await page.getByRole("dialog", { name: "Imported" }).waitFor({ timeout: 5000 });
+    const message = await page.getByRole("dialog", { name: "Imported" }).innerText();
+    await page.getByRole("button", { name: "OK" }).click();
+    expect(ob(store, "projects").map((p) => p.name).join() === "OpenBoard App", `projects: ${ob(store, "projects").map((p) => p.name)}`);
+    const backups = readdirSync(join(out, "main", "Backups"));
+    expect(backups.length === 1 && message.includes(backups[0]), `backups ${backups}, message ${message}`);
   });
 
   await stop();

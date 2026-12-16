@@ -1,0 +1,71 @@
+import { useModel } from "../model";
+import { ACCENTS, Appearance } from "../settings";
+import { Modal } from "./Dialogs";
+
+const APPEARANCES: { value: Appearance; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+/** App settings, kept on this computer, plus the open workspace's data file, export and import. */
+export function SettingsDialog() {
+  const { settings, setSettings, workspaces, exportData, importData, present } = useModel();
+  const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
+  return (
+    <Modal title="Settings" wide>
+      <section className="settings-section">
+        <h3>Appearance</h3>
+        <div className="segmented" role="radiogroup" aria-label="Appearance">
+          {APPEARANCES.map((each) => (
+            <button key={each.value} role="radio" aria-checked={settings.appearance === each.value} className={`tab${settings.appearance === each.value ? " current" : ""}`} onClick={() => setSettings({ ...settings, appearance: each.value })}>
+              {each.label}
+            </button>
+          ))}
+        </div>
+        <div className="accent-row" role="radiogroup" aria-label="Accent color">
+          {ACCENTS.map((accent) => (
+            <button
+              key={accent.token}
+              role="radio"
+              aria-checked={settings.accent === accent.token}
+              aria-label={accent.token[0].toUpperCase() + accent.token.slice(1)}
+              title={accent.token[0].toUpperCase() + accent.token.slice(1)}
+              className={`accent-dot${settings.accent === accent.token ? " current" : ""}`}
+              style={{ background: accent.light }}
+              onClick={() => setSettings({ ...settings, accent: accent.token })}
+            />
+          ))}
+        </div>
+      </section>
+      <section className="settings-section">
+        <h3>Work items</h3>
+        <label className="choice">
+          <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />
+          Ask before deleting a work item
+        </label>
+      </section>
+      <section className="settings-section">
+        <h3>Data</h3>
+        {workspace && (
+          <p className="settings-path">
+            {workspace.name}: <code>{workspace.path}</code>
+          </p>
+        )}
+        <div className="preset-row">
+          <button className="button" onClick={() => exportData(null)}>
+            Export all data…
+          </button>
+          <button className="button" onClick={importData}>
+            Import…
+          </button>
+        </div>
+      </section>
+      <div className="dialog-buttons">
+        <button className="button prominent" onClick={() => present(null)}>
+          Done
+        </button>
+      </div>
+    </Modal>
+  );
+}
