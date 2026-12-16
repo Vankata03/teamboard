@@ -30,7 +30,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
+          workspaces: .
       - name: Rust tests
         working-directory: core
         run: cargo test --locked
@@ -45,7 +45,7 @@ jobs:
       - name: Smoke-test the command
         shell: pwsh
         run: |
-          $exe = Resolve-Path core/target/release/openboard.exe
+          $exe = Resolve-Path target/release/openboard.exe
           $guide = & $exe help 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { Write-Host $guide; exit 1 }
           if ($guide -notmatch 'Working with OpenBoard tasks') { Write-Host $guide; exit 1 }
@@ -70,7 +70,7 @@ jobs:
           $root = (Resolve-Path ..).Path
           dotnet publish src/OpenBoard.App -c Release -r win-x64 -p:Platform=x64 `
             -p:Version=${{ steps.version.outputs.value }} `
-            -p:CoreLibraryDir="$root/core/target/release/" -o "$root/dist/OpenBoard-windows-x64"
+            -p:CoreLibraryDir="$root/target/release/" -o "$root/dist/OpenBoard-windows-x64"
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Publish the app (ARM64)
         working-directory: windows
@@ -79,7 +79,7 @@ jobs:
           $root = (Resolve-Path ..).Path
           dotnet publish src/OpenBoard.App -c Release -r win-arm64 -p:Platform=ARM64 `
             -p:Version=${{ steps.version.outputs.value }} `
-            -p:CoreLibraryDir="$root/core/target/aarch64-pc-windows-msvc/release/" -o "$root/dist/OpenBoard-windows-arm64"
+            -p:CoreLibraryDir="$root/target/aarch64-pc-windows-msvc/release/" -o "$root/dist/OpenBoard-windows-arm64"
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Check the published files
         shell: pwsh

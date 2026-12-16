@@ -1,5 +1,5 @@
-# Checks the Rust core's formatting and lints and runs its tests on every push and pull request. The core holds all
-# the rules, so this catches most mistakes; it runs on Linux because it's fast
+# Checks the Rust workspace's formatting and lints and runs its tests on every push and pull request. The core holds
+# all the rules, so this catches most mistakes; it runs on Linux because it's fast
 # and free. The app itself is built by the release workflow on a Mac.
 name: CI
 
@@ -19,16 +19,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
+          workspaces: .
       - name: Formatting
-        run: cargo fmt --check
-        working-directory: core
+        run: cargo fmt --all --check
       - name: Lints
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: core
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked
-        working-directory: core
+        run: cargo test --locked --workspace
 
   # The Linux app: the same three checks, with GTK 4 installed for it to build against.
   linux:

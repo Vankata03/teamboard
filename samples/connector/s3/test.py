@@ -4,7 +4,7 @@ request's signature), three stores in a temporary folder, and the `openboard` co
 
     python3 samples/connector/s3/test.py [path/to/openboard]
 
-The default command is core/target/debug/openboard (`cd core && cargo build`).
+The default command is target/debug/openboard (`cd core && cargo build`).
 """
 import hashlib
 import http.server
@@ -23,7 +23,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-OPENBOARD = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO, "core/target/debug/openboard"))
+OPENBOARD = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO, "target/debug/openboard"))
 
 loader = importlib.machinery.SourceFileLoader("s3", os.path.join(HERE, "bin", "s3"))
 spec = importlib.util.spec_from_loader("s3", loader)

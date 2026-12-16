@@ -1,0 +1,16 @@
+# The Rust workspace. New crates (sync, server, the Tauri shell) join `members` as they're added.
+# `linux/` is the legacy GTK app, built on its own until the Tauri app replaces it.
+[workspace]
+resolver = "3"
+members = ["core"]
+exclude = ["linux"]
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+lto = true
+
+# Proc-macro dylibs are built during a release build and loaded by rustc. Stripped, they have a
+# mis-aligned LINKEDIT that macOS 27 refuses to load, so only the final binary is stripped.
+[profile.release.build-override]
+strip = false

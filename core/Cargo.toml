@@ -41,13 +41,3 @@ keyring = { version = "3.6", features = ["windows-native"] }
 # Secret Service over D-Bus; libdbus is built in, so no system headers are needed.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust", "vendored"] }
-
-[profile.release]
-codegen-units = 1
-opt-level = "s"
-lto = true
-
-# Proc-macro dylibs are built during a release build and loaded by rustc. Stripped, they have a
-# mis-aligned LINKEDIT that macOS 27 refuses to load, so only the final binary is stripped.
-[profile.release.build-override]
-strip = false

@@ -20,7 +20,7 @@ version=${VERSION:-0.1.0}
 config=release
 [[ " $* " == *" --debug "* ]] && config=debug
 scratch="$HOME/Library/Developer/$name/build"
-rust_lib="$root/core/target/release/libopenboard_core"
+rust_lib="$root/target/release/libopenboard_core"
 dist="$root/dist"
 
 if [[ " $* " == *" --clean "* ]]; then
@@ -42,7 +42,7 @@ copy_if_changed() {
 
 echo "rust core"
 generated=$(mktemp -d)
-# Cargo finds core/.cargo/config.toml (the deployment target) and uniffi-bindgen finds
+# Cargo finds the workspace's .cargo/config.toml (the deployment target) from here, and uniffi-bindgen finds
 # core/uniffi.toml only when run from inside core/.
 (
   cd "$root/core"
