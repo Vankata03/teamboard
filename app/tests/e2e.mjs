@@ -63,6 +63,9 @@ async function launch(name, env) {
       // Opens on a second monitor when there is one, without taking focus.
       OPENBOARD_TEST_WINDOW: "secondary",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debug}`,
+      // A web view folder of its own: otherwise a second run's app joins the first one's browser
+      // process, which ignores the new debugging port.
+      WEBVIEW2_USER_DATA_FOLDER: join(data, "webview2"),
       ...env,
     },
     stdio: "ignore",
