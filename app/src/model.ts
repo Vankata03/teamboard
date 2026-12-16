@@ -80,7 +80,7 @@ export type Presentation =
   | Prompt
   | Confirm;
 
-interface State {
+export interface State {
   workspaces: WorkspaceList | null;
   projects: Project[];
   projectId: string | null;

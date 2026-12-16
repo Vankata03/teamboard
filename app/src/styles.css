@@ -1862,6 +1862,12 @@ select {
   font-size: 13px;
 }
 
+/* The table scrolls inside the dialog, which stays inside the window. */
+.shortcuts-scroll {
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+}
+
 .shortcuts td {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);

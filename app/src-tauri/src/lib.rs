@@ -3,9 +3,11 @@
 //! the Windows app uses (`openboard_core::ffi::call`), so every rule stays in the core. The
 //! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
 //! `import_file` move data through files the user picks (`files.rs`); `open_url`, `reveal_path`,
-//! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`).
+//! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`
+//! draws the menu bar the front end describes (`menu.rs`).
 
 mod files;
+mod menu;
 mod open;
 mod workspaces;
 
@@ -233,6 +235,8 @@ pub fn run() {
             Ok(())
         })
         .manage(app)
+        .manage(menu::MenuState::default())
+        .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             store_call,
             workspace_list,
@@ -246,7 +250,10 @@ pub fn run() {
             open_url,
             reveal_path,
             show_data_file,
-            show_backups
+            show_backups,
+            menu::set_menu,
+            menu::menu_items,
+            menu::menu_click
         ])
         .run(tauri::generate_context!())
         .expect("the app starts");

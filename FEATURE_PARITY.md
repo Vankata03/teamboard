@@ -32,7 +32,7 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 51 | 36 | 34 | 121 |
+| Tauri | 62 | 33 | 26 | 121 |
 
 Headline gaps:
 
@@ -58,7 +58,7 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Single main window, custom chrome | ✅ hidden titlebar, traffic lights over sidebar | ✅ tall titlebar with menu bar and search button | ◐ hidden titlebar; only the sidebar top drags the window (own colored window-control dots, hidden with the sidebar) | ◐ standard OS title bar; sidebar and page card |
+| Single main window, custom chrome | ✅ hidden titlebar, traffic lights over sidebar | ✅ tall titlebar with menu bar and search button | ◐ hidden titlebar; only the sidebar top drags the window (own colored window-control dots, hidden with the sidebar) | ◐ standard OS title bar, with the native menu bar under it on Windows and Linux (the system menu bar on macOS); sidebar and page card |
 | Sidebar resize by dragging its edge | ✅ 210–320pt, persisted | ✅ 210–320pt, persisted on release | ❌ fixed 240px minimum, no handle | ✅ 210–320px, kept between launches |
 | Hide/show sidebar | ✅ ⌘S, animated | ✅ Ctrl+S, animated | ✅ Ctrl+S, not animated; below 1100px it also hides while a task is open | ✅ Ctrl+S (⌘S on macOS) and buttons, not animated |
 | Peek sidebar from the left edge when hidden | ✅ 6pt strip, 350ms grace | ✅ 8pt strip, closes as the pointer leaves (no grace) | ❌ | ❌ |
@@ -226,9 +226,9 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ❌ |
+| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon, Open Commit, Run All Connectors, Show Connectors; checked on Windows only |
 | Keyboard Shortcuts help | ❌ | ✅ Ctrl+/ dialog renders the command table | ❌ | ✅ Ctrl+/ (⌘/) dialog |
-| Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ❌ |
+| Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ◐ menu items and keys come from one table, so they can't drift; 3 menu items have none (Show Backups, Archived Work Items, Delete Project); Delete Work Item is the Delete key; context-menu actions show only Mark done's |
 | Live reload when CLI/agent writes externally | ✅ 1s `data_version` poll; skips during a drag, inline rename, or New Project form; panel merges edits | ✅ same poll, same skips; panel protects unsaved text | ◐ 1s poll, never pauses; each reload rebuilds page and sidebar, dropping half-typed inline entries, open popovers, and a drag in flight | ✅ polls `data_version` once a second |
 | CLI available from shipped install | ✅ app binary itself, via `Contents/Helpers/openboard` symlink | ◐ separate `bin\openboard.exe`; GUI ignores its own argv | ✅ same binary: any argument runs the CLI | ❌ |
 | MCP server (`openboard mcp`) | ✅ same binary | ✅ `bin\openboard.exe mcp`; Settings buttons copy Windows + WSL commands | ✅ same binary | ❌ |

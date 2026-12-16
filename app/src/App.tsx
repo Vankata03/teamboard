@@ -18,12 +18,12 @@ import { OverviewView } from "./views/OverviewView";
 import { ConfirmDialog, ImportChoiceDialog, MessageDialog, PromptDialog } from "./components/Dialogs";
 import { ContextMenu, Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
-import { IS_MAC, isMod, MOD } from "./platform";
+import { MOD } from "./platform";
+import { commandKey, connectMenu } from "./commands";
 import { ArchivedView } from "./views/ArchivedView";
 import { TABS, useModel } from "./model";
 import { Setup } from "./setup/Setup";
 import { TaskPanel } from "./TaskPanel";
-import { ADD_LINK } from "./components/Links";
 import { ThemeEditor } from "./components/ThemeEditor";
 import { useWindowTint } from "./theme";
 import { ListView } from "./views/ListView";
@@ -41,7 +41,9 @@ export default function App() {
       if (state.settings.automaticBackups && state.workspaces?.current) state.backupIfDue();
     }, 3_600_000);
     window.addEventListener("keydown", shortcuts);
+    const disconnectMenu = connectMenu();
     return () => {
+      disconnectMenu();
       window.clearInterval(timer);
       window.clearInterval(backups);
       window.removeEventListener("keydown", shortcuts);
@@ -269,55 +271,15 @@ function WorkspaceSwitcher() {
 }
 
 /**
- * Window-wide shortcuts. A shortcut that types (plain keys) never fires inside a text field;
- * ⌘/Ctrl shortcuts do, as menu shortcuts would.
+ * Window-wide shortcuts: the command table's keys (`commands.ts`, the same as the menu bar's), then
+ * Esc. A shortcut that types (plain keys) never fires inside a text field; ⌘/Ctrl shortcuts do, as
+ * menu shortcuts would.
  */
 function shortcuts(event: KeyboardEvent) {
   const model = useModel.getState();
   const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable=true], .cm-editor");
-  const ready = Boolean(model.workspaces?.current);
-  // Projects by number: ⌃1–9 on macOS, Alt+1–9 elsewhere (Ctrl+1–4 are the tabs).
-  const projectKey = IS_MAC ? event.ctrlKey && !event.metaKey && !event.altKey : event.altKey && !event.ctrlKey && !event.metaKey;
-  if (ready && projectKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
-    const project = model.projects[Number(event.code.slice(5)) - 1];
-    if (project) model.openProject(project.id);
-    event.preventDefault();
-  } else if (ready && isMod(event) && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-    model.stepProject(event.key === "ArrowLeft" ? -1 : 1);
-    event.preventDefault();
-  } else if (isMod(event) && event.altKey && !event.shiftKey && event.code === "KeyL" && !model.presentation && model.selectedId && !model.home) {
-    // ⌥⌘L / Ctrl+Alt+L: release the selected item from the agent holding it.
-    const task = model.tasks.find((each) => each.id === model.selectedId);
-    if (task?.agent && (task.agent_session === "working" || task.agent_session === "blocked")) model.releaseTask(task);
-    event.preventDefault();
-  } else if (isMod(event) && !event.shiftKey && !event.altKey && event.code === "KeyL" && !typing && !model.presentation && model.selectedId && !model.home) {
-    // ⌘L / Ctrl+L: the selected item's Add link form, in its panel.
-    window.dispatchEvent(new Event(ADD_LINK));
-    event.preventDefault();
-  } else if (ready && isMod(event) && event.shiftKey && !event.altKey && event.code === "KeyT" && model.projectId && !model.home) {
-    model.present(model.presentation?.kind === "themeEditor" ? null : { kind: "themeEditor" });
-    event.preventDefault();
-  } else if (isMod(event) && !event.shiftKey && !event.altKey && !typing && !model.presentation && model.selectedId && !model.home && ["BracketLeft", "BracketRight", "Enter"].includes(event.code)) {
-    // The selected item to the lane on the left or right, or to Done.
-    if (event.code === "Enter") model.markDone(model.selectedId);
-    else model.stepTaskLane(model.selectedId, event.code === "BracketLeft" ? -1 : 1);
-    event.preventDefault();
-  } else if (isMod(event) && !event.shiftKey && !event.altKey) {
-    const key = event.key.toLowerCase();
-    if (key === ",") model.present({ kind: "settings" });
-    else if (key === "/") model.present({ kind: "shortcuts" });
-    else if (key === "o" && model.selectedId && !model.presentation) model.present({ kind: "editTask", taskId: model.selectedId });
-    else if (key === "s") model.toggleSidebar();
-    else if (key === "0" && ready) model.goHome();
-    else if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });
-    else if (key === "n" && ready && model.projectId && !model.home) model.createTask();
-    else if (key >= "1" && key <= String(TABS.length) && model.projectId) model.setView(TABS[Number(key) - 1].view);
-    else return;
-    event.preventDefault();
-  } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && !model.presentation && model.selectedId) {
-    const task = model.tasks.find((each) => each.id === model.selectedId);
-    if (task) model.deleteTask(task);
-  } else if (event.key === "Escape" && !typing) {
+  if (commandKey(event, Boolean(typing))) return;
+  if (event.key === "Escape" && !typing) {
     if (model.presentation) model.present(null);
     else if (model.selectedId) model.select(null);
   }
