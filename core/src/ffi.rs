@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::error::CoreError;
 use crate::model::{
-    AgentSession, Cycle, LinkKind, Module, NewProject, PinKind, Project, TaskItem, TaskLabel, TaskStatus,
+    AgentSession, Cycle, LinkKind, Module, NewProject, PinKind, Project, SwimlaneMove, TaskItem, TaskLabel, TaskStatus,
 };
 use crate::store::ProjectStore;
 use crate::transfer::ImportMode;
@@ -201,6 +201,12 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         }
         "update_task_from" => to_json(store.update_task_from(a.get::<TaskItem>("base")?, a.get::<TaskItem>("task")?)),
         "move_task" => to_json(store.move_task(a.get("id")?, a.get("lane_id")?, a.get("index")?)),
+        "move_task_to_swimlane" => to_json(store.move_task_to_swimlane(
+            a.get("id")?,
+            a.get("lane_id")?,
+            a.get("index")?,
+            a.optional::<SwimlaneMove>("swimlane")?,
+        )),
         "set_task_status" => to_json(store.set_task_status(a.get("id")?, a.get::<TaskStatus>("status")?)),
         "delete_task" => to_json(store.delete_task(a.get("id")?)),
         "archive_task" => to_json(store.archive_task(a.get("id")?)),
@@ -346,6 +352,26 @@ mod tests {
     fn ok(answer: Value) -> Value {
         assert!(answer.get("error").is_none(), "unexpected error: {answer}");
         answer["ok"].clone()
+    }
+
+    #[test]
+    fn move_task_to_swimlane_takes_the_swimlane_as_json() {
+        let store = store();
+        let project = store.create_project("Lanes".into()).unwrap();
+        let lane = store.lanes(project.id.clone()).unwrap().remove(1);
+        let task = store.create_task(lane.id.clone(), "Drop me".into(), false).unwrap();
+        let module = store.create_module(project.id.clone(), "Checkout".into(), String::new()).unwrap();
+        let label = store.create_label(project.id, "Bug".into(), "red".into()).unwrap();
+
+        let by_module = json!({ "id": task.id, "lane_id": lane.id, "index": 0, "swimlane": { "by": "module", "module_id": module.id } });
+        assert_eq!(ok(call(&store, "move_task_to_swimlane", &by_module))["module_id"], json!(module.id));
+        let by_priority = json!({ "id": task.id, "lane_id": lane.id, "index": 0, "swimlane": { "by": "priority", "priority": "high" } });
+        assert_eq!(ok(call(&store, "move_task_to_swimlane", &by_priority))["priority"], "high");
+        let by_label = json!({ "id": task.id, "lane_id": lane.id, "index": 0,
+            "swimlane": { "by": "label", "from_label_id": null, "to_label_id": label.id } });
+        assert_eq!(ok(call(&store, "move_task_to_swimlane", &by_label))["label_ids"], json!([label.id]));
+        let plain = json!({ "id": task.id, "lane_id": lane.id, "index": 0 });
+        assert_eq!(ok(call(&store, "move_task_to_swimlane", &plain))["priority"], "high");
     }
 
     #[test]

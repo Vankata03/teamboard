@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
 import { today } from "./display";
+import { MOD } from "./platform";
 import { Links } from "./components/Links";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
 import { backend, useModel } from "./model";
@@ -13,7 +14,8 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
  * leaving the field, as in the Mac app; every other property saves at once.
  */
 export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string }) {
-  const { lanes, labels, modules, editTask, moveTask, setTaskLabels, select, archiveTask, deleteTask, releaseTask, version } = useModel();
+  const { lanes, labels, modules, pins, editTask, moveTask, setTaskLabels, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version } = useModel();
+  const pinned = pins.some((pin) => pin.kind === "task" && pin.item_id === task.id);
   const [copied, setCopied] = useState(false);
   const id = `${projectKey}-${task.number}`;
   const copyId = async () => {
@@ -59,6 +61,12 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
           {copied ? "Copied" : id}
         </button>
         <div className="toolbar">
+          <button className="button small" title={`Open in the full sheet (${MOD}O)`} onClick={() => present({ kind: "editTask", taskId: task.id })}>
+            Expand
+          </button>
+          <button className="button small" onClick={() => (pinned ? unpinItem("task", task.id) : pinItem("task", task.id))}>
+            {pinned ? "Unpin" : "Pin"}
+          </button>
           <button className="button small" onClick={() => archiveTask(task.id)} title="Hide it from the board; Archived items brings it back">
             Archive
           </button>
@@ -157,6 +165,7 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
             </div>
           </div>
         )}
+        <CommitRow task={task} onChange={(commit) => editTask(task.id, { commit_id: commit, commit_date: null })} />
         <div className="property dates">
           <span>Created</span>
           <time>{new Date(task.created_at).toLocaleString()}</time>
@@ -259,3 +268,54 @@ function History({ task, version }: { task: Task; version: number | null }) {
 }
 
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` : text);
+
+/**
+ * The item's commit: seven characters and Git's commit time, a click copies the full hash, ✕
+ * unlinks it. Without one, a field takes a hash or prefix, resolved in the project's repository.
+ */
+function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | null): void }) {
+  const [typed, setTyped] = useState("");
+  const [copied, setCopied] = useState(false);
+  if (task.commit_id) {
+    const commit = task.commit_id;
+    return (
+      <div className="property">
+        <span>Commit</span>
+        <div className="agent-row">
+          <button
+            className="chip commit-chip"
+            title={`Copy ${commit}`}
+            onClick={async () => {
+              await navigator.clipboard.writeText(commit);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1200);
+            }}
+          >
+            {copied ? "Copied" : commit.slice(0, 7)}
+          </button>
+          {task.commit_date && <time className="commit-date">{new Date(task.commit_date).toLocaleString()}</time>}
+          <button className="link-remove" aria-label="Unlink the commit" onClick={() => onChange(null)}>
+            ✕
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <label className="property">
+      <span>Commit</span>
+      <input
+        className="commit-input mono"
+        placeholder="Hash or prefix"
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && typed.trim()) {
+            onChange(typed.trim());
+            setTyped("");
+          }
+        }}
+      />
+    </label>
+  );
+}

@@ -14,23 +14,33 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Label, Lane, Module, Project, Task, TaskStatus } from "../backend/types";
+import { Label, Lane, Module, Project, SwimlaneMove, Task, TaskStatus } from "../backend/types";
 import { Menu } from "../components/Menu";
 import { TaskChips } from "../components/TaskChips";
-import { Display } from "../display";
+import { Display, Group, groupKeyOf, groupsOf, swimlaneMove } from "../display";
 import { useModel } from "../model";
 
-/** Task ids per lane, in board order. The board's own copy while a drag is under way. */
+/**
+ * Task ids per cell, in board order: a cell is one lane in one swimlane, keyed `swimlane|lane`
+ * (the swimlane part is empty without swimlanes). The board's own copy while a drag is under way.
+ */
 type Columns = Record<string, string[]>;
 
-function columnsOf(lanes: Lane[], tasks: Task[]): Columns {
-  const columns: Columns = Object.fromEntries(lanes.map((lane) => [lane.id, []]));
-  for (const task of [...tasks].sort((a, b) => a.sort_order - b.sort_order)) columns[task.lane_id]?.push(task.id);
+const cellKey = (group: string, laneId: string) => `${group}|${laneId}`;
+const parseCell = (key: string) => {
+  const at = key.lastIndexOf("|");
+  return { group: key.slice(0, at), laneId: key.slice(at + 1) };
+};
+
+function columnsOf(groups: Group[], lanes: Lane[], tasks: Task[], groupOf: (task: Task) => string): Columns {
+  const columns: Columns = {};
+  for (const group of groups) for (const lane of lanes) columns[cellKey(group.key, lane.id)] = [];
+  for (const task of [...tasks].sort((a, b) => a.sort_order - b.sort_order)) columns[cellKey(groupOf(task), task.lane_id)]?.push(task.id);
   return columns;
 }
 
-function laneOf(columns: Columns, id: string): string | undefined {
-  return id in columns ? id : Object.keys(columns).find((lane) => columns[lane].includes(id));
+function cellOf(columns: Columns, id: string): string | undefined {
+  return id in columns ? id : Object.keys(columns).find((cell) => columns[cell].includes(id));
 }
 
 interface BoardProps {
@@ -48,28 +58,35 @@ interface BoardProps {
   filtered: boolean;
   selectedId?: string;
   onSelect(task: Task): void;
-  /** `shown` is the lane's items as the board shows them after the drop. */
-  onMove(taskId: string, laneId: string, shown: string[]): void;
+  /**
+   * `shown` is the drop cell's items as the board shows them after the drop; `swimlane` is set when
+   * the item changed swimlane.
+   */
+  onMove(taskId: string, laneId: string, shown: string[], swimlane: SwimlaneMove | null): void;
 }
 
 export function Board({ project, lanes, tasks, labels, modules, display, blocked, onMenu, filtered, selectedId, onSelect, onMove }: BoardProps) {
   const chips = (task: Task) => <TaskChips task={task} labels={labels} modules={modules} display={display} blocked={blocked.includes(task.id)} />;
   const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+  const by = display.swimlanes;
+  const groups = useMemo(() => groupsOf(by, modules, labels), [by, modules, labels]);
+  const groupOf = (task: Task) => groupKeyOf(task, by, labels);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const [dragging, setDragging] = useState<{ id: string; columns: Columns } | null>(null);
-  const columns = dragging?.columns ?? columnsOf(lanes, tasks);
+  const columns = dragging?.columns ?? columnsOf(groups, lanes, tasks, groupOf);
   const sensors = useSensors(
     // A few pixels of travel before a drag starts, so a click still selects.
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const start = ({ active }: DragStartEvent) => setDragging({ id: String(active.id), columns: columnsOf(lanes, tasks) });
+  const start = ({ active }: DragStartEvent) => setDragging({ id: String(active.id), columns: columnsOf(groups, lanes, tasks, groupOf) });
 
-  // Moving across lanes reflows both lanes live, so the drop lands where the gap is.
+  // Moving across cells reflows both live, so the drop lands where the gap is.
   const over = ({ active, over }: DragOverEvent) => {
     if (!dragging || !over) return;
-    const from = laneOf(dragging.columns, String(active.id));
-    const to = laneOf(dragging.columns, String(over.id));
+    const from = cellOf(dragging.columns, String(active.id));
+    const to = cellOf(dragging.columns, String(over.id));
     if (!from || !to || from === to) return;
     const target = dragging.columns[to];
     const at = target.indexOf(String(over.id));
@@ -83,37 +100,81 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
     if (!dragging) return;
     const id = String(active.id);
     let columns = dragging.columns;
-    const lane = laneOf(columns, id);
-    if (lane && over && over.id !== id) {
-      const list = columns[lane];
+    const cell = cellOf(columns, id);
+    if (cell && over && over.id !== id) {
+      const list = columns[cell];
       const at = list.indexOf(String(over.id));
       if (at >= 0) {
         const without = list.filter((other) => other !== id);
-        columns = { ...columns, [lane]: [...without.slice(0, at), id, ...without.slice(at)] };
+        columns = { ...columns, [cell]: [...without.slice(0, at), id, ...without.slice(at)] };
       }
     }
     setDragging(null);
-    if (!lane) return;
     const task = byId.get(id);
-    const index = columns[lane].indexOf(id);
-    const before = columnsOf(lanes, tasks);
-    if (task && (task.lane_id !== lane || before[lane].indexOf(id) !== index)) onMove(id, lane, columns[lane]);
+    if (!cell || !task) return;
+    const { group, laneId } = parseCell(cell);
+    const before = columnsOf(groups, lanes, tasks, groupOf);
+    const from = groupOf(task);
+    const moved = task.lane_id !== laneId || from !== group || before[cell].indexOf(id) !== columns[cell].indexOf(id);
+    const target = groups.find((each) => each.key === group);
+    if (moved && target) onMove(id, laneId, columns[cell], swimlaneMove(by, from, target));
   };
 
   const active = dragging ? byId.get(dragging.id) : undefined;
   const boardLanes = lanes.filter((lane) => lane.status !== "backlog");
+  const header = (lane: Lane, count: number) => (
+    <LaneHeader lane={lane} count={count} first={lane.id === boardLanes[0]?.id} last={lane.id === boardLanes[boardLanes.length - 1]?.id} />
+  );
+  const cell = (group: string, lane: Lane) => {
+    const ids = columns[cellKey(group, lane.id)] ?? [];
+    return (
+      <Cell key={cellKey(group, lane.id)} id={cellKey(group, lane.id)} ids={ids} filtered={filtered} label={lane.name}>
+        {ids.map((id) => {
+          const task = byId.get(id);
+          return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} onMenu={onMenu} chips={chips(task)} /> : null;
+        })}
+      </Cell>
+    );
+  };
+  const laneCount = (lane: Lane) => groups.reduce((sum, group) => sum + (columns[cellKey(group.key, lane.id)]?.length ?? 0), 0);
+
   return (
     <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={start} onDragOver={over} onDragEnd={end} onDragCancel={() => setDragging(null)}>
-      <div className={`board density-${display.density}`}>
-        {lanes.map((lane) => (
-          <Column key={lane.id} lane={lane} ids={columns[lane.id] ?? []} first={lane.id === boardLanes[0]?.id} last={lane.id === boardLanes[boardLanes.length - 1]?.id} filtered={filtered}>
-            {(columns[lane.id] ?? []).map((id) => {
-              const task = byId.get(id);
-              return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} onMenu={onMenu} chips={chips(task)} /> : null;
-            })}
-          </Column>
-        ))}
-      </div>
+      {by === "none" ? (
+        <div className={`board density-${display.density}`}>
+          {lanes.map((lane) => (
+            <section key={lane.id} className="lane" aria-label={lane.name}>
+              {header(lane, laneCount(lane))}
+              {cell("", lane)}
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className={`board swimlanes density-${display.density}`} style={{ ["--lanes" as string]: lanes.length }}>
+          <div className="swim-headers">
+            {lanes.map((lane) => (
+              <div key={lane.id} className="lane lane-head-only" aria-label={lane.name}>
+                {header(lane, laneCount(lane))}
+              </div>
+            ))}
+          </div>
+          {groups.map((group) => {
+            const shut = collapsed.includes(group.key);
+            const count = lanes.reduce((sum, lane) => sum + (columns[cellKey(group.key, lane.id)]?.length ?? 0), 0);
+            return (
+              <section key={group.key} className="swimlane" aria-label={`Swimlane ${group.title}`}>
+                <button className="swimlane-header" aria-expanded={!shut} onClick={() => setCollapsed(shut ? collapsed.filter((key) => key !== group.key) : [...collapsed, group.key])}>
+                  <span className="swimlane-chevron">{shut ? "▸" : "▾"}</span>
+                  {group.color && <span className={`swatch color-${group.color}`} />}
+                  {group.title}
+                  <span className="lane-count">{count}</span>
+                </button>
+                {!shut && <div className="swim-row">{lanes.map((lane) => cell(group.key, lane))}</div>}
+              </section>
+            );
+          })}
+        </div>
+      )}
       <DragOverlay dropAnimation={{ duration: 170, easing: "cubic-bezier(0.2, 0, 0, 1)" }}>
         {active ? <CardBody task={active} projectKey={project.key} chips={chips(active)} lifted /> : null}
       </DragOverlay>
@@ -121,24 +182,28 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   );
 }
 
-function Column({ lane, ids, first, last, filtered, children }: { lane: Lane; ids: string[]; first: boolean; last: boolean; filtered: boolean; children: React.ReactNode }) {
-  const { setNodeRef } = useDroppable({ id: lane.id });
+function LaneHeader({ lane, count, first, last }: { lane: Lane; count: number; first: boolean; last: boolean }) {
   return (
-    <section className="lane" aria-label={lane.name}>
-      <header className="lane-header">
-        <span className={`state state-${lane.status}`} />
-        <span className="lane-name">{lane.name}</span>
-        <span className="lane-count">{ids.length}</span>
-        <NewInLane lane={lane} />
-        <LaneMenu lane={lane} first={first} last={last} />
-      </header>
-      <SortableContext id={lane.id} items={ids} strategy={verticalListSortingStrategy}>
-        <div ref={setNodeRef} className="lane-items">
-          {children}
-          {ids.length === 0 && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
-        </div>
-      </SortableContext>
-    </section>
+    <header className="lane-header">
+      <span className={`state state-${lane.status}`} />
+      <span className="lane-name">{lane.name}</span>
+      <span className="lane-count">{count}</span>
+      <NewInLane lane={lane} />
+      <LaneMenu lane={lane} first={first} last={last} />
+    </header>
+  );
+}
+
+/** One lane in one swimlane: where cards sort and land. */
+function Cell({ id, ids, filtered, label, children }: { id: string; ids: string[]; filtered: boolean; label: string; children: React.ReactNode }) {
+  const { setNodeRef } = useDroppable({ id });
+  return (
+    <SortableContext id={id} items={ids} strategy={verticalListSortingStrategy}>
+      <div ref={setNodeRef} className="lane-items" data-lane={label}>
+        {children}
+        {ids.length === 0 && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
+      </div>
+    </SortableContext>
   );
 }
 

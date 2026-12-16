@@ -32,7 +32,7 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 42 | 34 | 45 | 121 |
+| Tauri | 48 | 36 | 37 | 121 |
 
 Headline gaps:
 
@@ -82,10 +82,10 @@ Headline gaps:
 | Manage projects (list, reorder, archive/restore, delete) | ✅ sheet, drag reorder | ◐ ↑↓ reorder, no drag | ◐ no manage page; restore only inside Settings | ◐ dialog: open, restore, delete; no reorder |
 | Archive / restore project | ✅ | ✅ | ◐ restore via Settings list only | ✅ archive with confirmation; restore in Manage projects |
 | Delete project with confirmation | ✅ cascading-delete warning | ✅ | ✅ | ✅ |
-| Project Settings | ◐ name/key/notes/repo/icon/label renames/new label atomic on Save; label color and delete write immediately | ◐ labels write immediately; refused key does not roll them back | ◐ name/key/icon/theme only; no notes, repo, or label editing | ◐ name, key, notes, repository saved together; no icon or theme; labels are edited on the Labels tab |
+| Project Settings | ◐ name/key/notes/repo/icon/label renames/new label atomic on Save; label color and delete write immediately | ◐ labels write immediately; refused key does not roll them back | ◐ name/key/icon/theme only; no notes, repo, or label editing | ◐ name, key, icon, color, notes, repository saved together; no theme; labels are edited on the Labels tab |
 | Git repository linking in GUI | ✅ path field + folder chooser | ❌ CLI (`repository` command); FFI could set it via `save_project_settings`, unwrapped in C# | ❌ CLI | ◐ path field in Project Settings; no folder chooser |
-| Project color as its own picker | ❌ color token assigned by rotation at creation, never editable; theme colors are separate | ◐ theme's first color becomes the project color | ❌ color token assigned by rotation at creation, never editable; theme colors are separate | ❌ |
-| Project icon picker (emoji + symbols + clear) | ◐ search in emoji tab only; 111 SF Symbols (mostly filled) | ◐ search in emoji tab only; 19 symbols drawn from vector paths, rest mapped to Segoe glyphs (some shared) | ◐ search in emoji tab only; 111 symbols redrawn from Phosphor paths | ❌ |
+| Project color as its own picker | ❌ color token assigned by rotation at creation, never editable; theme colors are separate | ◐ theme's first color becomes the project color | ❌ color token assigned by rotation at creation, never editable; theme colors are separate | ✅ eight colors in Project Settings |
+| Project icon picker (emoji + symbols + clear) | ◐ search in emoji tab only; 111 SF Symbols (mostly filled) | ◐ search in emoji tab only; 19 symbols drawn from vector paths, rest mapped to Segoe glyphs (some shared) | ◐ search in emoji tab only; 111 symbols redrawn from Phosphor paths | ◐ emoji grid + No icon; no search, no symbols (an SF Symbol name from the Mac app is kept, shown as the color dot) |
 | Tabs Overview/Board/Modules/Labels with shortcuts | ✅ ⌘1–4 | ✅ Ctrl+1–4 | ◐ tabs exist, no shortcuts | ✅ Ctrl+1–4 (⌘ on macOS); List is a Board layout in the Display menu |
 
 ## 3. Board, list & lanes
@@ -97,14 +97,14 @@ Headline gaps:
 | Card density Comfortable/Compact | ✅ | ✅ | ✅ | ✅ Display menu |
 | Click card selects; click title again renames inline | ✅ board; in List, double-click the title renames | ◐ board only; in List, double-click opens the edit sheet | ◐ click selects; no inline rename (panel title only) | ❌ |
 | Drag card between lanes / reorder in lane | ✅ live lifted overlay, glides into slot | ✅ ghost card, 185ms landing glide | ◐ GTK system drag, snapshot icon, hovered column tinted; no insertion indicator or reflow | ✅ dnd-kit; checked by the end-to-end run (`app/tests/e2e.mjs`) |
-| Swimlanes None/Module/Priority/Label, collapsible | ✅ (collapse state session-only) | ✅ (collapse state in-memory) | ❌ no swimlanes | ❌ |
-| Swimlane drag reassigns module/priority/label | ✅ | ◐ reassigns; dropping into another cell of the same lane doesn't reorder | ❌ | ❌ |
+| Swimlanes None/Module/Priority/Label, collapsible | ✅ (collapse state session-only) | ✅ (collapse state in-memory) | ❌ no swimlanes | ✅ Display menu; collapse state session-only; label swimlanes use the first label |
+| Swimlane drag reassigns module/priority/label | ✅ | ◐ reassigns; dropping into another cell of the same lane doesn't reorder | ❌ | ✅ one store call moves, reorders, and reassigns |
 | Inline new-task field per lane | ◐ top/bottom position setting, stays open after each task; header "+" opens the New Work Item sheet when swimlanes are on | ◐ position setting, stays open after each task; no field with swimlanes on (header "+" does nothing there) | ◐ field always at the column bottom; header "+" only switches insert to top; closes after each task; no setting | ◐ lane header "+" opens the New Work Item sheet in that lane; no inline field |
 | Add lane | ✅ starts In Progress | ✅ starts In Progress | ◐ only from a lane's "…" menu (backlog's included); starts To Do, change via its "Type: …" items | ✅ project menu or lane menu |
 | Lane rename / retype (Counts As) / move / delete | ✅ "…" and right-click menus; delete sends tasks to the previous board lane, else next, else Backlog | ✅ same | ◐ "…" menu only (no right-click); delete sends tasks to Backlog | ◐ "…" menu only (no right-click): rename, Counts As, Move left/right, delete (tasks move to a lane of the same kind) |
-| Empty-lane hints | ✅ "Drop tasks here" / "No matching tasks"; "Empty" in swimlane cells | ◐ plain lanes only; swimlane cells are an empty bordered box | ❌ no empty-lane hint (cards + New task row only) | ✅ "Drop work items here" / "No matching work items" (no swimlanes yet) |
+| Empty-lane hints | ✅ "Drop tasks here" / "No matching tasks"; "Empty" in swimlane cells | ◐ plain lanes only; swimlane cells are an empty bordered box | ❌ no empty-lane hint (cards + New task row only) | ✅ "Drop work items here" / "No matching work items", in plain lanes and swimlane cells |
 | List layout grouped by lane | ◐ no drag; always shows backlog, ignores swimlanes | ◐ no drag; always shows backlog, ignores swimlanes; all labels shown | ◐ no drag; always shows backlog; opening a row clears active filters | ◐ rows show id, title and the Display menu's chips; always shows backlog; no drag |
-| Task context menu (card and row) | ✅ rename, pin, status/priority/type/labels, copy ID, release, archive, delete | ✅ same + Open…, Add Link… | ◐ Move to lane (lands at its end), pin, release, archive, delete; no rename, copy ID, or field pickers | ◐ open, copy ID, move to lane, priority, release, archive, delete; no rename, type, or labels |
+| Task context menu (card and row) | ✅ rename, pin, status/priority/type/labels, copy ID, release, archive, delete | ✅ same + Open…, Add Link… | ◐ Move to lane (lands at its end), pin, release, archive, delete; no rename, copy ID, or field pickers | ◐ open, edit…, copy ID, move to lane, priority, pin, release, archive, delete; no rename, type, or labels |
 | Delete key deletes selected task, Esc deselects | ✅ ⌫ on board and List (honours confirm setting); Esc on board and in panel | ◐ board: Delete (honours confirm setting) and Esc; no Esc in List or panel | ◐ Esc closes the panel; no Delete key | ◐ Delete or Backspace on board and List, always confirms; Esc closes the panel |
 | Keyboard move to prev/next lane, mark done | ✅ `[` `]` and ⌘↩ | ✅ Ctrl+`[`/`]` and Ctrl+Enter | ◐ Ctrl+`[`/`]` puts the task at the end of the lane (top on macOS/Windows); Ctrl+Enter | ❌ |
 | Done lanes time window (7d/30d/all) | ✅ | ✅ | ✅ | ✅ Display menu |
@@ -115,13 +115,13 @@ Headline gaps:
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
 | Inspector panel with Details/History tabs | ✅ 330pt right-side panel, Board tab (Kanban or List) | ✅ 356px column, Board tab (Kanban or List) | ✅ 360px column beside the page | ◐ Details and History tabs; no full edit sheet |
-| Expand panel to full edit sheet (⌘O) | ✅ | ✅ Ctrl+O | ❌ no expand sheet anywhere | ❌ |
+| Expand panel to full edit sheet (⌘O) | ✅ | ✅ Ctrl+O | ❌ no expand sheet anywhere | ✅ Expand button, Ctrl+O |
 | Title/notes autosave with dirty indicator | ✅ 2s pause, Return, blur, or ✓ | ✅ 2s pause, ✓ buttons, Return, blur | ◐ Return or focus-leave only (title, notes, due); no ✓, no timer | ◐ 2 s pause, Return, leaving the field; no dirty indicator |
 | Status/Type/Priority/Module editing in panel | ✅ status moves task to top of lane | ✅ status moves task to top of lane | ✅ status moves task to end of lane | ✅ status moves task to top of lane |
 | Labels editor in panel | ✅ chips + "+" toggle menu | ✅ chips + toggle menu | ✅ checkboxes, saved when popover closes | ◐ toggle chips; can't create a label here |
 | Due date editing | ✅ calendar picker with Today / No Due Date in panel; quick presets in sheet | ◐ calendar + clear (✕) in panel, no Today shortcut there; presets in sheet | ◐ free-text YYYY-MM-DD entry, no calendar | ◐ date field with Today and No due date in the panel; no sheet presets |
 | Created/Completed timestamps in panel | ◐ Completed and Committed rows; Created only in History | ✅ Created, Updated, Completed | ◐ Created only | ◐ Created and Completed; no Updated |
-| New/Edit work-item sheet | ✅ 820pt; due date presets only (no calendar) | ◐ 820–900pt; due date presets only; no commit field | ◐ 520px create-only dialog (no edit mode); no labels or commit fields; free-text due; create-then-update in two steps, always at the lane end | ◐ create-only sheet with every field (status, priority, type, module, due with presets, labels, notes); no edit mode, no commit field |
+| New/Edit work-item sheet | ✅ 820pt; due date presets only (no calendar) | ◐ 820–900pt; due date presets only; no commit field | ◐ 520px create-only dialog (no edit mode); no labels or commit fields; free-text due; create-then-update in two steps, always at the lane end | ✅ one sheet for create and edit, every field incl. commit; due date presets and a date field |
 | "Create more" (keep entering tasks) | ✅ | ✅ | ❌ | ✅ |
 | Copy task ID | ✅ panel, menus (⌥⌘C for full commit hash) | ✅ panel and card menu | ❌ no clipboard code in the GUI | ✅ panel and right-click menu |
 | Delete task with optional confirmation | ✅ setting "Ask before deleting" | ✅ same setting | ◐ always confirms; no setting | ✅ setting "Ask before deleting a work item" |
@@ -154,8 +154,8 @@ Headline gaps:
 | Modules tab: cards, progress, editor | ✅ name + description in one sheet | ✅ name + description in one editor | ◐ create asks name only; description via separate prompt | ✅ name + description in one dialog |
 | Module delete confirmation | ❌ immediate | ❌ immediate | ✅ confirms | ✅ confirms |
 | Labels tab + management (add/rename/recolor/delete) | ✅ managed in Project Settings; tab is display + "View on Board" | ✅ managed in Project Settings; tab adds progress bars | ✅ managed on Labels page | ✅ managed on the Labels tab (delete confirms); View on board filters by it |
-| Pin task/module to sidebar + reorder pins | ✅ drag reorder | ✅ native drag + Move up/down | ◐ Move up/down via context menu only | ❌ |
-| Foldable sidebar sections (Pinned/Modules/Labels) | ✅ remembered globally by name | ✅ remembered globally by key | ❌ sections always expanded | ❌ |
+| Pin task/module to sidebar + reorder pins | ✅ drag reorder | ✅ native drag + Move up/down | ◐ Move up/down via context menu only | ◐ Move up/down from the pin's ⋯ menu; no drag; pin from the panel, card menu, or module card |
+| Foldable sidebar sections (Pinned/Modules/Labels) | ✅ remembered globally by name | ✅ remembered globally by key | ❌ sections always expanded | ✅ remembered globally by section |
 | Cycles tab/page/picker/pins | ❌ | ❌ | ❌ (core store CRUD exists, no CLI either; see Appendix A) | ❌ |
 
 ## 7. Search & command palette (⌘K / Ctrl+K)
@@ -176,7 +176,7 @@ Headline gaps:
 | Blocked chip on board (unfinished blocker) | ✅ board cards only | ✅ board cards only | ❌ | ✅ board cards only |
 | Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ❌ |
 | Outside links create/disconnect in GUI | ❌ CLI/connector only | ❌ CLI only | ❌ CLI only | ❌ |
-| Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ❌ |
+| Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ◐ panel and sheet field resolve a prefix; chip copies the full hash; unlink; commit date always shown (no Show/Hide) |
 | Commit details (full `git show`, open on GitHub/GitNav) | ✅ local sheet + external destinations (setting), Open Commit ⌥⌘O | ❌ | ❌ | ❌ |
 | History tab per task | ✅ actor + sync outcome (applied/older/refused) | ✅ actor + relative time | ◐ field, values, timestamp; no actor, no outcome | ✅ |
 | Restore a single history change in GUI | ◐ task changes (`t<seq>`) only; no project-level (`e<seq>`) | ❌ no `Seq` in C# model, no wrapper, no button | ❌ CLI (`restore-change`) | ◐ task changes (`t<seq>`) only; checked end to end |

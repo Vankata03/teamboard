@@ -89,6 +89,17 @@ export function DisplayMenu() {
           </button>
         ))}
       </div>
+      {display.layout === "board" && (
+        <label className="field">
+          <span>Swimlanes</span>
+          <select value={display.swimlanes} onChange={(event) => setDisplay({ ...display, swimlanes: event.target.value as typeof display.swimlanes })}>
+            <option value="none">None</option>
+            <option value="module">Module</option>
+            <option value="priority">Priority</option>
+            <option value="label">Label</option>
+          </select>
+        </label>
+      )}
       <fieldset className="choice-group">
         <legend>Card fields</legend>
         {CARD_FIELDS.map(({ field, label }) => (

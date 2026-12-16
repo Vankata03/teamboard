@@ -6,7 +6,7 @@ const PRIORITIES: Priority[] = ["urgent", "high", "medium", "low", "none"];
 
 /** A work item's right-click menu: open, copy its ID, move, priority, release, archive, delete. */
 export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: number }) {
-  const { tasks, lanes, projects, select, moveTask, editTask, releaseTask, archiveTask, deleteTask, present } = useModel();
+  const { tasks, lanes, projects, pins, select, moveTask, editTask, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = useModel();
   const root = useRef<HTMLDivElement>(null);
   const task = tasks.find((each) => each.id === taskId);
 
@@ -65,6 +65,21 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
           Release from {task.agent}
         </button>
       )}
+      {pins.some((pin) => pin.kind === "task" && pin.item_id === task.id) ? (
+        <button role="menuitem" className="menu-item" onClick={run(() => unpinItem("task", task.id))}>
+          <span className="menu-check" />
+          Unpin
+        </button>
+      ) : (
+        <button role="menuitem" className="menu-item" onClick={run(() => pinItem("task", task.id))}>
+          <span className="menu-check" />
+          Pin to sidebar
+        </button>
+      )}
+      <button role="menuitem" className="menu-item" onClick={run(() => present({ kind: "editTask", taskId: task.id }))}>
+        <span className="menu-check" />
+        Edit…
+      </button>
       <button role="menuitem" className="menu-item" onClick={run(() => archiveTask(task.id))}>
         <span className="menu-check" />
         Archive

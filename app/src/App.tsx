@@ -2,10 +2,12 @@ import { useEffect, useRef } from "react";
 import { Board } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
-import { ManageProjectsDialog, ModuleDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { SidebarSections } from "./components/SidebarSections";
 import { TaskMenu } from "./components/TaskMenu";
+import { SwimlaneMove } from "./backend/types";
 import { filtering, storeIndex, visibleTasks } from "./display";
 import { LabelsView } from "./views/LabelsView";
 import { ModulesView } from "./views/ModulesView";
@@ -53,9 +55,9 @@ export default function App() {
   const scope = modules.find((m) => m.id === filters.module);
   // The board reports a drop as the lane's shown order; the store wants an index in the whole lane.
   const menu = (task: { id: string }, x: number, y: number) => model.present({ kind: "taskMenu", taskId: task.id, x, y });
-  const move = (id: string, laneId: string, order: string[]) => {
+  const move = (id: string, laneId: string, order: string[], swimlane: SwimlaneMove | null) => {
     const all = tasks.filter((task) => task.lane_id === laneId).sort((a, b) => a.sort_order - b.sort_order).map((task) => task.id);
-    model.moveTask(id, laneId, storeIndex(id, order, all));
+    model.moveTask(id, laneId, storeIndex(id, order, all), swimlane);
   };
 
   return (
@@ -74,11 +76,13 @@ export default function App() {
         </div>
         {projects.map((p) => (
           <button key={p.id} className={`sidebar-row${!home && p.id === projectId ? " current" : ""}`} onClick={() => model.openProject(p.id)}>
-            <span className="sidebar-key">{p.key}</span>
+            <span className={`sidebar-key project-mark color-${p.color}`}>{projectIcon(p.icon) || <span className="swatch" />}</span>
             {p.name}
+            <span className="sidebar-key trailing">{p.key}</span>
           </button>
         ))}
         {projects.length === 0 && <div className="empty">No projects in {current?.name ?? "this workspace"} yet.</div>}
+        {!home && <SidebarSections />}
         <div className="sidebar-footer">
           <button className="button small" title={`Settings (${MOD},)`} onClick={() => model.present({ kind: "settings" })}>
             Settings
@@ -195,6 +199,9 @@ export default function App() {
       {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
       {presentation?.kind === "settings" && <SettingsDialog />}
       {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
+      {presentation?.kind === "editTask" && tasks.some((task) => task.id === presentation.taskId) && (
+        <NewTaskSheet key={presentation.taskId} task={tasks.find((task) => task.id === presentation.taskId)} />
+      )}
       {presentation?.kind === "taskMenu" && <TaskMenu taskId={presentation.taskId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
@@ -270,6 +277,7 @@ function shortcuts(event: KeyboardEvent) {
     const key = event.key.toLowerCase();
     if (key === ",") model.present({ kind: "settings" });
     else if (key === "/") model.present({ kind: "shortcuts" });
+    else if (key === "o" && model.selectedId && !model.presentation) model.present({ kind: "editTask", taskId: model.selectedId });
     else if (key === "s") model.toggleSidebar();
     else if (key === "0" && ready) model.goHome();
     else if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });

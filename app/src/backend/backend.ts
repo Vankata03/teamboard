@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Project, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -21,6 +21,12 @@ export interface Backend {
   /** Puts the task at `index` in the lane, counted without the task itself. */
   moveTask(id: string, laneId: string, index: number): Promise<Task>;
   setTaskLabels(taskId: string, labelIds: string[]): Promise<void>;
+  /** A move that also sets the module, priority, or label of the swimlane it lands in. */
+  moveTaskToSwimlane(id: string, laneId: string, index: number, swimlane: SwimlaneMove | null): Promise<Task>;
+  pins(projectId: string): Promise<Pin[]>;
+  pinItem(kind: PinKind, itemId: string): Promise<Pin>;
+  unpinItem(kind: PinKind, itemId: string): Promise<void>;
+  movePin(id: string, index: number): Promise<void>;
   /** Deletes for good, with its History. Prefer `archiveTask`. */
   deleteTask(id: string): Promise<void>;
   /** Hands an item back from the agent shown as holding it. The app never claims. */
@@ -133,6 +139,21 @@ export class TauriBackend implements Backend {
   }
   async setTaskLabels(taskId: string, labelIds: string[]) {
     await this.call("set_task_labels", { task_id: taskId, label_ids: labelIds });
+  }
+  moveTaskToSwimlane(id: string, laneId: string, index: number, swimlane: SwimlaneMove | null) {
+    return this.call<Task>("move_task_to_swimlane", { id, lane_id: laneId, index, swimlane });
+  }
+  pins(projectId: string) {
+    return this.call<Pin[]>("pins", { project_id: projectId });
+  }
+  pinItem(kind: PinKind, itemId: string) {
+    return this.call<Pin>("pin_item", { kind, item_id: itemId });
+  }
+  async unpinItem(kind: PinKind, itemId: string) {
+    await this.call("unpin_item", { kind, item_id: itemId });
+  }
+  async movePin(id: string, index: number) {
+    await this.call("move_pin", { id, index });
   }
   async deleteTask(id: string) {
     await this.call("delete_task", { id });

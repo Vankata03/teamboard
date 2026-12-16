@@ -2,7 +2,7 @@ import { useModel } from "../model";
 
 /** The project's modules as cards with their progress; each opens its editor or its items. */
 export function ModulesView() {
-  const { modules, tasks, present, deleteModule, setFilters, setView } = useModel();
+  const { modules, tasks, pins, present, deleteModule, setFilters, setView, pinItem, unpinItem } = useModel();
   return (
     <div className="manage-page">
       <div className="add-row">
@@ -37,6 +37,15 @@ export function ModulesView() {
                 <button className="button small" onClick={() => present({ kind: "module", module })}>
                   Edit
                 </button>
+                {pins.some((pin) => pin.kind === "module" && pin.item_id === module.id) ? (
+                  <button className="button small" onClick={() => unpinItem("module", module.id)}>
+                    Unpin
+                  </button>
+                ) : (
+                  <button className="button small" onClick={() => pinItem("module", module.id)}>
+                    Pin
+                  </button>
+                )}
                 <button className="button small destructive" onClick={() => deleteModule(module)}>
                   Delete
                 </button>

@@ -14,6 +14,23 @@ export interface ImportSummary {
   backup: string | null;
 }
 
+/** What a drop into another swimlane also changes. */
+export type SwimlaneMove =
+  | { by: "module"; module_id: string | null }
+  | { by: "priority"; priority: Priority }
+  | { by: "label"; from_label_id: string | null; to_label_id: string | null };
+
+export type PinKind = "task" | "module" | "cycle";
+
+/** A work item or module pinned to its project's part of the sidebar. */
+export interface Pin {
+  id: string;
+  project_id: string;
+  kind: PinKind;
+  item_id: string;
+  sort_order: number;
+}
+
 export type LinkKind = "blocks" | "relates" | "evidence";
 
 /** A link between two work items (`blocks`, `relates`), or from one to a URL or path (`evidence`). */
@@ -67,6 +84,10 @@ export interface Task {
   /** The agent that holds the item or held it last; empty when none did. */
   agent: string;
   agent_session: AgentSession;
+  /** A full commit hash once resolved against the project's repository. */
+  commit_id: string | null;
+  /** Git's committer time for `commit_id`, ISO 8601; read-only. */
+  commit_date: string | null;
   [field: string]: unknown;
 }
 

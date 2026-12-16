@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Backend, DataFiles, TauriBackend, TauriDataFiles, TauriWorkspaces, Workspaces } from "./backend/backend";
-import { Label, Lane, Module, Priority, Project, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
@@ -36,6 +36,8 @@ export interface TaskDraft {
   moduleId: string | null;
   labelIds: string[];
   dueDate: string | null;
+  /** A commit hash or prefix, resolved against the project's repository; null for none. */
+  commitId: string | null;
 }
 
 /** A question before something that can't be taken back easily. */
@@ -60,6 +62,8 @@ export type Presentation =
   | { kind: "shortcuts" }
   /** The New Work Item sheet, starting in a lane when one is given. */
   | { kind: "newTask"; laneId?: string }
+  /** The same sheet, editing a work item (⌘O / Ctrl+O, or the panel's Expand). */
+  | { kind: "editTask"; taskId: string }
   /** A work item's right-click menu, at a point in the window. */
   | { kind: "taskMenu"; taskId: string; x: number; y: number }
   /** Merge or Replace for the export file at `path`. */
@@ -81,6 +85,10 @@ interface State {
   home: boolean;
   /** Every project's work items, loaded while Home shows. */
   everything: Task[];
+  /** The open project's pins, in sidebar order. */
+  pins: Pin[];
+  /** Folded sidebar sections, kept between launches. */
+  folded: string[];
   sidebarHidden: boolean;
   sidebarWidth: number;
   /** The path of the last backup made in this session. */
@@ -126,7 +134,14 @@ interface State {
   setFilters(filters: Filters): void;
   /** Opens the New Work Item sheet. */
   createTask(laneId?: string): void;
-  moveTask(id: string, laneId: string, index: number): Promise<void>;
+  moveTask(id: string, laneId: string, index: number, swimlane?: SwimlaneMove | null): Promise<void>;
+  /** Saves the edit sheet: fields, labels, and the lane when it changed. */
+  saveTaskFrom(id: string, draft: TaskDraft): Promise<boolean>;
+  pinItem(kind: PinKind, itemId: string): Promise<void>;
+  unpinItem(kind: PinKind, itemId: string): Promise<void>;
+  movePin(pin: Pin, by: -1 | 1): Promise<void>;
+  /** Folds or unfolds a sidebar section (`pinned`, `modules`, `labels`). */
+  toggleSection(section: string): void;
   /**
    * Changes some fields of a work item. The change shows at once and builds on the newest copy, so
    * two quick edits don't send the first one's stale fields with the second.
@@ -237,6 +252,8 @@ export const useModel = create<State>((set, get) => {
     home: loadSettings().openAt === "home" || (loadSettings().openAt === "last" && read("place") === "home"),
     everything: [],
     sidebarHidden: read("sidebarHidden") === "true",
+    pins: [],
+    folded: (read("folded") ?? "").split(",").filter(Boolean),
     sidebarWidth: Math.min(320, Math.max(210, Number(read("sidebarWidth")) || 240)),
     lastBackup: null,
     archived: [],
@@ -333,12 +350,13 @@ export const useModel = create<State>((set, get) => {
           set({ projects, version });
           return;
         }
-        const [lanes, tasks, labels, modules, blocked] = await Promise.all([
+        const [lanes, tasks, labels, modules, blocked, pins] = await Promise.all([
           backend.lanes(id),
           backend.tasks(id),
           backend.labels(id),
           backend.modules(id),
           backend.blockedTaskIds(id),
+          backend.pins(id),
         ]);
         const archived = get().view === "archived" ? await backend.archivedTasks(id) : [];
         set({
@@ -347,6 +365,7 @@ export const useModel = create<State>((set, get) => {
           lanes: [...lanes].sort((a, b) => a.sort_order - b.sort_order),
           tasks,
           blocked,
+          pins: [...pins].sort((a, b) => a.sort_order - b.sort_order),
           labels: [...labels].sort((a, b) => a.sort_order - b.sort_order),
           modules: [...modules].sort((a, b) => a.sort_order - b.sort_order),
           version,
@@ -393,6 +412,7 @@ export const useModel = create<State>((set, get) => {
           kind: draft.kind,
           module_id: draft.moduleId,
           due_date: draft.dueDate,
+          commit_id: draft.commitId,
         });
         if (draft.labelIds.length) await backend.setTaskLabels(task.id, draft.labelIds);
         return task;
@@ -435,13 +455,64 @@ export const useModel = create<State>((set, get) => {
       if (get().projectId) set({ presentation: { kind: "newTask", laneId } });
     },
 
-    moveTask: (id, laneId, index) =>
+    moveTask: (id, laneId, index, swimlane) =>
       attempt(async () => {
         // The board already shows the drop; the store's answer and a reload settle the order.
         set({ tasks: get().tasks.map((task) => (task.id === id ? { ...task, lane_id: laneId } : task)) });
-        await backend.moveTask(id, laneId, index);
+        if (swimlane) await backend.moveTaskToSwimlane(id, laneId, index, swimlane);
+        else await backend.moveTask(id, laneId, index);
         await get().reload();
       }).then(() => undefined),
+
+    saveTaskFrom: async (id, draft) => {
+      const saved = await attempt(async () => {
+        const task = get().tasks.find((each) => each.id === id);
+        if (!task) return;
+        // The lane first: a move into another lane type changes the status the update then keeps.
+        const moved = task.lane_id === draft.laneId ? task : await backend.moveTask(id, draft.laneId, 0);
+        await backend.updateTask({
+          ...moved,
+          title: draft.title,
+          notes: draft.notes,
+          priority: draft.priority,
+          kind: draft.kind,
+          module_id: draft.moduleId,
+          due_date: draft.dueDate,
+          commit_id: draft.commitId,
+        });
+        const same = draft.labelIds.length === task.label_ids.length && draft.labelIds.every((label) => task.label_ids.includes(label));
+        if (!same) await backend.setTaskLabels(id, draft.labelIds);
+        return true;
+      });
+      await get().reload();
+      return saved === true;
+    },
+
+    pinItem: (kind, itemId) =>
+      attempt(async () => {
+        await backend.pinItem(kind, itemId);
+        await get().reload();
+      }).then(() => undefined),
+
+    unpinItem: (kind, itemId) =>
+      attempt(async () => {
+        await backend.unpinItem(kind, itemId);
+        await get().reload();
+      }).then(() => undefined),
+
+    movePin: (pin, by) =>
+      attempt(async () => {
+        const index = get().pins.findIndex((each) => each.id === pin.id) + by;
+        if (index < 0 || index >= get().pins.length) return;
+        await backend.movePin(pin.id, index);
+        await get().reload();
+      }).then(() => undefined),
+
+    toggleSection: (section) => {
+      const folded = get().folded.includes(section) ? get().folded.filter((each) => each !== section) : [...get().folded, section];
+      write("folded", folded.join(","));
+      set({ folded });
+    },
 
     editTask: (id, patch) =>
       attempt(async () => {

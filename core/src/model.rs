@@ -238,7 +238,11 @@ pub enum AgentSession {
     Idle,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+/// What a drop into another swimlane changes besides the lane. On the JSON bridge:
+/// `{"by":"module","module_id":…}`, `{"by":"priority","priority":"high"}`,
+/// `{"by":"label","from_label_id":…,"to_label_id":…}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(tag = "by", rename_all = "lowercase")]
 pub enum SwimlaneMove {
     Module { module_id: Option<String> },
     Priority { priority: Priority },

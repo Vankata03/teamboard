@@ -1678,3 +1678,192 @@ kbd {
 .popover .segmented {
   align-self: flex-start;
 }
+
+/* Sidebar: project marks, sections, pins */
+
+.project-mark {
+  min-width: 20px;
+  font-size: 14px;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.project-mark .swatch {
+  width: 9px;
+  height: 9px;
+}
+
+.sidebar-key.trailing {
+  margin-left: auto;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 10px;
+}
+
+.sidebar-section-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  padding: 4px 10px;
+  text-align: left;
+}
+
+.sidebar-section .sidebar-row .sidebar-key {
+  min-width: 20px;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.pin-row {
+  padding: 0 4px 0 0;
+}
+
+.pin-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  padding: 6px 0 6px 10px;
+  text-align: left;
+  color: var(--text);
+}
+
+.pin-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shown on hover or keyboard focus; transparent rather than hidden, so Tab still reaches it. */
+.pin-row .menu .button.icon {
+  opacity: 0;
+  padding: 0 6px;
+}
+
+.pin-row:hover .menu .button.icon,
+.pin-row:focus-within .menu .button.icon,
+.pin-row .menu .button[aria-expanded="true"] {
+  opacity: 1;
+}
+
+/* Swimlanes */
+
+.board.swimlanes {
+  display: grid;
+  grid-template-columns: repeat(var(--lanes), 280px);
+  grid-auto-rows: min-content;
+  align-content: start;
+  gap: 10px 12px;
+}
+
+.swim-headers,
+.swim-row,
+.swimlane {
+  display: contents;
+}
+
+.lane-head-only {
+  min-height: 0;
+  height: auto;
+}
+
+.swimlane-header {
+  grid-column: 1 / -1;
+  justify-self: start;
+  /* Stays at the left edge while the board scrolls sideways. */
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  padding: 6px 2px 0;
+  text-align: left;
+  color: var(--text);
+}
+
+.swimlane-chevron {
+  width: 12px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.board.swimlanes .lane-items {
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 8px;
+  min-height: 56px;
+}
+
+/* Icon picker, commit */
+
+.emoji-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.emoji {
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 17px;
+  padding: 0;
+}
+
+.emoji.none {
+  width: auto;
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.emoji.current {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.mono,
+.commit-chip {
+  font-family: var(--mono);
+}
+
+.commit-chip {
+  text-transform: none;
+  background: none;
+  cursor: pointer;
+}
+
+.commit-date {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.commit-input {
+  justify-self: start;
+  font-size: 13px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  width: 180px;
+}

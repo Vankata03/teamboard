@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Priority, TaskKind } from "../backend/types";
+import { Priority, Task, TaskKind } from "../backend/types";
 import { today } from "../display";
 import { MarkdownEditor } from "../editor/MarkdownEditor";
 import { TaskDraft, useModel } from "../model";
@@ -10,12 +10,24 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
 const title = (word: string) => word[0].toUpperCase() + word.slice(1);
 
 /**
- * The New Work Item sheet: every field at once, created at the top of its lane. "Create more"
- * keeps the sheet open, with the same lane and properties, for the next item.
+ * The work item sheet. New: every field at once, created at the top of its lane; "Create more"
+ * keeps it open, with the same lane and properties, for the next item. With `task` it edits that
+ * item instead, saved together on Save.
  */
-export function NewTaskSheet({ laneId }: { laneId?: string }) {
-  const { lanes, labels, modules, filters, createTaskFrom, present, error } = useModel();
+export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task }) {
+  const { lanes, labels, modules, filters, createTaskFrom, saveTaskFrom, present, error } = useModel();
   const start = laneId ?? (lanes.find((lane) => lane.status === "todo") ?? lanes[0])?.id ?? "";
+  const editing = (task: Task): TaskDraft => ({
+    laneId: task.lane_id,
+    title: task.title,
+    notes: task.notes,
+    priority: task.priority,
+    kind: task.kind,
+    moduleId: task.module_id,
+    labelIds: task.label_ids,
+    dueDate: task.due_date,
+    commitId: task.commit_id,
+  });
   const blank = (): TaskDraft => ({
     laneId: start,
     title: "",
@@ -26,8 +38,9 @@ export function NewTaskSheet({ laneId }: { laneId?: string }) {
     moduleId: filters.module && filters.module !== "none" ? filters.module : null,
     labelIds: [],
     dueDate: null,
+    commitId: null,
   });
-  const [draft, setDraft] = useState<TaskDraft>(blank);
+  const [draft, setDraft] = useState<TaskDraft>(() => (task ? editing(task) : blank()));
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   // A new editor for each item, so "Create more" starts with empty notes.
@@ -37,17 +50,18 @@ export function NewTaskSheet({ laneId }: { laneId?: string }) {
   const create = async () => {
     if (!draft.title.trim() || busy) return;
     setBusy(true);
-    const created = await createTaskFrom({ ...draft, title: draft.title.trim() });
+    const clean = { ...draft, title: draft.title.trim(), commitId: draft.commitId?.trim() || null };
+    const created = task ? await saveTaskFrom(task.id, clean) : await createTaskFrom(clean);
     setBusy(false);
     if (!created) return;
-    if (more) {
+    if (more && !task) {
       setDraft({ ...draft, title: "", notes: "" });
       setRound(round + 1);
     } else present(null);
   };
 
   return (
-    <Modal title="New work item" wide>
+    <Modal title={task ? "Edit work item" : "New work item"} wide>
       <input
         className="sheet-title"
         aria-label="Title"
@@ -106,6 +120,15 @@ export function NewTaskSheet({ laneId }: { laneId?: string }) {
           <span>Due</span>
           <input type="date" aria-label="Due date" value={draft.dueDate ?? ""} onChange={(event) => change({ dueDate: event.target.value || null })} />
         </label>
+        <label className="field">
+          <span>Commit</span>
+          <input
+            className="mono"
+            placeholder="Hash or prefix"
+            value={draft.commitId ?? ""}
+            onChange={(event) => change({ commitId: event.target.value || null })}
+          />
+        </label>
         <div className="field">
           <span>Due presets</span>
           <div className="preset-row">
@@ -140,15 +163,17 @@ export function NewTaskSheet({ laneId }: { laneId?: string }) {
       )}
       {error && <div className="error">{error}</div>}
       <div className="dialog-buttons">
-        <label className="choice create-more">
-          <input type="checkbox" checked={more} onChange={() => setMore(!more)} />
-          Create more
-        </label>
+        {!task && (
+          <label className="choice create-more">
+            <input type="checkbox" checked={more} onChange={() => setMore(!more)} />
+            Create more
+          </label>
+        )}
         <button className="button" onClick={() => present(null)}>
           Cancel
         </button>
         <button className="button prominent" disabled={!draft.title.trim() || busy} onClick={create}>
-          Create
+          {task ? "Save" : "Create"}
         </button>
       </div>
     </Modal>

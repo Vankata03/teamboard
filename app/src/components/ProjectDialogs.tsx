@@ -3,6 +3,17 @@ import { Module } from "../backend/types";
 import { backend, useModel } from "../model";
 import { Modal } from "./Dialogs";
 
+const COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
+const EMOJI = ["📁", "🚀", "🛠️", "🏠", "📚", "🎯", "💡", "🧪", "🎨", "📝", "🌱", "⚙️", "🐛", "📦", "🗂️", "🌍", "💼", "🎮", "🎵", "🏃", "🍳", "✈️", "💰", "❤️"];
+
+/**
+ * A project's icon as the sidebar shows it: an emoji, or nothing. Icons from the Mac app are SF
+ * Symbol names (`hammer`), which this app can't draw, so they show as no icon.
+ */
+export function projectIcon(icon: string): string {
+  return /^[\x00-\x7F]*$/.test(icon) ? "" : icon;
+}
+
 /** Name, key, notes and the linked Git working tree of the open project, saved together. */
 export function ProjectSettingsDialog() {
   const { projects, projectId, saveProjectSettings, present, error } = useModel();
@@ -11,6 +22,8 @@ export function ProjectSettingsDialog() {
   const [key, setKey] = useState(project?.key ?? "");
   const [notes, setNotes] = useState(project?.notes ?? "");
   const [repository, setRepository] = useState("");
+  const [icon, setIcon] = useState(projectIcon(project?.icon ?? ""));
+  const [color, setColor] = useState(project?.color ?? "indigo");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -20,7 +33,9 @@ export function ProjectSettingsDialog() {
   if (!project) return null;
   const save = async () => {
     setBusy(true);
-    const saved = await saveProjectSettings({ ...project, name, key, notes }, repository.trim() || null);
+    // An SF Symbol name from the Mac app stays unless an emoji or "No icon" replaces it.
+    const keptIcon = icon || (projectIcon(project.icon) ? "" : project.icon);
+    const saved = await saveProjectSettings({ ...project, name, key, notes, icon: keptIcon, color }, repository.trim() || null);
     setBusy(false);
     if (saved) present(null);
   };
@@ -37,6 +52,35 @@ export function ProjectSettingsDialog() {
           Work items show as {key || "KEY"}-1.
         </small>
       </label>
+      <div className="field">
+        <span>Icon</span>
+        <div className="emoji-grid" role="radiogroup" aria-label="Icon">
+          {EMOJI.map((each) => (
+            <button key={each} role="radio" aria-checked={icon === each} className={`emoji${icon === each ? " current" : ""}`} onClick={() => setIcon(each)}>
+              {each}
+            </button>
+          ))}
+          <button role="radio" aria-checked={icon === ""} className={`emoji none${icon === "" ? " current" : ""}`} onClick={() => setIcon("")}>
+            No icon
+          </button>
+        </div>
+      </div>
+      <div className="field">
+        <span>Color</span>
+        <div className="accent-row" role="radiogroup" aria-label="Color">
+          {COLORS.map((each) => (
+            <button
+              key={each}
+              role="radio"
+              aria-checked={color === each}
+              aria-label={each[0].toUpperCase() + each.slice(1)}
+              className={`accent-dot color-${each}${color === each ? " current" : ""}`}
+              style={{ background: "var(--label)" }}
+              onClick={() => setColor(each)}
+            />
+          ))}
+        </div>
+      </div>
       <label className="field">
         <span>Notes</span>
         <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />

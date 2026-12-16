@@ -383,6 +383,79 @@ async function shoot(page, name) {
     expect(task.lane === "Review" && task.priority === "urgent", `OB-11 is in ${task.lane}, ${task.priority}`);
   });
 
+  await check("swimlanes by priority: a drop into another swimlane sets the priority", async () => {
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.locator(".field", { hasText: "Swimlanes" }).locator("select").selectOption("priority");
+    await page.keyboard.press("Escape");
+    const card = page.locator(".card", { hasText: "OB-13" });
+    const from = await card.boundingBox();
+    const target = page.locator(".swimlane", { has: page.locator(".swimlane-header", { hasText: /^▾Urgent/ }) }).locator('.lane-items[data-lane="In Progress"]');
+    const to = await target.boundingBox();
+    await shoot(page, "swimlanes");
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.move(from.x + from.width / 2 + ((to.x + 40 - from.x - from.width / 2) * step) / 12, from.y + from.height / 2 + ((to.y + 20 - from.y - from.height / 2) * step) / 12);
+      await sleep(16);
+    }
+    await page.mouse.up();
+    await sleep(800);
+    const task = ob(store, "show", "OB-13");
+    expect(task.priority === "urgent" && task.lane === "In Progress", `OB-13 is ${task.priority} in ${task.lane}`);
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.locator(".field", { hasText: "Swimlanes" }).locator("select").selectOption("none");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("pin a work item to the sidebar and unpin it", async () => {
+    await page.locator(".card", { hasText: "OB-9" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin to sidebar" }).click();
+    const pinned = page.getByRole("region", { name: "Pinned" });
+    const row = pinned.locator(".pin-row", { hasText: "Write the README" });
+    await row.waitFor({ timeout: 5000 });
+    await shoot(page, "pinned");
+    await row.hover();
+    await row.getByRole("button", { name: /pin actions/ }).click();
+    await page.getByRole("menuitem", { name: "Unpin" }).click();
+    await row.waitFor({ state: "detached", timeout: 5000 });
+  });
+
+  await check("a sidebar section folds", async () => {
+    const modules = page.getByRole("region", { name: "Modules" });
+    await modules.getByRole("button", { name: /Modules/ }).click();
+    expect((await modules.locator(".sidebar-row").count()) === 0, "rows still shown");
+    await modules.getByRole("button", { name: /Modules/ }).click();
+    await modules.locator(".sidebar-row").first().waitFor();
+  });
+
+  await check("Ctrl+O edits a work item in the full sheet", async () => {
+    await page.locator(".card", { hasText: "OB-12" }).click();
+    await page.keyboard.press("Control+O");
+    const sheet = page.getByRole("dialog", { name: "Edit work item" });
+    await sheet.getByLabel("Title").fill("Smooth drop animation (sheet)");
+    await sheet.locator(".field", { hasText: "Status" }).locator("select").selectOption({ label: "Review" });
+    await shoot(page, "edit-sheet");
+    await sheet.getByRole("button", { name: "Save" }).click();
+    await sleep(600);
+    const task = ob(store, "show", "OB-12");
+    expect(task.title === "Smooth drop animation (sheet)" && task.lane === "Review", `OB-12: ${task.title}, ${task.lane}`);
+  });
+
+  await check("a commit ID resolves against the linked repository", async () => {
+    const repo = join(out, "main", "repo");
+    mkdirSync(repo, { recursive: true });
+    const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true, stdio: "pipe" }).trim();
+    git("init", "-q");
+    git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-q", "--allow-empty", "-m", "first");
+    const hash = git("rev-parse", "HEAD");
+    run(["--store", store, "repository", "OB", repo]);
+    await page.locator(".panel").getByPlaceholder("Hash or prefix").fill(hash.slice(0, 8));
+    await page.keyboard.press("Enter");
+    await page.locator(".panel .commit-chip", { hasText: hash.slice(0, 7) }).waitFor({ timeout: 5000 });
+    expect(ob(store, "show", "OB-12").commit_id === hash, "full hash not stored");
+    await shoot(page, "commit");
+  });
+
   await check("a Blocked by link shows the Blocked chip", async () => {
     await page.locator(".card", { hasText: "OB-10" }).click();
     await page.getByRole("button", { name: "Add link" }).click();
@@ -461,9 +534,10 @@ async function shoot(page, name) {
     await sleep(1100);
     await page.keyboard.press("Control+,");
     await page.getByRole("button", { name: "Back up now" }).click();
-    await page.getByText("Last backup:").waitFor({ timeout: 5000 });
-    expect(automatic().length === 2, `backups after Back up now: ${automatic()}`);
+    // "Last backup:" already shows the automatic one, so wait for the file instead.
+    for (let tries = 0; automatic().length < 2 && tries < 50; tries++) await sleep(100);
     await page.keyboard.press("Escape");
+    expect(automatic().length === 2, `backups after Back up now: ${automatic()}`);
   });
 
   await check("new project from the sidebar", async () => {
@@ -502,14 +576,18 @@ async function shoot(page, name) {
     expect((await renamed.count()) === 0, "lane still there");
   });
 
-  await check("project settings change the key", async () => {
+  await check("project settings change the key, icon and color", async () => {
     await page.getByRole("button", { name: "Project actions" }).click();
     await page.getByRole("menuitem", { name: "Project settings…" }).click();
     await page.getByRole("dialog").getByLabel("Key").fill("QQ");
+    await page.getByRole("dialog").getByRole("radio", { name: "🚀" }).click();
+    await page.getByRole("dialog").getByRole("radio", { name: "Teal" }).click();
     await shoot(page, "project-settings");
     await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
     await sleep(500);
-    expect(ob(store, "projects").find((p) => p.name === "E2E Project")?.key === "QQ", "key not saved");
+    const saved = ob(store, "projects").find((p) => p.name === "E2E Project");
+    expect(saved?.key === "QQ" && saved?.icon === "🚀" && saved?.color === "teal", `saved ${JSON.stringify(saved)}`);
+    await page.locator(".sidebar-row", { hasText: "E2E Project" }).locator(".project-mark", { hasText: "🚀" }).waitFor();
   });
 
   await check("an archived project comes back from Manage projects", async () => {
