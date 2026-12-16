@@ -323,3 +323,257 @@ button {
   vertical-align: -2px;
   accent-color: var(--accent);
 }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.button.prominent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.button:disabled {
+  opacity: 0.5;
+}
+
+select,
+input {
+  font: inherit;
+  color: var(--text);
+}
+
+select {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.workspace-switcher select {
+  width: 100%;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.tabs {
+  display: flex;
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.tab {
+  border: 0;
+  background: none;
+  border-radius: 999px;
+  padding: 3px 12px;
+}
+
+.tab.current {
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+/* Setup */
+
+.setup {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  overflow-y: auto;
+}
+
+.setup-box {
+  width: min(880px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.setup-box h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.setup-lead {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.setup-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.setup-choice {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setup-choice h2 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.setup-choice p {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.setup-choice.current {
+  border-color: var(--accent);
+}
+
+.setup-choice.unavailable {
+  opacity: 0.6;
+}
+
+.soon {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: auto;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.field input {
+  font-size: 14px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* List */
+
+.list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 18px 18px;
+}
+
+.list-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  padding: 12px 8px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  padding: 7px 8px;
+  text-align: left;
+  cursor: default;
+}
+
+.list-row:hover {
+  background: var(--bg);
+}
+
+.list-row.selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.list-row .card-id {
+  min-width: 64px;
+}
+
+.list-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Task panel properties */
+
+.properties {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.property {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.property > span {
+  color: var(--text-3);
+}
+
+.property select {
+  justify-self: start;
+}
+
+.label-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.label-chip {
+  background: none;
+  cursor: default;
+  --label: var(--text-3);
+}
+
+.label-chip.on {
+  border-color: var(--label);
+  background: color-mix(in srgb, var(--label) 18%, transparent);
+  color: var(--text);
+}
+
+.color-red { --label: #e5484d; }
+.color-orange { --label: #f76b15; }
+.color-yellow { --label: #e0a20b; }
+.color-green { --label: #30a46c; }
+.color-mint { --label: #3dd6b5; }
+.color-teal { --label: #12a594; }
+.color-cyan { --label: #05a2c2; }
+.color-blue { --label: #0090ff; }
+.color-indigo { --label: #3e63dd; }
+.color-purple { --label: #8e4ec6; }
+.color-pink { --label: #d6409f; }
+.color-brown { --label: #ad7f58; }
+.color-gray,
+.color-graphite { --label: #8b8d98; }

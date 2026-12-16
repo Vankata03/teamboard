@@ -1,155 +1,98 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Backend, TauriBackend } from "./backend/backend";
-import { Lane, Project, Task } from "./backend/types";
+import { useEffect } from "react";
 import { Board } from "./board/Board";
-import { MarkdownEditor } from "./editor/MarkdownEditor";
-
-// Phase 1 prototype (docs/architecture/PLAN.md): projects, the board with dragging, and the task
-// panel with the Markdown notes editor, on the local store. This is the ADR 0001 check, not the
-// final layout.
-
-const backend: Backend = new TauriBackend();
+import { useModel } from "./model";
+import { Setup } from "./setup/Setup";
+import { TaskPanel } from "./TaskPanel";
+import { ListView } from "./views/ListView";
 
 export default function App() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState<string>();
-  const [lanes, setLanes] = useState<Lane[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [selectedId, setSelectedId] = useState<string>();
-  const [error, setError] = useState<string>();
+  const model = useModel();
+  const { workspaces, projects, projectId, lanes, tasks, view, selectedId, presentation, error } = model;
 
-  const attempt = useCallback(async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
-    try {
-      setError(undefined);
-      return await work();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    }
+  useEffect(() => {
+    useModel.getState().start();
+    const timer = window.setInterval(() => useModel.getState().poll(), 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    attempt(async () => {
-      const list = await backend.projects();
-      setProjects(list);
-      setProjectId((current) => current ?? list[0]?.id);
-    });
-  }, [attempt]);
-
-  const reload = useCallback(
-    (id: string) =>
-      attempt(async () => {
-        const [laneList, taskList] = await Promise.all([backend.lanes(id), backend.tasks(id)]);
-        setLanes([...laneList].sort((a, b) => a.sort_order - b.sort_order));
-        setTasks(taskList);
-      }),
-    [attempt],
-  );
-
-  useEffect(() => {
-    if (projectId) reload(projectId);
-  }, [projectId, reload]);
+  if (!workspaces) return <div className="window" />;
+  if (!workspaces.current) return <Setup />;
+  if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
 
   const project = projects.find((p) => p.id === projectId);
   const selected = tasks.find((task) => task.id === selectedId);
-
-  const replace = (task: Task) => setTasks((list) => list.map((other) => (other.id === task.id ? task : other)));
-
-  const move = (taskId: string, laneId: string, index: number) =>
-    attempt(async () => {
-      // The board already shows the drop; the store's answer, then a reload, settle the order.
-      replace({ ...tasks.find((task) => task.id === taskId)!, lane_id: laneId });
-      await backend.moveTask(taskId, laneId, index);
-      await reload(projectId!);
-    });
-
-  const addTask = () =>
-    attempt(async () => {
-      const lane = lanes.find((l) => l.status === "todo") ?? lanes[0];
-      if (!lane) return;
-      const task = await backend.createTask(lane.id, "New work item", true);
-      await reload(projectId!);
-      setSelectedId(task.id);
-    });
+  const current = workspaces.workspaces.find((w) => w.id === workspaces.current);
 
   return (
     <div className="window">
-      <nav className="sidebar">
+      <nav className="sidebar" aria-label="Projects">
+        <WorkspaceSwitcher />
         <div className="sidebar-title">Projects</div>
         {projects.map((p) => (
-          <button key={p.id} className={`sidebar-row${p.id === projectId ? " current" : ""}`} onClick={() => setProjectId(p.id)}>
+          <button key={p.id} className={`sidebar-row${p.id === projectId ? " current" : ""}`} onClick={() => model.openProject(p.id)}>
             <span className="sidebar-key">{p.key}</span>
             {p.name}
           </button>
         ))}
-        {projects.length === 0 && <div className="empty">No projects. Import one with the openboard command.</div>}
+        {projects.length === 0 && <div className="empty">No projects in {current?.name ?? "this workspace"} yet.</div>}
       </nav>
       <main className="page">
         <header className="page-header">
-          <h1>{project?.name ?? "OpenBoard"}</h1>
+          <h1>{project?.name ?? current?.name}</h1>
           {project && (
-            <button className="button" onClick={addTask}>
-              New work item
-            </button>
+            <div className="toolbar">
+              <div className="tabs" role="tablist">
+                {(["board", "list"] as const).map((each) => (
+                  <button key={each} role="tab" aria-selected={view === each} className={`tab${view === each ? " current" : ""}`} onClick={() => model.setView(each)}>
+                    {each === "board" ? "Board" : "List"}
+                  </button>
+                ))}
+              </div>
+              <button className="button" onClick={model.createTask}>
+                New work item
+              </button>
+            </div>
           )}
         </header>
-        {error && <div className="error" role="alert">{error}</div>}
-        {project && (
-          <Board project={project} lanes={lanes} tasks={tasks} selectedId={selectedId} onSelect={(task) => setSelectedId(task.id)} onMove={move} />
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
         )}
+        {project &&
+          (view === "board" ? (
+            <Board project={project} lanes={lanes} tasks={tasks} selectedId={selectedId ?? undefined} onSelect={(task) => model.select(task.id)} onMove={model.moveTask} />
+          ) : (
+            <ListView project={project} lanes={lanes} tasks={tasks} selectedId={selectedId} onSelect={(task) => model.select(task.id)} />
+          ))}
       </main>
-      {selected && project && (
-        <TaskPanel key={selected.id} task={selected} projectKey={project.key} onSaved={replace} onClose={() => setSelectedId(undefined)} attempt={attempt} />
-      )}
+      {selected && project && <TaskPanel key={selected.id} task={selected} projectKey={project.key} />}
     </div>
   );
 }
 
-interface PanelProps {
-  task: Task;
-  projectKey: string;
-  onSaved(task: Task): void;
-  onClose(): void;
-  attempt<T>(work: () => Promise<T>): Promise<T | undefined>;
-}
-
-/** Title and notes save after a 2 s pause or on leaving the field, as in the Mac app. */
-function TaskPanel({ task, projectKey, onSaved, onClose, attempt }: PanelProps) {
-  const [title, setTitle] = useState(task.title);
-  const [notes, setNotes] = useState(task.notes);
-  const timer = useRef<number>(undefined);
-  const latest = useRef({ title, notes });
-  latest.current = { title, notes };
-
-  const save = useCallback(() => {
-    window.clearTimeout(timer.current);
-    const { title, notes } = latest.current;
-    if (title === task.title && notes === task.notes) return;
-    attempt(async () => onSaved(await backend.updateTask({ ...task, title: title.trim() || task.title, notes })));
-  }, [attempt, onSaved, task]);
-
-  const later = () => {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(save, 2000);
-  };
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  const id = useMemo(() => `${projectKey}-${task.number}`, [projectKey, task.number]);
-
+function WorkspaceSwitcher() {
+  const workspaces = useModel((state) => state.workspaces);
+  const openWorkspace = useModel((state) => state.openWorkspace);
+  const present = useModel((state) => state.present);
+  if (!workspaces) return null;
+  const ADD = "__add__";
   return (
-    <aside className="panel">
-      <header className="panel-header">
-        <span className="card-id">{id}</span>
-        <button className="button" onClick={() => (save(), onClose())} aria-label="Close">
-          Close
-        </button>
-      </header>
-      <input
-        className="panel-title"
-        value={title}
-        onChange={(event) => (setTitle(event.target.value), later())}
-        onBlur={save}
-        onKeyDown={(event) => event.key === "Enter" && save()}
-      />
-      <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={save} />
-    </aside>
+    <label className="workspace-switcher">
+      <span className="visually-hidden">Workspace</span>
+      <select
+        value={workspaces.current ?? ""}
+        disabled={workspaces.pinned}
+        title={workspaces.pinned ? "Started on one store (OPENBOARD_STORE)" : undefined}
+        onChange={(event) => (event.target.value === ADD ? present({ kind: "addWorkspace" }) : openWorkspace(event.target.value))}
+      >
+        {workspaces.workspaces.map((workspace) => (
+          <option key={workspace.id} value={workspace.id}>
+            {workspace.name}
+          </option>
+        ))}
+        <option value={ADD}>Add workspace…</option>
+      </select>
+    </label>
   );
 }

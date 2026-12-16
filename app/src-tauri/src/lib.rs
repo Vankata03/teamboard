@@ -1,40 +1,134 @@
-//! The desktop shell: one Tauri command, `store_call`, that runs a store method by name with JSON
-//! arguments. It uses the same JSON bridge as the Windows app (`openboard_core::ffi::call`), so every
-//! rule stays in the core and the front end calls methods by the names the store already uses.
+//! The desktop shell. The front end reaches the open workspace's store through one command,
+//! `store_call`, which runs a store method by name with JSON arguments over the same JSON bridge
+//! the Windows app uses (`openboard_core::ffi::call`), so every rule stays in the core. The
+//! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`).
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod workspaces;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use openboard_core::ProjectStore;
+use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
+use workspaces::{Registry, Workspace};
 
-struct Store(Arc<ProjectStore>);
+struct App {
+    /// Where the registry and new workspace files live: the default store's folder.
+    folder: PathBuf,
+    default_store: PathBuf,
+    /// `OPENBOARD_STORE`, when set: one workspace on that file, no registry. For tests and trials.
+    pinned: Option<PathBuf>,
+    open: Mutex<Option<(Workspace, Arc<ProjectStore>)>>,
+}
+
+impl App {
+    fn registry(&self) -> Result<Registry, String> {
+        match &self.pinned {
+            Some(path) => {
+                let workspace = Workspace {
+                    id: "pinned".into(),
+                    name: file_name(path),
+                    kind: workspaces::Kind::Local,
+                    path: path.clone(),
+                };
+                Ok(Registry { current: Some(workspace.id.clone()), workspaces: vec![workspace] })
+            }
+            None => Registry::load(&self.folder, &self.default_store),
+        }
+    }
+
+    fn open(&self, workspace: Workspace) -> Result<(), String> {
+        if let Some(folder) = workspace.path.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        let store =
+            ProjectStore::open(workspace.path.to_string_lossy().into_owned()).map_err(|error| error.to_string())?;
+        *self.open.lock().map_err(|_| "the app's state is broken")? = Some((workspace, store));
+        Ok(())
+    }
+
+    fn store(&self) -> Result<Arc<ProjectStore>, String> {
+        let open = self.open.lock().map_err(|_| "the app's state is broken")?;
+        open.as_ref().map(|(_, store)| store.clone()).ok_or_else(|| "No workspace is open.".into())
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Workspace".into())
+}
+
+/// What the front end needs to draw the workspace switcher, or setup when `workspaces` is empty.
+#[derive(Serialize)]
+struct Workspaces {
+    workspaces: Vec<Workspace>,
+    current: Option<String>,
+    /// True under `OPENBOARD_STORE`: the one workspace can't be switched or added to.
+    pinned: bool,
+}
+
+#[tauri::command]
+fn workspace_list(app: State<'_, App>) -> Result<Workspaces, String> {
+    let registry = app.registry()?;
+    let current =
+        app.open.lock().map_err(|_| "the app's state is broken")?.as_ref().map(|(workspace, _)| workspace.id.clone());
+    Ok(Workspaces { workspaces: registry.workspaces, current, pinned: app.pinned.is_some() })
+}
+
+#[tauri::command]
+fn workspace_create_local(app: State<'_, App>, name: String) -> Result<Workspace, String> {
+    if app.pinned.is_some() {
+        return Err("This window is pinned to one store (OPENBOARD_STORE).".into());
+    }
+    let mut registry = app.registry()?;
+    let id = registry.add_local(&app.folder, &app.default_store, &name);
+    registry.current = Some(id.clone());
+    let workspace = registry.get(&id).cloned().expect("just added");
+    app.open(workspace.clone())?;
+    registry.save(&app.folder)?;
+    Ok(workspace)
+}
+
+#[tauri::command]
+fn workspace_open(app: State<'_, App>, id: String) -> Result<Workspace, String> {
+    let mut registry = app.registry()?;
+    let workspace = registry.get(&id).cloned().ok_or_else(|| format!("No workspace {id}."))?;
+    app.open(workspace.clone())?;
+    if app.pinned.is_none() {
+        registry.current = Some(id);
+        registry.save(&app.folder)?;
+    }
+    Ok(workspace)
+}
 
 /// `{"ok": …}` or `{"error": {"kind", "message"}}`, as `ffi::call` answers.
 #[tauri::command]
-async fn store_call(store: State<'_, Store>, method: String, args: Value) -> Result<Value, String> {
-    let store = store.0.clone();
+async fn store_call(app: State<'_, App>, method: String, args: Value) -> Result<Value, String> {
+    let store = app.store()?;
     tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::call(&store, &method, &args))
         .await
         .map_err(|error| error.to_string())
 }
 
-/// `OPENBOARD_STORE` when set (tests and trials use a copy), otherwise the same file the command uses.
-fn store_path() -> PathBuf {
-    std::env::var_os("OPENBOARD_STORE").map(PathBuf::from).unwrap_or_else(openboard_core::cli::default_store_path)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let path = store_path();
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
+    let default_store = openboard_core::cli::default_store_path();
+    let app = App {
+        folder: default_store.parent().map(Path::to_path_buf).unwrap_or_default(),
+        default_store,
+        pinned: std::env::var_os("OPENBOARD_STORE").map(PathBuf::from),
+        open: Mutex::new(None),
+    };
+    // Opens the workspace used last; a failure leaves none open, and the front end shows why.
+    if let Ok(registry) = app.registry()
+        && let Some(workspace) = registry.current.as_deref().and_then(|id| registry.get(id)).cloned()
+    {
+        let _ = app.open(workspace);
     }
-    let store = ProjectStore::open(path.to_string_lossy().into_owned()).expect("the store opens");
     tauri::Builder::default()
-        .manage(Store(store))
-        .invoke_handler(tauri::generate_handler![store_call])
+        .manage(app)
+        .invoke_handler(tauri::generate_handler![store_call, workspace_list, workspace_create_local, workspace_open])
         .run(tauri::generate_context!())
         .expect("the app starts");
 }

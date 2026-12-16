@@ -34,7 +34,41 @@ export interface Task {
   priority: Priority;
   kind: TaskKind;
   sort_order: number;
+  label_ids: string[];
+  module_id: string | null;
   [field: string]: unknown;
+}
+
+export interface Label {
+  id: string;
+  project_id: string;
+  name: string;
+  /** A color token, like `orange`. */
+  color: string;
+  sort_order: number;
+}
+
+export interface Module {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+}
+
+/** A workspace the desktop app can open (docs/adr/0004-workspaces-local-joined-or-hosted.md). */
+export interface Workspace {
+  id: string;
+  name: string;
+  kind: "local";
+  path: string;
+}
+
+export interface WorkspaceList {
+  workspaces: Workspace[];
+  current: string | null;
+  /** True when the app was started on one store (`OPENBOARD_STORE`): no switching or adding. */
+  pinned: boolean;
 }
 
 /** An error the store answered with; `kind` is `storage`, `not_found`, `invalid_input`, `import` or `bad_call`. */
