@@ -2,6 +2,8 @@
 // Data settings live in the store; these never sync.
 
 export type Appearance = "system" | "light" | "dark";
+/** Where the open project's theme tints the window. */
+export type ThemeTint = "window" | "sidebar" | "off";
 
 export interface Settings {
   appearance: Appearance;
@@ -13,9 +15,11 @@ export interface Settings {
   openAt: "home" | "last";
   /** Back up the open workspace once a day while the app runs. */
   automaticBackups: boolean;
+  /** Where the project theme tints: sidebar and window, the sidebar only, or nowhere. */
+  themeTint: ThemeTint;
 }
 
-export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true };
+export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window" };
 
 export const ACCENTS: { token: string; light: string; dark: string }[] = [
   { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },

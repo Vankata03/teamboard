@@ -55,6 +55,8 @@ export type Presentation =
   | { kind: "addWorkspace" }
   | { kind: "search" }
   | { kind: "projectSettings" }
+  /** The open project's theme editor, beside the sidebar. */
+  | { kind: "themeEditor" }
   | { kind: "manageProjects" }
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }

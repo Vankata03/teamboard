@@ -1,5 +1,5 @@
 import { useModel } from "../model";
-import { ACCENTS, Appearance } from "../settings";
+import { ACCENTS, Appearance, ThemeTint } from "../settings";
 import { Modal } from "./Dialogs";
 import { IS_MAC } from "../platform";
 
@@ -40,6 +40,14 @@ export function SettingsDialog() {
             />
           ))}
         </div>
+        <label className="field">
+          <span>Project theme</span>
+          <select value={settings.themeTint} onChange={(event) => setSettings({ ...settings, themeTint: event.target.value as ThemeTint })}>
+            <option value="window">Sidebar and window</option>
+            <option value="sidebar">Sidebar only</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
       </section>
       <section className="settings-section">
         <h3>Start</h3>

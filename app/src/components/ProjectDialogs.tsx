@@ -31,13 +31,13 @@ export function ProjectSettingsDialog() {
   }, [project?.id]);
 
   if (!project) return null;
-  const save = async () => {
+  const save = async (then: "close" | "theme" = "close") => {
     setBusy(true);
     // An SF Symbol name from the Mac app stays unless an emoji or "No icon" replaces it.
     const keptIcon = icon || (projectIcon(project.icon) ? "" : project.icon);
     const saved = await saveProjectSettings({ ...project, name, key, notes, icon: keptIcon, color }, repository.trim() || null);
     setBusy(false);
-    if (saved) present(null);
+    if (saved) present(then === "theme" ? { kind: "themeEditor" } : null);
   };
   return (
     <Modal title="Project settings">
@@ -81,6 +81,12 @@ export function ProjectSettingsDialog() {
           ))}
         </div>
       </div>
+      <div className="field">
+        <span>Theme</span>
+        <button className="button" style={{ alignSelf: "flex-start" }} disabled={!name.trim() || busy} title="Saves these settings, then opens the theme editor" onClick={() => save("theme")}>
+          Edit theme…
+        </button>
+      </div>
       <label className="field">
         <span>Notes</span>
         <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
@@ -95,7 +101,7 @@ export function ProjectSettingsDialog() {
         <button className="button" onClick={() => present(null)}>
           Cancel
         </button>
-        <button className="button prominent" disabled={!name.trim() || busy} onClick={save}>
+        <button className="button prominent" disabled={!name.trim() || busy} onClick={() => save()}>
           Save
         </button>
       </div>

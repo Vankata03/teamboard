@@ -19,6 +19,7 @@ export function projectMenuItems(project: Project): (MenuItem | null)[] {
     ...(open ? [] : [{ label: "Open", run: () => model.openProject(project.id) }]),
     { label: "Rename project…", run: () => model.renameProject(project) },
     { label: "Project settings…", run: then(() => useModel.getState().present({ kind: "projectSettings" })) },
+    { label: "Edit theme…", run: then(() => useModel.getState().present({ kind: "themeEditor" })) },
     null,
     { label: "New lane…", run: then(() => useModel.getState().newLane()) },
     { label: "New module…", run: then(() => useModel.getState().present({ kind: "module" })) },

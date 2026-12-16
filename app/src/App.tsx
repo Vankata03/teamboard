@@ -24,6 +24,8 @@ import { TABS, useModel } from "./model";
 import { Setup } from "./setup/Setup";
 import { TaskPanel } from "./TaskPanel";
 import { ADD_LINK } from "./components/Links";
+import { ThemeEditor } from "./components/ThemeEditor";
+import { useWindowTint } from "./theme";
 import { ListView } from "./views/ListView";
 
 export default function App() {
@@ -45,6 +47,7 @@ export default function App() {
       window.removeEventListener("keydown", shortcuts);
     };
   }, []);
+  const tint = useWindowTint(home ? undefined : projects.find((p) => p.id === projectId), model.settings.themeTint, model.settings.appearance);
 
   if (!workspaces) return <div className="window" />;
   if (!workspaces.current) return <Setup />;
@@ -64,8 +67,8 @@ export default function App() {
   };
 
   return (
-    <div className="window">
-      <nav className="sidebar" aria-label="Projects" hidden={sidebarHidden} style={{ width: sidebarWidth }}>
+    <div className={`window${tint.window ? " tinted" : ""}`} style={tint.window}>
+      <nav className={`sidebar${tint.sidebarClass}`} aria-label="Projects" hidden={sidebarHidden} style={{ width: sidebarWidth }}>
         <WorkspaceSwitcher />
         <button className={`sidebar-row${home ? " current" : ""}`} onClick={model.goHome} title={`Home (${MOD}0)`}>
           <span className="sidebar-key">⌂</span>
@@ -104,7 +107,7 @@ export default function App() {
         </div>
       </nav>
       {!sidebarHidden && <SidebarHandle />}
-      <main className="page">
+      <main className="page" style={tint.page}>
         <header className="page-header">
           {sidebarHidden && (
             <button className="button small" title={`Show the sidebar (${MOD}S)`} onClick={model.toggleSidebar}>
@@ -192,6 +195,7 @@ export default function App() {
       {presentation?.kind === "prompt" && <PromptDialog key={presentation.title} prompt={presentation} />}
       {presentation?.kind === "confirm" && <ConfirmDialog confirm={presentation} />}
       {presentation?.kind === "projectSettings" && <ProjectSettingsDialog />}
+      {presentation?.kind === "themeEditor" && <ThemeEditor />}
       {presentation?.kind === "manageProjects" && <ManageProjectsDialog />}
       {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
       {presentation?.kind === "settings" && <SettingsDialog />}
@@ -289,6 +293,9 @@ function shortcuts(event: KeyboardEvent) {
   } else if (isMod(event) && !event.shiftKey && !event.altKey && event.code === "KeyL" && !typing && !model.presentation && model.selectedId && !model.home) {
     // ⌘L / Ctrl+L: the selected item's Add link form, in its panel.
     window.dispatchEvent(new Event(ADD_LINK));
+    event.preventDefault();
+  } else if (ready && isMod(event) && event.shiftKey && !event.altKey && event.code === "KeyT" && model.projectId && !model.home) {
+    model.present(model.presentation?.kind === "themeEditor" ? null : { kind: "themeEditor" });
     event.preventDefault();
   } else if (isMod(event) && !event.shiftKey && !event.altKey && !typing && !model.presentation && model.selectedId && !model.home && ["BracketLeft", "BracketRight", "Enter"].includes(event.code)) {
     // The selected item to the lane on the left or right, or to Done.
