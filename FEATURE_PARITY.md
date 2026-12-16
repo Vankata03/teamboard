@@ -130,14 +130,14 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Live Preview: caret line raw, other lines formatted | ✅ all lines formatted when unfocused | ◐ rendered preview surface when unfocused; hidden-span styling in edit mode | ✅ marks hidden off the caret line | ◐ CodeMirror; caret line raw, others formatted; checked end to end |
-| Block/inline subset (headings, lists, quotes, rules, bold, italic, strike, code, links) | ✅ | ✅ | ◐ h4–h6 render at h3 size; no nested inline marks; `__bold__` renders as italic; only `- [x]` counts as done; rules dimmed, not drawn (`***`/`___` unsupported); list markers and `[ ]` not redrawn | ◐ headings, lists, quotes, bold, italic, strike, code, links; no rules |
+| Live Preview: caret line raw, other lines formatted | ✅ all lines formatted when unfocused | ◐ rendered preview surface when unfocused; hidden-span styling in edit mode | ✅ marks hidden off the caret line | ✅ CodeMirror; caret line raw, others formatted, all formatted when unfocused; checked end to end |
+| Block/inline subset (headings, lists, quotes, rules, bold, italic, strike, code, links) | ✅ | ✅ | ◐ h4–h6 render at h3 size; no nested inline marks; `__bold__` renders as italic; only `- [x]` counts as done; rules dimmed, not drawn (`***`/`___` unsupported); list markers and `[ ]` not redrawn | ✅ headings, lists, quotes, rules (`---`, `***`, `___` drawn as a hairline), bold, italic, strike, code, links |
 | Clickable checklist toggle | ❌ drawn glyphs; complete by editing text | ◐ works in preview surface only | ❌ not clickable | ✅ toggles `[ ]` and `[x]`; checked end to end |
 | Clickable links | ✅ in the editor (`.link` attribute, AppKit's own link click; no custom handler) | ◐ preview surface only; http/https/mailto only | ❌ underlined but not activated | ◐ ⌘-click (Ctrl-click elsewhere) opens http/https/mailto links, Markdown and bare; a plain click places the caret |
-| Fenced code panel + language label + copy button | ✅ one rounded panel per fence | ◐ panel + copy in preview; no panel/copy in edit mode | ❌ dimmed fences, single mono style | ❌ |
-| Syntax highlighting in fences | ✅ 14 grammars, 41 fence aliases | ✅ same 14 grammars, 44 fence aliases | ❌ | ❌ |
+| Fenced code panel + language label + copy button | ✅ one rounded panel per fence | ◐ panel + copy in preview; no panel/copy in edit mode | ❌ dimmed fences, single mono style | ✅ one rounded panel per fence, language label, copy button (copies the code without its fences); fence lines show raw on the caret line; checked end to end |
+| Syntax highlighting in fences | ✅ 14 grammars, 41 fence aliases | ✅ same 14 grammars, 44 fence aliases | ❌ | ✅ the same 14 grammars and 41 fence aliases, through CodeMirror language packages loaded on first use; light and dark colors; checked end to end |
 | ⌘B / ⌘I wrap selection | ✅ (⌘B bold, ⌘I italic) | ✅ Ctrl+B/I | ◐ Ctrl+B/I, toggles off when the selection includes the marks; does nothing without a selection (macOS/Windows insert an empty pair) | ✅ Ctrl+B / Ctrl+I (⌘ on macOS) |
-| Editor grows with text then scrolls | ✅ between min/max heights | ◐ grows in panel; capped with scroll in sheet | ◐ panel: fills the remaining height and scrolls; new-item dialog grows uncapped | ◐ grows with the text; no maximum height |
+| Editor grows with text then scrolls | ✅ between min/max heights | ◐ grows in panel; capped with scroll in sheet | ◐ panel: fills the remaining height and scrolls; new-item dialog grows uncapped | ✅ 150 to 360 in the task panel, 220 to 460 in the work item sheet (the cap gives way to 55% of a short window), then scrolls; checked end to end |
 
 ## 6. Home, overview, filters, modules, labels, pins
 
