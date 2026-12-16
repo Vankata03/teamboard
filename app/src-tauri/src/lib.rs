@@ -2,9 +2,11 @@
 //! `store_call`, which runs a store method by name with JSON arguments over the same JSON bridge
 //! the Windows app uses (`openboard_core::ffi::call`), so every rule stays in the core. The
 //! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
-//! `import_file` move data through files the user picks (`files.rs`).
+//! `import_file` move data through files the user picks (`files.rs`); `open_url`, `reveal_path`,
+//! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`).
 
 mod files;
+mod open;
 mod workspaces;
 
 use std::path::{Path, PathBuf};
@@ -175,6 +177,34 @@ async fn backup_if_due(app: State<'_, App>) -> Result<Option<String>, String> {
     .map_err(|error| error.to_string())?
 }
 
+/// Opens an `http`, `https` or `mailto` link in the default program; anything else is refused.
+#[tauri::command]
+async fn open_url(handle: tauri::AppHandle, url: String) -> Result<(), String> {
+    open::open_url(&handle, &url)
+}
+
+/// Shows a file or folder in the system file manager. Never opens it with a program.
+#[tauri::command]
+async fn reveal_path(handle: tauri::AppHandle, path: String) -> Result<(), String> {
+    open::reveal(&handle, Path::new(path.trim()))
+}
+
+/// Shows the open workspace's data file in the file manager.
+#[tauri::command]
+async fn show_data_file(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(), String> {
+    let (workspace, _) = app.current()?;
+    open::reveal(&handle, &workspace.path)
+}
+
+/// Opens the open workspace's `Backups` folder, making it when no backup has been made yet.
+#[tauri::command]
+async fn show_backups(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(), String> {
+    let (workspace, _) = app.current()?;
+    let folder = files::backups_folder(&workspace.path);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    open::open_folder(&handle, &folder)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let default_store = openboard_core::cli::default_store_path();
@@ -191,7 +221,7 @@ pub fn run() {
         let _ = app.open(workspace);
     }
     let testing = std::env::var_os("OPENBOARD_TEST_WINDOW").is_some();
-    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
     // The window comes back at the size and place it was closed in; test windows are placed by
     // `open_window` instead, and don't touch what the user's window remembers.
     if !testing {
@@ -212,7 +242,11 @@ pub fn run() {
             pick_import_file,
             import_file,
             backup_now,
-            backup_if_due
+            backup_if_due,
+            open_url,
+            reveal_path,
+            show_data_file,
+            show_backups
         ])
         .run(tauri::generate_context!())
         .expect("the app starts");

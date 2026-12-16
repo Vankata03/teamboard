@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Board } from "./board/Board";
+import { Board, laneMenuItems } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
 import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
@@ -14,7 +14,7 @@ import { ModulesView } from "./views/ModulesView";
 import { HomeView } from "./views/HomeView";
 import { OverviewView } from "./views/OverviewView";
 import { ConfirmDialog, ImportChoiceDialog, MessageDialog, PromptDialog } from "./components/Dialogs";
-import { Menu } from "./components/Menu";
+import { ContextMenu, Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
 import { IS_MAC, isMod, MOD } from "./platform";
 import { ArchivedView } from "./views/ArchivedView";
@@ -203,6 +203,15 @@ export default function App() {
         <NewTaskSheet key={presentation.taskId} task={tasks.find((task) => task.id === presentation.taskId)} />
       )}
       {presentation?.kind === "taskMenu" && <TaskMenu taskId={presentation.taskId} x={presentation.x} y={presentation.y} />}
+      {presentation?.kind === "laneMenu" && lanes.some((lane) => lane.id === presentation.laneId) && (
+        <ContextMenu
+          label={`${lanes.find((lane) => lane.id === presentation.laneId)!.name} lane actions`}
+          items={laneMenuItems(lanes.find((lane) => lane.id === presentation.laneId)!)}
+          x={presentation.x}
+          y={presentation.y}
+          onClose={() => model.present(null)}
+        />
+      )}
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
@@ -272,6 +281,11 @@ function shortcuts(event: KeyboardEvent) {
     event.preventDefault();
   } else if (ready && isMod(event) && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     model.stepProject(event.key === "ArrowLeft" ? -1 : 1);
+    event.preventDefault();
+  } else if (isMod(event) && !event.shiftKey && !event.altKey && !typing && !model.presentation && model.selectedId && !model.home && ["BracketLeft", "BracketRight", "Enter"].includes(event.code)) {
+    // The selected item to the lane on the left or right, or to Done.
+    if (event.code === "Enter") model.markDone(model.selectedId);
+    else model.stepTaskLane(model.selectedId, event.code === "BracketLeft" ? -1 : 1);
     event.preventDefault();
   } else if (isMod(event) && !event.shiftKey && !event.altKey) {
     const key = event.key.toLowerCase();

@@ -195,7 +195,7 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         )}
       </div>
       <div hidden={tab !== "details"}>
-        <Links task={task} projectKey={projectKey} />
+        <Links task={task} />
       </div>
       <div hidden={tab !== "details"}>
         <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />

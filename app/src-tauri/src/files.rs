@@ -69,7 +69,7 @@ pub fn import(store: &Arc<ProjectStore>, store_path: &Path, path: &Path, mode: &
 pub const KEPT: usize = 14;
 const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-fn backups_folder(store_path: &Path) -> PathBuf {
+pub fn backups_folder(store_path: &Path) -> PathBuf {
     store_path.parent().unwrap_or(Path::new(".")).join("Backups")
 }
 

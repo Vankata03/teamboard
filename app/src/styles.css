@@ -687,6 +687,17 @@ select {
   color: #fff;
 }
 
+.menu-shortcut {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.menu-item:hover:not(:disabled) .menu-shortcut {
+  color: inherit;
+}
+
 .menu-check {
   width: 14px;
 }
@@ -1342,6 +1353,82 @@ select {
 }
 
 .link-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link-text:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.link-text:disabled {
+  cursor: default;
+  color: var(--text-3);
+}
+
+.link-picker {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.link-picker input {
+  flex: none;
+}
+
+.link-choices {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.link-choice {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  padding: 4px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-choice:hover,
+.link-choice:focus-visible {
+  background: var(--surface-2);
+}
+
+.link-target-chosen {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.link-target-chosen span {
   flex: 1;
   min-width: 0;
   overflow: hidden;

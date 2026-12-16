@@ -18,6 +18,8 @@ export function ShortcutsDialog() {
     [`${MOD},`, "Settings"],
     [`${MOD}/`, "Keyboard shortcuts"],
     [`${MOD}B / ${MOD}I`, "Bold or italic in notes"],
+    [`${MOD}[ / ${MOD}]`, "Move the selected work item a lane left or right"],
+    [`${MOD}Enter`, "Mark the selected work item done"],
     ["Delete", "Delete the selected work item"],
     ["Esc", "Close what's open, or the work item"],
   ];

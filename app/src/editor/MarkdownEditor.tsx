@@ -5,11 +5,15 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { tags } from "@lezer/highlight";
+import { isWebLink } from "../backend/backend";
+import { useModel } from "../model";
+import { IS_MAC } from "../platform";
 
 /**
  * Notes editor in the style of Obsidian's Live Preview, as the Mac app has it: the line with the
  * caret shows its Markdown, every other line (all of them once focus leaves) shows formatted, with
- * the marks hidden, list marks drawn as bullets, and `- [ ]` as a checkbox that toggles.
+ * the marks hidden, list marks drawn as bullets, and `- [ ]` as a checkbox that toggles. ⌘-click
+ * (Ctrl-click elsewhere) on a link opens it in the browser.
  */
 interface Props {
   value: string;
@@ -85,7 +89,7 @@ const markdownStyle = HighlightStyle.define([
   { tag: tags.strong, fontWeight: "700" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
-  { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
+  { tag: [tags.link, tags.url], color: "var(--accent)", textDecoration: "underline" },
   { tag: tags.monospace, fontFamily: "var(--mono)", background: "var(--code-bg)", borderRadius: "4px" },
   { tag: tags.quote, color: "var(--text-2)" },
   { tag: [tags.processingInstruction, tags.meta], color: "var(--text-3)" },
@@ -155,6 +159,26 @@ function decorate(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
+/** The web link under the pointer: a `[text](url)` link, an `<url>` autolink, or a bare URL. */
+function linkAt(view: EditorView, event: MouseEvent): string | null {
+  const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
+  if (at === null) return null;
+  for (let node: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(view.state).resolveInner(at, 1); node; node = node.parent) {
+    if (node.name === "URL" || node.name === "Link" || node.name === "Autolink") {
+      const url = node.name === "URL" ? node : node.getChild("URL");
+      const text = url ? view.state.sliceDoc(url.from, url.to) : "";
+      return isWebLink(text) ? text : null;
+    }
+  }
+  // A bare URL that GFM's autolinking left as text.
+  const line = view.state.doc.lineAt(at);
+  for (const match of line.text.matchAll(/(?:https?:\/\/|mailto:)[^\s<>()]+/gi)) {
+    const from = line.from + match.index;
+    if (at >= from && at <= from + match[0].length) return match[0];
+  }
+  return null;
+}
+
 const livePreview = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
@@ -170,8 +194,16 @@ const livePreview = ViewPlugin.fromClass(
   {
     decorations: (plugin) => plugin.decorations,
     eventHandlers: {
-      // Clicking a drawn checkbox toggles `[ ]` and `[x]` in the text.
+      // Clicking a drawn checkbox toggles `[ ]` and `[x]` in the text; ⌘/Ctrl-click opens a link.
       mousedown(event, view) {
+        if (IS_MAC ? event.metaKey : event.ctrlKey) {
+          const url = linkAt(view, event);
+          if (url) {
+            useModel.getState().openExternal(url);
+            event.preventDefault();
+            return true;
+          }
+        }
         const target = event.target as HTMLElement;
         if (!target.classList.contains("md-checkbox")) return false;
         const at = view.posAtDOM(target);

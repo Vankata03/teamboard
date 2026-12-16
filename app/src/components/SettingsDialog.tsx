@@ -1,6 +1,9 @@
 import { useModel } from "../model";
 import { ACCENTS, Appearance } from "../settings";
 import { Modal } from "./Dialogs";
+import { IS_MAC } from "../platform";
+
+const FILE_MANAGER = IS_MAC ? "Finder" : navigator.userAgent.includes("Windows") ? "File Explorer" : "the file manager";
 
 const APPEARANCES: { value: Appearance; label: string }[] = [
   { value: "system", label: "System" },
@@ -10,7 +13,7 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
 
 /** App settings, kept on this computer, plus the open workspace's data file, export and import. */
 export function SettingsDialog() {
-  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, present } = useModel();
+  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, showDataFile, showBackups, present } = useModel();
   const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
   return (
     <Modal title="Settings" wide>
@@ -72,6 +75,12 @@ export function SettingsDialog() {
           </p>
         )}
         <div className="preset-row">
+          <button className="button" title={`Show the data file in ${FILE_MANAGER}`} onClick={showDataFile}>
+            Show data file
+          </button>
+          <button className="button" title={`Open the Backups folder in ${FILE_MANAGER}`} onClick={showBackups}>
+            Show backups
+          </button>
           <button className="button" onClick={backupNow}>
             Back up now
           </button>

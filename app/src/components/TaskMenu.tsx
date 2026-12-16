@@ -1,12 +1,22 @@
 import { useEffect, useRef } from "react";
-import { Priority } from "../backend/types";
+import { Priority, TaskKind } from "../backend/types";
 import { useModel } from "../model";
+import { MOD } from "../platform";
 
 const PRIORITIES: Priority[] = ["urgent", "high", "medium", "low", "none"];
+const KINDS: { kind: TaskKind; label: string }[] = [
+  { kind: "task", label: "Task" },
+  { kind: "bug", label: "Bug" },
+  { kind: "feature", label: "Feature" },
+  { kind: "improvement", label: "Improvement" },
+];
 
-/** A work item's right-click menu: open, copy its ID, move, priority, release, archive, delete. */
+/**
+ * A work item's right-click menu: open, rename, copy its ID, move (and mark done), priority, type,
+ * labels, release, pin, archive, delete.
+ */
 export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: number }) {
-  const { tasks, lanes, projects, pins, select, moveTask, editTask, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = useModel();
+  const { tasks, lanes, labels, projects, pins, select, moveTask, editTask, setTaskLabels, renameTask, markDone, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = useModel();
   const root = useRef<HTMLDivElement>(null);
   const task = tasks.find((each) => each.id === taskId);
 
@@ -30,13 +40,18 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
     work();
   };
   // Kept inside the window: a menu near the right or bottom edge opens toward the middle.
-  const style = { left: Math.min(x, window.innerWidth - 230), top: Math.min(y, window.innerHeight - 420) };
+  const style = { left: Math.min(x, window.innerWidth - 230), top: Math.max(8, Math.min(y, window.innerHeight - 420)) };
+  const done = lanes.find((lane) => lane.status === "done");
 
   return (
     <div ref={root} className="menu-list context-menu" role="menu" aria-label={`${key}-${task.number} actions`} style={style}>
       <button role="menuitem" className="menu-item" onClick={run(() => select(task.id))}>
         <span className="menu-check" />
         Open
+      </button>
+      <button role="menuitem" className="menu-item" onClick={run(() => renameTask(task))}>
+        <span className="menu-check" />
+        Rename…
       </button>
       <button role="menuitem" className="menu-item" onClick={run(() => navigator.clipboard.writeText(`${key}-${task.number}`))}>
         <span className="menu-check" />
@@ -50,6 +65,13 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
           {lane.name}
         </button>
       ))}
+      {done && (
+        <button role="menuitem" className="menu-item" disabled={task.lane_id === done.id} onClick={run(() => markDone(task.id))}>
+          <span className="menu-check" />
+          Mark done
+          <span className="menu-shortcut">{MOD}Enter</span>
+        </button>
+      )}
       <div className="menu-separator" role="separator" />
       <div className="menu-heading">Priority</div>
       {PRIORITIES.map((priority) => (
@@ -58,6 +80,36 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
           {priority === "none" ? "No priority" : priority[0].toUpperCase() + priority.slice(1)}
         </button>
       ))}
+      <div className="menu-separator" role="separator" />
+      <div className="menu-heading">Type</div>
+      {KINDS.map(({ kind, label }) => (
+        <button key={kind} role="menuitemradio" aria-checked={task.kind === kind} className="menu-item" onClick={run(() => editTask(task.id, { kind }))}>
+          <span className="menu-check">{task.kind === kind ? "✓" : ""}</span>
+          {label}
+        </button>
+      ))}
+      {labels.length > 0 && task.project_id === labels[0].project_id && (
+        <>
+          <div className="menu-separator" role="separator" />
+          <div className="menu-heading">Labels</div>
+          {labels.map((label) => {
+            const on = task.label_ids.includes(label.id);
+            return (
+              <button
+                key={label.id}
+                role="menuitemcheckbox"
+                aria-checked={on}
+                className="menu-item"
+                onClick={run(() => setTaskLabels(task, on ? task.label_ids.filter((id) => id !== label.id) : [...task.label_ids, label.id]))}
+              >
+                <span className="menu-check">{on ? "✓" : ""}</span>
+                <span className={`swatch color-${label.color}`} />
+                {label.name}
+              </button>
+            );
+          })}
+        </>
+      )}
       <div className="menu-separator" role="separator" />
       {held && (
         <button role="menuitem" className="menu-item" onClick={run(() => releaseTask(task))}>

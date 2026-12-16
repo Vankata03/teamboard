@@ -129,7 +129,14 @@ async function shoot(page, name) {
   mkdirSync(join(out, "main"), { recursive: true });
   // Export and import use this file in place of their dialogs.
   const exchange = join(out, "main", "exchange.json");
-  const { page, stop } = await launch("main", { OPENBOARD_STORE: store, OPENBOARD_TEST_FILE: exchange });
+  // Links and files the app would hand to the browser or file manager are written here instead.
+  const opened = join(out, "main", "opened.txt");
+  const openedLines = () => (existsSync(opened) ? readFileSync(opened, "utf8").trim().split(/\r?\n/) : []);
+  const waitOpened = async (line) => {
+    for (let tries = 0; !openedLines().includes(line) && tries < 50; tries++) await sleep(100);
+    expect(openedLines().includes(line), `opened: ${openedLines().join(" | ")}`);
+  };
+  const { page, stop } = await launch("main", { OPENBOARD_STORE: store, OPENBOARD_TEST_FILE: exchange, OPENBOARD_TEST_OPEN: opened });
   // The app creates the store; the command fills it while the app runs, which also checks live reload.
   for (let attempt = 0; attempt < 40 && !existsSync(store); attempt++) await sleep(250);
   run(["--store", store, "import", join(root, "samples/sample-data.json")]);
@@ -460,12 +467,105 @@ async function shoot(page, name) {
     await page.locator(".card", { hasText: "OB-10" }).click();
     await page.getByRole("button", { name: "Add link" }).click();
     await page.getByLabel("Link kind").selectOption("blocked-by");
-    await page.getByLabel("Link target").selectOption({ label: "OB-11 Accessibility pass: VoiceOver labels on cards and chips" });
+    await page.getByRole("option", { name: "OB-11 Accessibility pass: VoiceOver labels on cards and chips" }).click();
     await page.locator(".link-form").getByRole("button", { name: "Add", exact: true }).click();
     await page.locator(".card", { hasText: "OB-10" }).locator(".blocked-chip").waitFor({ timeout: 5000 });
     expect(ob(store, "show", "OB-10").links.length === 1, "no link in the store");
     await page.locator(".link-row", { hasText: "Blocked by OB-11" }).waitFor({ timeout: 3000 });
     await shoot(page, "links");
+  });
+
+  await check("a link to another project's item opens it there", async () => {
+    const target = ob(store, "tasks", "WEB")[0];
+    await page.getByRole("button", { name: "Add link" }).click();
+    await page.getByLabel("Link kind").selectOption("relates");
+    await page.getByLabel("Link target").fill(target.id);
+    await page.getByRole("option", { name: `${target.id} ${target.title}` }).click();
+    await page.locator(".link-form").getByRole("button", { name: "Add", exact: true }).click();
+    const row = page.locator(".link-row", { hasText: `Relates to ${target.id}` });
+    await row.waitFor({ timeout: 3000 });
+    await shoot(page, "links-other-project");
+    await row.locator(".link-text").click();
+    await page.getByRole("heading", { name: "Personal Website" }).waitFor({ timeout: 5000 });
+    await page.locator(".panel .panel-title, .panel input").first().waitFor();
+    expect((await page.locator(".card.selected", { hasText: target.id }).count()) === 1, "the linked item isn't selected");
+    await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
+    await page.locator(".card", { hasText: "OB-10" }).click();
+  });
+
+  await check("web evidence opens in the browser, a path shows in its folder", async () => {
+    for (const evidence of ["https://example.com/spec", store]) {
+      await page.getByRole("button", { name: "Add link" }).click();
+      await page.getByLabel("Link kind").selectOption("evidence");
+      await page.getByLabel("Evidence").fill(evidence);
+      await page.locator(".link-form").getByRole("button", { name: "Add", exact: true }).click();
+      await page.locator(".link-row", { hasText: evidence }).locator(".link-text").click();
+    }
+    await waitOpened("url https://example.com/spec");
+    await waitOpened(`reveal ${store}`);
+  });
+
+  await check("Ctrl+click on a link in the notes opens it", async () => {
+    run(["--store", store, "edit", "OB-10", "--notes", "https://example.com/notes"]);
+    const line = page.locator(".panel .cm-line", { hasText: "example.com/notes" });
+    await line.waitFor({ timeout: 5000 });
+    await line.locator("text=example.com/notes").click({ modifiers: ["Control"] });
+    await waitOpened("url https://example.com/notes");
+  });
+
+  await check("Ctrl+] and Ctrl+[ move the selected item a lane, Ctrl+Enter marks it done", async () => {
+    const lanes = ob(store, "projects").find((p) => p.key === "OB").lanes.map((lane) => lane.name);
+    const lane = () => ob(store, "show", "OB-10").lane;
+    const start = lane();
+    await page.locator(".card", { hasText: "OB-10" }).click();
+    await page.keyboard.press("Control+BracketRight");
+    for (let tries = 0; lane() === start && tries < 30; tries++) await sleep(100);
+    expect(lane() === lanes[lanes.indexOf(start) + 1], `after Ctrl+] OB-10 is in ${lane()}`);
+    await page.keyboard.press("Control+BracketLeft");
+    for (let tries = 0; lane() !== start && tries < 30; tries++) await sleep(100);
+    expect(lane() === start, `after Ctrl+[ OB-10 is in ${lane()}`);
+    await page.keyboard.press("Control+Enter");
+    for (let tries = 0; ob(store, "show", "OB-10").status !== "done" && tries < 30; tries++) await sleep(100);
+    expect(ob(store, "show", "OB-10").status === "done", `after Ctrl+Enter OB-10 is ${ob(store, "show", "OB-10").status}`);
+    run(["--store", store, "move", "OB-10", start]);
+  });
+
+  await check("the right-click menu renames and sets the type and labels", async () => {
+    const label = ob(store, "projects").find((p) => p.key === "OB").labels[2];
+    const card = page.locator(".card", { hasText: "OB-9" });
+    await card.click({ button: "right" });
+    await page.getByRole("menu", { name: "OB-9 actions" }).getByRole("menuitem", { name: "Rename…" }).click();
+    await page.getByRole("dialog").getByLabel("Title").fill("Renamed from the menu");
+    await page.keyboard.press("Enter");
+    await card.click({ button: "right" });
+    await page.getByRole("menuitemradio", { name: "Bug" }).click();
+    await card.click({ button: "right" });
+    const had = ob(store, "show", "OB-9").labels.includes(label);
+    await shoot(page, "task-menu");
+    await page.getByRole("menuitemcheckbox", { name: label, exact: true }).click();
+    await sleep(600);
+    const task = ob(store, "show", "OB-9");
+    expect(task.title === "Renamed from the menu" && task.type === "bug" && task.labels.includes(label) !== had, `OB-9: ${task.title}, ${task.type}, ${task.labels}`);
+  });
+
+  await check("right-clicking a lane header opens the lane menu", async () => {
+    const header = page.locator(".lane-header", { has: page.locator(".lane-name", { hasText: /^Review$/ }) });
+    await header.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Review lane actions" });
+    await menu.getByRole("menuitem", { name: "Rename…" }).waitFor();
+    await shoot(page, "lane-context-menu");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+  });
+
+  await check("Settings show the data file and the backups folder", async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Show data file" }).click();
+    await page.getByRole("button", { name: "Show backups" }).click();
+    await waitOpened(`reveal ${store}`);
+    await waitOpened(`folder ${join(out, "main", "Backups")}`);
+    await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
   });
 
   await check("Settings switch the appearance and accent", async () => {

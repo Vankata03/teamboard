@@ -14,6 +14,8 @@ export interface Backend {
   projects(includeArchived?: boolean): Promise<Project[]>;
   lanes(projectId: string): Promise<Lane[]>;
   tasks(projectId: string): Promise<Task[]>;
+  /** One work item in any project, or null when there's none with that id. */
+  task(id: string): Promise<Task | null>;
   labels(projectId: string): Promise<Label[]>;
   modules(projectId: string): Promise<Module[]>;
   createTask(laneId: string, title: string, atTop: boolean): Promise<Task>;
@@ -85,6 +87,24 @@ export interface DataFiles {
   backupIfDue(): Promise<string | null>;
 }
 
+/**
+ * Handing things to the system. Only http, https and mailto links open; a file path is shown in
+ * its folder, never run. The browser client will open links in a new tab and show no files.
+ */
+export interface Shell {
+  openUrl(url: string): Promise<void>;
+  revealPath(path: string): Promise<void>;
+  /** Shows the open workspace's data file in the file manager. */
+  showDataFile(): Promise<void>;
+  /** Opens the open workspace's Backups folder. */
+  showBackups(): Promise<void>;
+}
+
+/** True for links the app opens in the browser or mail program; anything else is a path. */
+export function isWebLink(text: string): boolean {
+  return /^(https?:\/\/|mailto:)\S/i.test(text.trim());
+}
+
 /** The desktop app's workspaces. The browser has one workspace, its server's, and no such list. */
 export interface Workspaces {
   list(): Promise<WorkspaceList>;
@@ -121,6 +141,9 @@ export class TauriBackend implements Backend {
   }
   tasks(projectId: string) {
     return this.call<Task[]>("tasks", { project_id: projectId });
+  }
+  task(id: string) {
+    return this.call<Task | null>("task", { id });
   }
   labels(projectId: string) {
     return this.call<Label[]>("labels", { project_id: projectId });
@@ -282,5 +305,20 @@ export class TauriWorkspaces implements Workspaces {
   }
   open(id: string) {
     return command<Workspace>("workspace_open", { id });
+  }
+}
+
+export class TauriShell implements Shell {
+  async openUrl(url: string) {
+    await command("open_url", { url });
+  }
+  async revealPath(path: string) {
+    await command("reveal_path", { path });
+  }
+  async showDataFile() {
+    await command("show_data_file", {});
+  }
+  async showBackups() {
+    await command("show_backups", {});
   }
 }

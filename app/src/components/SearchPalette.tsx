@@ -59,6 +59,8 @@ export function SearchPalette() {
       { key: "c-settings", group: "Commands", title: "Settings", detail: `${MOD},`, run: () => model.present({ kind: "settings" }) },
       { key: "c-export", group: "Commands", title: "Export all data", run: () => (close(), model.exportData(null)) },
       { key: "c-import", group: "Commands", title: "Import data", run: () => (close(), model.importData()) },
+      { key: "c-data-file", group: "Commands", title: "Show data file", run: () => (close(), model.showDataFile()) },
+      { key: "c-backups", group: "Commands", title: "Show backups", run: () => (close(), model.showBackups()) },
       { key: "c-workspace", group: "Commands", title: "Add workspace", run: () => model.present({ kind: "addWorkspace" }) },
     ].filter((row) => !words || words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)));
     if (!results) {

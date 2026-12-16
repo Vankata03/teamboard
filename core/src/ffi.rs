@@ -192,6 +192,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         "delete_lane" => to_json(store.delete_lane(a.get("id")?, a.get("move_tasks_to")?)),
 
         "tasks" => to_json(store.tasks(a.get("project_id")?)),
+        "task" => to_json(store.task(a.get("id")?)),
         "create_task" => to_json(store.create_task(a.get("lane_id")?, a.get("title")?, a.get("at_top")?)),
         "update_task" => {
             // Older clients (including the Windows UI) do not serialize commit fields.
@@ -372,6 +373,16 @@ mod tests {
         assert_eq!(ok(call(&store, "move_task_to_swimlane", &by_label))["label_ids"], json!([label.id]));
         let plain = json!({ "id": task.id, "lane_id": lane.id, "index": 0 });
         assert_eq!(ok(call(&store, "move_task_to_swimlane", &plain))["priority"], "high");
+    }
+
+    #[test]
+    fn task_reads_one_item_by_id_in_any_project() {
+        let store = store();
+        let project = store.create_project("Lookup".into()).unwrap();
+        let lane = store.lanes(project.id).unwrap().remove(1);
+        let task = store.create_task(lane.id, "Find me".into(), false).unwrap();
+        assert_eq!(ok(call(&store, "task", &json!({ "id": task.id })))["title"], "Find me");
+        assert_eq!(ok(call(&store, "task", &json!({ "id": "missing" }))), Value::Null);
     }
 
     #[test]

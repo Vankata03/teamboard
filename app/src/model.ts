@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { Backend, DataFiles, TauriBackend, TauriDataFiles, TauriWorkspaces, Workspaces } from "./backend/backend";
+import { Backend, DataFiles, isWebLink, Shell, TauriBackend, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
 import { Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
@@ -66,6 +66,8 @@ export type Presentation =
   | { kind: "editTask"; taskId: string }
   /** A work item's right-click menu, at a point in the window. */
   | { kind: "taskMenu"; taskId: string; x: number; y: number }
+  /** A lane header's right-click menu. */
+  | { kind: "laneMenu"; laneId: string; x: number; y: number }
   /** Merge or Replace for the export file at `path`. */
   | { kind: "importChoice"; path: string }
   | { kind: "message"; title: string; message: string }
@@ -152,6 +154,16 @@ interface State {
   deleteTask(task: Task): void;
   releaseTask(task: Task): Promise<void>;
   restoreTask(id: string): Promise<void>;
+  /** Asks for a new title. */
+  renameTask(task: Task): void;
+  /** Moves the item to the top of the lane `by` places left or right; nothing at either end. */
+  stepTaskLane(id: string, by: -1 | 1): Promise<void>;
+  /** Moves the item to the top of the project's first Done lane. */
+  markDone(id: string): Promise<void>;
+  /** A web or mail link opens in its program; anything else is taken as a path and shown in its folder. */
+  openExternal(target: string): Promise<void>;
+  showDataFile(): Promise<void>;
+  showBackups(): Promise<void>;
 
   newProject(): void;
   renameProject(): void;
@@ -181,6 +193,7 @@ function pendingFields(now: Task, sent: Task): Partial<Task> {
 }
 export const workspaces: Workspaces = new TauriWorkspaces();
 export const dataFiles: DataFiles = new TauriDataFiles();
+export const shell: Shell = new TauriShell();
 
 const remembered = {
   project: (): string | null => read("project"),
@@ -583,6 +596,38 @@ export const useModel = create<State>((set, get) => {
         await backend.restoreTask(id);
         await get().reload();
       }).then(() => undefined),
+
+    renameTask: (task) => {
+      const key = get().projects.find((p) => p.id === task.project_id)?.key ?? "";
+      set({
+        presentation: {
+          kind: "prompt",
+          title: `Rename ${key}-${task.number}`,
+          label: "Title",
+          initial: task.title,
+          action: "Rename",
+          submit: (title) => get().editTask(task.id, { title }),
+        },
+      });
+    },
+
+    stepTaskLane: async (id, by) => {
+      const task = get().tasks.find((each) => each.id === id);
+      if (!task) return;
+      const lanes = get().lanes;
+      const next = lanes[lanes.findIndex((lane) => lane.id === task.lane_id) + by];
+      if (next) await get().moveTask(id, next.id, 0);
+    },
+
+    markDone: async (id) => {
+      const task = get().tasks.find((each) => each.id === id);
+      const done = get().lanes.find((lane) => lane.status === "done");
+      if (task && done && task.lane_id !== done.id) await get().moveTask(id, done.id, 0);
+    },
+
+    openExternal: (target) => attempt(() => (isWebLink(target) ? shell.openUrl(target.trim()) : shell.revealPath(target))).then(() => undefined),
+    showDataFile: () => attempt(() => shell.showDataFile()).then(() => undefined),
+    showBackups: () => attempt(() => shell.showBackups()).then(() => undefined),
 
     newProject: () =>
       set({
