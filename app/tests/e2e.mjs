@@ -63,6 +63,9 @@ async function launch(name, env) {
       // Opens on a second monitor when there is one, without taking focus.
       OPENBOARD_TEST_WINDOW: "secondary",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debug}`,
+      // A web view profile of the run's own: one shared with another running copy of the app
+      // (another worktree's run) refuses to start with other browser arguments.
+      WEBVIEW2_USER_DATA_FOLDER: join(data, "webview"),
       ...env,
     },
     stdio: "ignore",
@@ -626,6 +629,65 @@ async function shoot(page, name) {
     await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
     await shoot(page, "shortcuts");
     await page.keyboard.press("Escape");
+  });
+
+  // The menu bar. Native menus can't be clicked over the debugging protocol, so the checks read the
+  // drawn menu back and click items through the debug build's `menu_items` and `menu_click`.
+  const menu = async () => {
+    const [titles, items] = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("menu_items"));
+    return { titles: titles.map((title) => title.replace(/&/g, "")), item: Object.fromEntries(items.map((item) => [item.id, item])) };
+  };
+  const menuUntil = async (test, what) => {
+    let drawn = await menu();
+    for (let tries = 0; !test(drawn.item) && tries < 30; tries++) {
+      await sleep(100);
+      drawn = await menu();
+    }
+    expect(test(drawn.item), `${what}: ${JSON.stringify(drawn.item).slice(0, 400)}`);
+  };
+  const click = (id) => page.evaluate((id) => window.__TAURI_INTERNALS__.invoke("menu_click", { id }), id);
+
+  await check("the menu bar has the app's menus and follows its state", async () => {
+    await page.keyboard.press("Escape");
+    const { titles } = await menu();
+    expect(titles.join() === "File,View,Project,Work Item,Window,Help", `menus: ${titles}`);
+    await menuUntil((item) => item["tab-board"]?.checked && !item.home.checked && !item["open-task"].enabled, "board, nothing selected");
+    await menuUntil((item) => item["sidebar"].text === "Hide Sidebar" && item["go-project-1"].text === ob(store, "projects")[0].name, "sidebar and projects");
+    await page.locator(".card", { hasText: "OB-10" }).click();
+    await menuUntil((item) => item["open-task"].enabled && item["mark-done"].enabled && item["delete-task"].enabled, "a selected item");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("menu: New Work Item opens the sheet, and Hide Sidebar hides it", async () => {
+    await click("new-task");
+    await page.getByRole("dialog", { name: "New work item" }).waitFor({ timeout: 5000 });
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "New work item" }).waitFor({ state: "detached" });
+    await click("sidebar");
+    await page.locator(".sidebar").waitFor({ state: "hidden" });
+    await menuUntil((item) => item["sidebar"].text === "Show Sidebar", "after hiding the sidebar");
+    await click("sidebar");
+    await page.locator(".sidebar").waitFor();
+  });
+
+  await check("menu: a View tab and Archived Work Items switch the page, checked in the menu", async () => {
+    await click("tab-overview");
+    await page.getByRole("tab", { name: "Overview", selected: true }).waitFor({ timeout: 5000 });
+    await menuUntil((item) => item["tab-overview"].checked && !item["tab-board"].checked, "Overview checked");
+    await click("archived-items");
+    await menuUntil((item) => item["archived-items"].checked && !item["tab-overview"].checked, "Archived checked");
+    await click("tab-board");
+    await page.getByRole("tab", { name: "Board", selected: true }).waitFor({ timeout: 5000 });
+  });
+
+  await check("a shortcut runs its command once", async () => {
+    // Ctrl+S is both a menu item's shortcut and the page's key: one press toggles the sidebar once.
+    await page.keyboard.press("Control+S");
+    await page.locator(".sidebar").waitFor({ state: "hidden" });
+    await sleep(500);
+    expect(await page.locator(".sidebar").isHidden(), "the sidebar came back");
+    await page.keyboard.press("Control+S");
+    await page.locator(".sidebar").waitFor();
   });
 
   await check("an automatic backup on start, and Back up now adds one", async () => {

@@ -1,42 +1,47 @@
-import { IS_MAC, MOD } from "../platform";
+import { COMMANDS, commandShortcut, label } from "../commands";
+import { MOD } from "../platform";
 import { useModel } from "../model";
 import { Modal } from "./Dialogs";
 
-const ALT = IS_MAC ? "⌃" : "Alt+";
-
-/** Every keyboard shortcut, in one table (Ctrl+/ or ⌘/). */
+/** Every keyboard shortcut, in one table (Ctrl+/ or ⌘/): the menu bar's, then the editor's and Esc. */
 export function ShortcutsDialog() {
   const present = useModel((state) => state.present);
-  const rows: [string, string][] = [
-    [`${MOD}K`, "Search and commands"],
-    [`${MOD}N`, "New work item"],
-    [`${MOD}0`, "Home"],
-    [`${MOD}1 – ${MOD}4`, "Overview, Board, Modules, Labels"],
-    [`${ALT}1 – ${ALT}9`, "Open the first to ninth project"],
-    [`${MOD}${IS_MAC ? "⌥" : "Alt+"}← / →`, "Previous or next project"],
-    [`${MOD}S`, "Hide or show the sidebar"],
-    [`${MOD},`, "Settings"],
-    [`${MOD}/`, "Keyboard shortcuts"],
-    [`${MOD}B / ${MOD}I`, "Bold or italic in notes"],
-    [`${MOD}[ / ${MOD}]`, "Move the selected work item a lane left or right"],
-    [`${MOD}Enter`, "Mark the selected work item done"],
-    ["Delete", "Delete the selected work item"],
-    ["Esc", "Close what's open, or the work item"],
-  ];
+  const state = useModel();
+  // The numbered runs (projects, swimlanes) show as one row each.
+  const ranged = (prefix: string, what: string): [string, string] | null => {
+    const run = COMMANDS.filter((command) => command.id.startsWith(prefix));
+    const first = commandShortcut(run[0].id);
+    const last = commandShortcut(run[run.length - 1].id);
+    return first && last ? [`${first} – ${last}`, what] : null;
+  };
+  const rows: [string, string][] = [];
+  for (const command of COMMANDS) {
+    const keys = commandShortcut(command.id);
+    if (command.id === "go-project-1") rows.push(ranged("go-project-", "Open the first to ninth project")!);
+    else if (command.id === "swimlanes-none") {
+      const row = ranged("swimlanes-", "Swimlanes: none, module, priority, label");
+      if (row) rows.push(row);
+    } else if (keys && !command.id.startsWith("go-project-") && !command.id.startsWith("swimlanes-")) {
+      rows.push([keys, command.help ?? label(command, state).replace(/…$/, "")]);
+    }
+  }
+  rows.push([`${MOD}B / ${MOD}I`, "Bold or italic in notes"], ["Esc", "Close what's open, or the work item"]);
   return (
     <Modal title="Keyboard shortcuts">
-      <table className="shortcuts">
-        <tbody>
-          {rows.map(([keys, action]) => (
-            <tr key={action}>
-              <td>
-                <kbd>{keys}</kbd>
-              </td>
-              <td>{action}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="shortcuts-scroll">
+        <table className="shortcuts">
+          <tbody>
+            {rows.map(([keys, action]) => (
+              <tr key={keys}>
+                <td>
+                  <kbd>{keys}</kbd>
+                </td>
+                <td>{action}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="dialog-buttons">
         <button className="button prominent" autoFocus onClick={() => present(null)}>
           Done
