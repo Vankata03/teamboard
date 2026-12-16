@@ -103,13 +103,13 @@ export function ProjectSettingsDialog() {
   );
 }
 
-/** Every project, archived ones included: restore, open, or delete for good. */
+/** Every project, archived ones included: reorder, restore, open, or delete for good. */
 export function ManageProjectsDialog() {
-  const { version, openProject, restoreProject, deleteProject, present } = useModel();
+  const { version, projects, openProject, restoreProject, deleteProject, moveProject, present } = useModel();
   const [all, setAll] = useState<Awaited<ReturnType<typeof backend.projects>>>([]);
   useEffect(() => {
     backend.projects(true).then(setAll, () => undefined);
-  }, [version]);
+  }, [version, projects]);
   return (
     <Modal title="Projects">
       <ul className="manage-list">
@@ -117,6 +117,16 @@ export function ManageProjectsDialog() {
           <li key={project.id} className="manage-row">
             <span className="sidebar-key">{project.key}</span>
             <span className="manage-name">{project.name}</span>
+            {!project.archived && (
+              <>
+                <button className="button small icon" aria-label={`Move ${project.name} up`} title="Move up" disabled={projects[0]?.id === project.id} onClick={() => moveProject(project.id, -1)}>
+                  ↑
+                </button>
+                <button className="button small icon" aria-label={`Move ${project.name} down`} title="Move down" disabled={projects[projects.length - 1]?.id === project.id} onClick={() => moveProject(project.id, 1)}>
+                  ↓
+                </button>
+              </>
+            )}
             {project.archived ? (
               <button className="button small" onClick={() => restoreProject(project.id)}>
                 Restore

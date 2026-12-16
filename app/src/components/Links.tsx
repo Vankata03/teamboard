@@ -12,6 +12,9 @@ const CHOICES: { value: Choice; label: string }[] = [
   { value: "evidence", label: "Evidence (URL or path)" },
 ];
 
+/** Asks the open panel's Links section for its Add link form (⌘L / Ctrl+L). */
+export const ADD_LINK = "openboard:add-link";
+
 /**
  * The item's links: what it blocks, what blocks it, related items, and evidence. A linked item
  * opens on click, in its own project; web evidence opens in the browser, a path in its folder.
@@ -36,6 +39,12 @@ export function Links({ task }: { task: Task }) {
       current = false;
     };
   }, [task.id, version, changed]);
+
+  useEffect(() => {
+    const open = () => setAdding(true);
+    window.addEventListener(ADD_LINK, open);
+    return () => window.removeEventListener(ADD_LINK, open);
+  }, []);
 
   const other = (link: ItemLink) => (link.source_item === task.id ? link.target_item : link.source_item);
   useEffect(() => {
@@ -133,7 +142,7 @@ export function Links({ task }: { task: Task }) {
             ))}
           </select>
           {choice === "evidence" ? (
-            <input aria-label="Evidence" placeholder="https://… or a file path" value={evidence} onChange={(event) => setEvidence(event.target.value)} onKeyDown={(event) => event.key === "Enter" && add()} />
+            <input aria-label="Evidence" autoFocus placeholder="https://… or a file path" value={evidence} onChange={(event) => setEvidence(event.target.value)} onKeyDown={(event) => event.key === "Enter" && add()} />
           ) : (
             <TargetPicker task={task} target={target} label={label} onPick={setTarget} />
           )}

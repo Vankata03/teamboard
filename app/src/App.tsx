@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { Board, laneMenuItems } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
+import { NewProjectDialog } from "./components/NewProjectDialog";
+import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
 import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -21,6 +23,7 @@ import { ArchivedView } from "./views/ArchivedView";
 import { TABS, useModel } from "./model";
 import { Setup } from "./setup/Setup";
 import { TaskPanel } from "./TaskPanel";
+import { ADD_LINK } from "./components/Links";
 import { ListView } from "./views/ListView";
 
 export default function App() {
@@ -75,7 +78,15 @@ export default function App() {
           </button>
         </div>
         {projects.map((p) => (
-          <button key={p.id} className={`sidebar-row${!home && p.id === projectId ? " current" : ""}`} onClick={() => model.openProject(p.id)}>
+          <button
+            key={p.id}
+            className={`sidebar-row${!home && p.id === projectId ? " current" : ""}`}
+            onClick={() => model.openProject(p.id)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              model.present({ kind: "projectMenu", projectId: p.id, x: event.clientX, y: event.clientY });
+            }}
+          >
             <span className={`sidebar-key project-mark color-${p.color}`}>{projectIcon(p.icon) || <span className="swatch" />}</span>
             {p.name}
             <span className="sidebar-key trailing">{p.key}</span>
@@ -137,21 +148,7 @@ export default function App() {
               <Menu
                 label="⋯"
                 title="Project actions"
-                items={[
-                  { label: "Search and commands…", run: () => model.present({ kind: "search" }) },
-                  null,
-                  { label: "New lane…", run: model.newLane },
-                  { label: "Archived work items", checked: view === "archived", run: () => model.setView(view === "archived" ? "board" : "archived") },
-                  null,
-                  { label: "New module…", run: () => model.present({ kind: "module" }) },
-                  null,
-                  { label: "Project settings…", run: () => model.present({ kind: "projectSettings" }) },
-                  { label: "Export project…", run: () => model.exportData(project.id) },
-                  { label: "Rename project…", run: model.renameProject },
-                  { label: "Manage projects…", run: () => model.present({ kind: "manageProjects" }) },
-                  { label: "Archive project…", destructive: true, run: model.archiveProject },
-                  { label: "Delete project…", destructive: true, run: () => model.deleteProject(project) },
-                ]}
+                items={projectMenuItems(project)}
               />
             </div>
           )}
@@ -214,6 +211,8 @@ export default function App() {
       )}
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
+      {presentation?.kind === "newProject" && <NewProjectDialog />}
+      {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
     </div>
   );
@@ -281,6 +280,15 @@ function shortcuts(event: KeyboardEvent) {
     event.preventDefault();
   } else if (ready && isMod(event) && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     model.stepProject(event.key === "ArrowLeft" ? -1 : 1);
+    event.preventDefault();
+  } else if (isMod(event) && event.altKey && !event.shiftKey && event.code === "KeyL" && !model.presentation && model.selectedId && !model.home) {
+    // ⌥⌘L / Ctrl+Alt+L: release the selected item from the agent holding it.
+    const task = model.tasks.find((each) => each.id === model.selectedId);
+    if (task?.agent && (task.agent_session === "working" || task.agent_session === "blocked")) model.releaseTask(task);
+    event.preventDefault();
+  } else if (isMod(event) && !event.shiftKey && !event.altKey && event.code === "KeyL" && !typing && !model.presentation && model.selectedId && !model.home) {
+    // ⌘L / Ctrl+L: the selected item's Add link form, in its panel.
+    window.dispatchEvent(new Event(ADD_LINK));
     event.preventDefault();
   } else if (isMod(event) && !event.shiftKey && !event.altKey && !typing && !model.presentation && model.selectedId && !model.home && ["BracketLeft", "BracketRight", "Enter"].includes(event.code)) {
     // The selected item to the lane on the left or right, or to Done.

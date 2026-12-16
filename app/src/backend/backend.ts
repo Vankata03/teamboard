@@ -41,6 +41,12 @@ export interface Backend {
   restoreChange(seq: number): Promise<void>;
 
   createProject(name: string): Promise<Project>;
+  /** Creates a project with the key typed in the New Project form; an empty key is picked from the name. */
+  createProjectFrom(name: string, key: string): Promise<Project>;
+  /** The free key the store would give a project with this name. */
+  suggestProjectKey(name: string): Promise<string>;
+  /** Puts an active project at `index` among the active ones (sidebar order). */
+  moveProject(id: string, index: number): Promise<void>;
   renameProject(id: string, name: string): Promise<Project>;
   setProjectArchived(id: string, archived: boolean): Promise<Project>;
   deleteProject(id: string): Promise<void>;
@@ -202,6 +208,16 @@ export class TauriBackend implements Backend {
 
   createProject(name: string) {
     return this.call<Project>("create_project", { name });
+  }
+  createProjectFrom(name: string, key: string) {
+    const draft = { name, key, icon: "", color: "", theme_colors: [], theme_mode: "auto", theme_intensity: 50, theme_grain: 0 };
+    return this.call<Project>("create_project_from", { draft });
+  }
+  suggestProjectKey(name: string) {
+    return this.call<string>("suggest_project_key", { name });
+  }
+  async moveProject(id: string, index: number) {
+    await this.call("move_project", { id, index });
   }
   renameProject(id: string, name: string) {
     return this.call<Project>("rename_project", { id, name });

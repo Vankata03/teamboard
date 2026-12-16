@@ -541,6 +541,18 @@ mod tests {
     }
 
     #[test]
+    fn suggests_a_free_key_and_reorders_projects() {
+        let store = store();
+        let first = ok(call(&store, "create_project", &json!({ "name": "Website" })));
+        assert_eq!(first["key"], "WEB");
+        assert_eq!(ok(call(&store, "suggest_project_key", &json!({ "name": "Website" }))), "WEB2");
+        let second = ok(call(&store, "create_project", &json!({ "name": "Mobile App" })));
+        let moved = ok(call(&store, "move_project", &json!({ "id": second["id"], "index": 0 })));
+        let names: Vec<&str> = moved.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mobile App", "Website"]);
+    }
+
+    #[test]
     fn reports_store_errors_by_kind() {
         let store = store();
         let answer = call(&store, "delete_task", &json!({ "id": "missing" }));
