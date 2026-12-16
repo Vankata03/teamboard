@@ -10,7 +10,8 @@ import { Label, Lane, Module, Project, SearchResults, StoreError, Task, TaskChan
 export interface Backend {
   /** Changes whenever another connection (an agent, the command) wrote to the store. */
   dataVersion(): Promise<number>;
-  projects(): Promise<Project[]>;
+  /** Projects in sidebar order; archived ones only with `includeArchived`. */
+  projects(includeArchived?: boolean): Promise<Project[]>;
   lanes(projectId: string): Promise<Lane[]>;
   tasks(projectId: string): Promise<Task[]>;
   labels(projectId: string): Promise<Label[]>;
@@ -20,6 +21,10 @@ export interface Backend {
   /** Puts the task at `index` in the lane, counted without the task itself. */
   moveTask(id: string, laneId: string, index: number): Promise<Task>;
   setTaskLabels(taskId: string, labelIds: string[]): Promise<void>;
+  /** Deletes for good, with its History. Prefer `archiveTask`. */
+  deleteTask(id: string): Promise<void>;
+  /** Hands an item back from the agent shown as holding it. The app never claims. */
+  releaseTask(id: string, agent: string): Promise<Task>;
   archiveTask(id: string): Promise<Task>;
   restoreTask(id: string): Promise<Task>;
   archivedTasks(projectId: string): Promise<Task[]>;
@@ -30,10 +35,24 @@ export interface Backend {
   createProject(name: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<Project>;
   setProjectArchived(id: string, archived: boolean): Promise<Project>;
+  deleteProject(id: string): Promise<void>;
+  /** The linked Git working tree, or null. */
+  projectRepository(projectId: string): Promise<string | null>;
+  /** Saves name, key, notes and the repository together; nothing is saved when any is refused. */
+  saveProjectSettings(project: Project, labels: Label[], repository: string | null): Promise<Project>;
+
+  createLabel(projectId: string, name: string, color: string): Promise<Label>;
+  updateLabel(label: Label): Promise<Label>;
+  deleteLabel(id: string): Promise<void>;
+  createModule(projectId: string, name: string, description: string): Promise<Module>;
+  updateModule(module: Module): Promise<Module>;
+  deleteModule(id: string): Promise<void>;
 
   createLane(projectId: string, name: string, status: TaskStatus): Promise<Lane>;
   renameLane(id: string, name: string): Promise<Lane>;
   setLaneStatus(id: string, status: TaskStatus): Promise<Lane>;
+  /** Puts the lane at `index` among the board lanes (0 is the first after the backlog). */
+  moveLane(id: string, index: number): Promise<void>;
   /** Deletes a lane; its tasks move to `moveTasksTo`. */
   deleteLane(id: string, moveTasksTo: string): Promise<void>;
 
@@ -68,8 +87,8 @@ export class TauriBackend implements Backend {
   dataVersion() {
     return this.call<number>("data_version");
   }
-  projects() {
-    return this.call<Project[]>("projects", { include_archived: false });
+  projects(includeArchived = false) {
+    return this.call<Project[]>("projects", { include_archived: includeArchived });
   }
   lanes(projectId: string) {
     return this.call<Lane[]>("lanes", { project_id: projectId });
@@ -94,6 +113,12 @@ export class TauriBackend implements Backend {
   }
   async setTaskLabels(taskId: string, labelIds: string[]) {
     await this.call("set_task_labels", { task_id: taskId, label_ids: labelIds });
+  }
+  async deleteTask(id: string) {
+    await this.call("delete_task", { id });
+  }
+  releaseTask(id: string, agent: string) {
+    return this.call<Task>("release_task", { id, agent });
   }
   archiveTask(id: string) {
     return this.call<Task>("archive_task", { id });
@@ -120,6 +145,34 @@ export class TauriBackend implements Backend {
   setProjectArchived(id: string, archived: boolean) {
     return this.call<Project>("set_project_archived", { id, archived });
   }
+  async deleteProject(id: string) {
+    await this.call("delete_project", { id });
+  }
+  projectRepository(projectId: string) {
+    return this.call<string | null>("project_repository", { project_id: projectId });
+  }
+  saveProjectSettings(project: Project, labels: Label[], repository: string | null) {
+    return this.call<Project>("save_project_settings", { project, labels, new_label_name: "", new_label_color: "", repository });
+  }
+
+  createLabel(projectId: string, name: string, color: string) {
+    return this.call<Label>("create_label", { project_id: projectId, name, color });
+  }
+  updateLabel(label: Label) {
+    return this.call<Label>("update_label", { label });
+  }
+  async deleteLabel(id: string) {
+    await this.call("delete_label", { id });
+  }
+  createModule(projectId: string, name: string, description: string) {
+    return this.call<Module>("create_module", { project_id: projectId, name, description });
+  }
+  updateModule(module: Module) {
+    return this.call<Module>("update_module", { module });
+  }
+  async deleteModule(id: string) {
+    await this.call("delete_module", { id });
+  }
 
   createLane(projectId: string, name: string, status: TaskStatus) {
     return this.call<Lane>("create_lane", { project_id: projectId, name, status });
@@ -129,6 +182,9 @@ export class TauriBackend implements Backend {
   }
   setLaneStatus(id: string, status: TaskStatus) {
     return this.call<Lane>("set_lane_status", { id, status });
+  }
+  async moveLane(id: string, index: number) {
+    await this.call("move_lane", { id, index });
   }
   async deleteLane(id: string, moveTasksTo: string) {
     await this.call("delete_lane", { id, move_tasks_to: moveTasksTo });

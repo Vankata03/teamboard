@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
+import { today } from "./display";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
 import { backend, useModel } from "./model";
 
@@ -11,7 +12,14 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
  * leaving the field, as in the Mac app; every other property saves at once.
  */
 export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string }) {
-  const { lanes, labels, saveTask, moveTask, setTaskLabels, select, archiveTask, version } = useModel();
+  const { lanes, labels, modules, editTask, moveTask, setTaskLabels, select, archiveTask, deleteTask, releaseTask, version } = useModel();
+  const [copied, setCopied] = useState(false);
+  const id = `${projectKey}-${task.number}`;
+  const copyId = async () => {
+    await navigator.clipboard.writeText(id);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
   const [tab, setTab] = useState<"details" | "history">("details");
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
@@ -28,8 +36,8 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
     const { title, notes, task } = latest.current;
     const trimmed = title.trim() || task.title;
     if (trimmed === task.title && notes === task.notes) return;
-    saveTask({ ...task, title: trimmed, notes });
-  }, [saveTask]);
+    editTask(task.id, { title: trimmed, notes });
+  }, [editTask]);
 
   const later = () => {
     window.clearTimeout(timer.current);
@@ -46,12 +54,15 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
   return (
     <aside className="panel" aria-label="Work item">
       <header className="panel-header">
-        <span className="card-id">
-          {projectKey}-{task.number}
-        </span>
+        <button className="card-id copy-id" title="Copy the ID" onClick={copyId}>
+          {copied ? "Copied" : id}
+        </button>
         <div className="toolbar">
           <button className="button small" onClick={() => archiveTask(task.id)} title="Hide it from the board; Archived items brings it back">
             Archive
+          </button>
+          <button className="button small destructive" onClick={() => deleteTask(task)}>
+            Delete
           </button>
           <button className="button small" onClick={() => select(null)}>
             Close
@@ -87,7 +98,7 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         </label>
         <label className="property">
           <span>Priority</span>
-          <select value={task.priority} onChange={(event) => saveTask({ ...task, priority: event.target.value as Priority })}>
+          <select value={task.priority} onChange={(event) => editTask(task.id, { priority: event.target.value as Priority })}>
             {PRIORITIES.map((priority) => (
               <option key={priority} value={priority}>
                 {priority === "none" ? "No priority" : priority[0].toUpperCase() + priority.slice(1)}
@@ -97,7 +108,7 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         </label>
         <label className="property">
           <span>Type</span>
-          <select value={task.kind} onChange={(event) => saveTask({ ...task, kind: event.target.value as TaskKind })}>
+          <select value={task.kind} onChange={(event) => editTask(task.id, { kind: event.target.value as TaskKind })}>
             {KINDS.map((kind) => (
               <option key={kind} value={kind}>
                 {kind[0].toUpperCase() + kind.slice(1)}
@@ -105,6 +116,56 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
             ))}
           </select>
         </label>
+        <label className="property">
+          <span>Module</span>
+          <select value={task.module_id ?? ""} onChange={(event) => editTask(task.id, { module_id: event.target.value || null })}>
+            <option value="">No module</option>
+            {modules.map((module) => (
+              <option key={module.id} value={module.id}>
+                {module.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="property">
+          <span>Due</span>
+          <div className="due-editor">
+            <input type="date" aria-label="Due date" value={task.due_date ?? ""} onChange={(event) => editTask(task.id, { due_date: event.target.value || null })} />
+            <button className="button small" onClick={() => editTask(task.id, { due_date: today() })}>
+              Today
+            </button>
+            {task.due_date && (
+              <button className="button small" onClick={() => editTask(task.id, { due_date: null })}>
+                No due date
+              </button>
+            )}
+          </div>
+        </div>
+        {task.agent && task.agent_session !== "" && (
+          <div className="property">
+            <span>Agent</span>
+            <div className="agent-row">
+              <span className={`chip agent-chip agent-${task.agent_session}`}>
+                {task.agent} · {task.agent_session === "idle" ? "released" : task.agent_session}
+              </span>
+              {(task.agent_session === "working" || task.agent_session === "blocked") && (
+                <button className="button small" onClick={() => releaseTask(task)} title={`Take it back from ${task.agent}, for another agent`}>
+                  Release
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="property dates">
+          <span>Created</span>
+          <time>{new Date(task.created_at).toLocaleString()}</time>
+        </div>
+        {task.completed_at && (
+          <div className="property dates">
+            <span>Completed</span>
+            <time>{new Date(task.completed_at).toLocaleString()}</time>
+          </div>
+        )}
         {labels.length > 0 && (
           <div className="property">
             <span>Labels</span>

@@ -14,8 +14,10 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Lane, Project, Task, TaskStatus } from "../backend/types";
+import { Label, Lane, Module, Project, Task, TaskStatus } from "../backend/types";
 import { Menu } from "../components/Menu";
+import { TaskChips } from "../components/TaskChips";
+import { Display } from "../display";
 import { useModel } from "../model";
 
 /** Task ids per lane, in board order. The board's own copy while a drag is under way. */
@@ -35,12 +37,19 @@ interface BoardProps {
   project: Project;
   lanes: Lane[];
   tasks: Task[];
+  labels: Label[];
+  modules: Module[];
+  display: Display;
+  /** True while filters hide some items: an empty lane then says nothing matches. */
+  filtered: boolean;
   selectedId?: string;
   onSelect(task: Task): void;
-  onMove(taskId: string, laneId: string, index: number): void;
+  /** `shown` is the lane's items as the board shows them after the drop. */
+  onMove(taskId: string, laneId: string, shown: string[]): void;
 }
 
-export function Board({ project, lanes, tasks, selectedId, onSelect, onMove }: BoardProps) {
+export function Board({ project, lanes, tasks, labels, modules, display, filtered, selectedId, onSelect, onMove }: BoardProps) {
+  const chips = (task: Task) => <TaskChips task={task} labels={labels} modules={modules} display={display} />;
   const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const [dragging, setDragging] = useState<{ id: string; columns: Columns } | null>(null);
   const columns = dragging?.columns ?? columnsOf(lanes, tasks);
@@ -84,30 +93,31 @@ export function Board({ project, lanes, tasks, selectedId, onSelect, onMove }: B
     const task = byId.get(id);
     const index = columns[lane].indexOf(id);
     const before = columnsOf(lanes, tasks);
-    if (task && (task.lane_id !== lane || before[lane].indexOf(id) !== index)) onMove(id, lane, index);
+    if (task && (task.lane_id !== lane || before[lane].indexOf(id) !== index)) onMove(id, lane, columns[lane]);
   };
 
   const active = dragging ? byId.get(dragging.id) : undefined;
+  const boardLanes = lanes.filter((lane) => lane.status !== "backlog");
   return (
     <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={start} onDragOver={over} onDragEnd={end} onDragCancel={() => setDragging(null)}>
-      <div className="board">
+      <div className={`board density-${display.density}`}>
         {lanes.map((lane) => (
-          <Column key={lane.id} lane={lane} ids={columns[lane.id] ?? []}>
+          <Column key={lane.id} lane={lane} ids={columns[lane.id] ?? []} first={lane.id === boardLanes[0]?.id} last={lane.id === boardLanes[boardLanes.length - 1]?.id} filtered={filtered}>
             {(columns[lane.id] ?? []).map((id) => {
               const task = byId.get(id);
-              return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} /> : null;
+              return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} chips={chips(task)} /> : null;
             })}
           </Column>
         ))}
       </div>
       <DragOverlay dropAnimation={{ duration: 170, easing: "cubic-bezier(0.2, 0, 0, 1)" }}>
-        {active ? <CardBody task={active} projectKey={project.key} lifted /> : null}
+        {active ? <CardBody task={active} projectKey={project.key} chips={chips(active)} lifted /> : null}
       </DragOverlay>
     </DndContext>
   );
 }
 
-function Column({ lane, ids, children }: { lane: Lane; ids: string[]; children: React.ReactNode }) {
+function Column({ lane, ids, first, last, filtered, children }: { lane: Lane; ids: string[]; first: boolean; last: boolean; filtered: boolean; children: React.ReactNode }) {
   const { setNodeRef } = useDroppable({ id: lane.id });
   return (
     <section className="lane" aria-label={lane.name}>
@@ -115,18 +125,19 @@ function Column({ lane, ids, children }: { lane: Lane; ids: string[]; children: 
         <span className={`state state-${lane.status}`} />
         <span className="lane-name">{lane.name}</span>
         <span className="lane-count">{ids.length}</span>
-        <LaneMenu lane={lane} />
+        <LaneMenu lane={lane} first={first} last={last} />
       </header>
       <SortableContext id={lane.id} items={ids} strategy={verticalListSortingStrategy}>
         <div ref={setNodeRef} className="lane-items">
           {children}
+          {ids.length === 0 && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
         </div>
       </SortableContext>
     </section>
   );
 }
 
-function Card({ task, projectKey, selected, onSelect }: { task: Task; projectKey: string; selected: boolean; onSelect(task: Task): void }) {
+function Card({ task, projectKey, selected, onSelect, chips }: { task: Task; projectKey: string; selected: boolean; onSelect(task: Task): void; chips: React.ReactNode }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
   return (
     <div
@@ -136,22 +147,19 @@ function Card({ task, projectKey, selected, onSelect }: { task: Task; projectKey
       {...listeners}
       onClick={() => onSelect(task)}
     >
-      <CardBody task={task} projectKey={projectKey} selected={selected} />
+      <CardBody task={task} projectKey={projectKey} selected={selected} chips={chips} />
     </div>
   );
 }
 
-function CardBody({ task, projectKey, selected, lifted }: { task: Task; projectKey: string; selected?: boolean; lifted?: boolean }) {
+function CardBody({ task, projectKey, selected, lifted, chips }: { task: Task; projectKey: string; selected?: boolean; lifted?: boolean; chips: React.ReactNode }) {
   return (
     <article className={`card${selected ? " selected" : ""}${lifted ? " lifted" : ""}`}>
       <div className="card-id">
         {projectKey}-{task.number}
       </div>
       <div className="card-title">{task.title}</div>
-      <div className="card-meta">
-        <span className={`chip kind-${task.kind}`}>{task.kind}</span>
-        {task.priority !== "none" && <span className={`chip priority-${task.priority}`}>{task.priority}</span>}
-      </div>
+      <div className="card-meta">{chips}</div>
     </article>
   );
 }
@@ -162,9 +170,9 @@ const COUNTS_AS: { status: TaskStatus; label: string }[] = [
   { status: "done", label: "Done" },
 ];
 
-/** Rename, retype ("Counts as") and delete a lane. The Backlog lane is fixed. */
-function LaneMenu({ lane }: { lane: Lane }) {
-  const { renameLane, setLaneStatus, deleteLane, newLane } = useModel();
+/** Rename, retype ("Counts as"), move and delete a lane. The Backlog lane is fixed. */
+function LaneMenu({ lane, first, last }: { lane: Lane; first: boolean; last: boolean }) {
+  const { renameLane, setLaneStatus, deleteLane, newLane, moveLane } = useModel();
   if (lane.status === "backlog") return null;
   return (
     <Menu
@@ -174,6 +182,9 @@ function LaneMenu({ lane }: { lane: Lane }) {
         { label: "Rename…", run: () => renameLane(lane) },
         null,
         ...COUNTS_AS.map(({ status, label }) => ({ label: `Counts as ${label}`, checked: lane.status === status, run: () => setLaneStatus(lane, status) })),
+        null,
+        { label: "Move left", disabled: first, run: () => moveLane(lane, -1) },
+        { label: "Move right", disabled: last, run: () => moveLane(lane, 1) },
         null,
         { label: "New lane…", run: newLane },
         { label: "Delete lane…", destructive: true, run: () => deleteLane(lane) },

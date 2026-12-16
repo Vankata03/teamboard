@@ -4,6 +4,13 @@
 export type TaskStatus = "backlog" | "todo" | "doing" | "done";
 export type Priority = "none" | "low" | "medium" | "high" | "urgent";
 export type TaskKind = "task" | "bug" | "feature" | "improvement";
+export type AgentSession = "" | "working" | "blocked" | "idle";
+
+/** What an import added: counts of projects and work items in the file. */
+export interface ImportSummary {
+  projects: number;
+  tasks: number;
+}
 
 export interface Project {
   id: string;
@@ -12,6 +19,8 @@ export interface Project {
   archived: boolean;
   sort_order: number;
   color: string;
+  notes: string;
+  icon: string;
   [field: string]: unknown;
 }
 
@@ -36,6 +45,14 @@ export interface Task {
   sort_order: number;
   label_ids: string[];
   module_id: string | null;
+  /** `YYYY-MM-DD`, or null. */
+  due_date: string | null;
+  /** Milliseconds since 1970. */
+  created_at: number;
+  completed_at: number | null;
+  /** The agent that holds the item or held it last; empty when none did. */
+  agent: string;
+  agent_session: AgentSession;
   [field: string]: unknown;
 }
 

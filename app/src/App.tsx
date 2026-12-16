@@ -1,18 +1,23 @@
 import { useEffect } from "react";
 import { Board } from "./board/Board";
+import { DisplayMenu, FilterMenu } from "./components/BoardControls";
+import { ManageProjectsDialog, ModuleDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { filtering, storeIndex, visibleTasks } from "./display";
+import { LabelsView } from "./views/LabelsView";
+import { ModulesView } from "./views/ModulesView";
 import { ConfirmDialog, PromptDialog } from "./components/Dialogs";
 import { Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
 import { isMod, MOD } from "./platform";
 import { ArchivedView } from "./views/ArchivedView";
-import { useModel } from "./model";
+import { TABS, useModel } from "./model";
 import { Setup } from "./setup/Setup";
 import { TaskPanel } from "./TaskPanel";
 import { ListView } from "./views/ListView";
 
 export default function App() {
   const model = useModel();
-  const { workspaces, projects, projectId, lanes, tasks, view, selectedId, presentation, error } = model;
+  const { workspaces, projects, projectId, lanes, tasks, labels, modules, display, filters, view, selectedId, presentation, error } = model;
 
   useEffect(() => {
     useModel.getState().start();
@@ -31,6 +36,14 @@ export default function App() {
   const project = projects.find((p) => p.id === projectId);
   const selected = tasks.find((task) => task.id === selectedId);
   const current = workspaces.workspaces.find((w) => w.id === workspaces.current);
+  const shown = visibleTasks(tasks, lanes, filters, display);
+  const boardLanes = display.backlog ? lanes : lanes.filter((lane) => lane.status !== "backlog");
+  const scope = modules.find((m) => m.id === filters.module);
+  // The board reports a drop as the lane's shown order; the store wants an index in the whole lane.
+  const move = (id: string, laneId: string, order: string[]) => {
+    const all = tasks.filter((task) => task.lane_id === laneId).sort((a, b) => a.sort_order - b.sort_order).map((task) => task.id);
+    model.moveTask(id, laneId, storeIndex(id, order, all));
+  };
 
   return (
     <div className="window">
@@ -56,12 +69,33 @@ export default function App() {
           {project && (
             <div className="toolbar">
               <div className="tabs" role="tablist">
-                {(["board", "list"] as const).map((each) => (
-                  <button key={each} role="tab" aria-selected={view === each} className={`tab${view === each ? " current" : ""}`} onClick={() => model.setView(each)}>
-                    {each === "board" ? "Board" : "List"}
+                {TABS.map((each, index) => (
+                  <button
+                    key={each.view}
+                    role="tab"
+                    aria-selected={view === each.view}
+                    className={`tab${view === each.view ? " current" : ""}`}
+                    title={`${each.label} (${MOD}${index + 1})`}
+                    onClick={() => model.setView(each.view)}
+                  >
+                    {each.label}
                   </button>
                 ))}
               </div>
+              {(view === "board" || view === "list") && (
+                <>
+                  {scope && (
+                    <span className="scope-chip">
+                      {scope.name}
+                      <button aria-label={`Leave the module ${scope.name}`} onClick={() => model.setFilters({ ...filters, module: null })}>
+                        ✕
+                      </button>
+                    </span>
+                  )}
+                  <FilterMenu />
+                  <DisplayMenu />
+                </>
+              )}
               <button className="button" onClick={model.createTask} title={`New work item (${MOD}N)`}>
                 New work item
               </button>
@@ -74,8 +108,13 @@ export default function App() {
                   { label: "New lane…", run: model.newLane },
                   { label: "Archived work items", checked: view === "archived", run: () => model.setView(view === "archived" ? "board" : "archived") },
                   null,
+                  { label: "New module…", run: () => model.present({ kind: "module" }) },
+                  null,
+                  { label: "Project settings…", run: () => model.present({ kind: "projectSettings" }) },
                   { label: "Rename project…", run: model.renameProject },
+                  { label: "Manage projects…", run: () => model.present({ kind: "manageProjects" }) },
                   { label: "Archive project…", destructive: true, run: model.archiveProject },
+                  { label: "Delete project…", destructive: true, run: () => model.deleteProject(project) },
                 ]}
               />
             </div>
@@ -88,17 +127,35 @@ export default function App() {
         )}
         {project &&
           (view === "board" ? (
-            <Board project={project} lanes={lanes} tasks={tasks} selectedId={selectedId ?? undefined} onSelect={(task) => model.select(task.id)} onMove={model.moveTask} />
+            <Board
+              project={project}
+              lanes={boardLanes}
+              tasks={shown}
+              labels={labels}
+              modules={modules}
+              display={display}
+              filtered={filtering(filters)}
+              selectedId={selectedId ?? undefined}
+              onSelect={(task) => model.select(task.id)}
+              onMove={move}
+            />
           ) : view === "archived" ? (
             <ArchivedView project={project} />
+          ) : view === "modules" ? (
+            <ModulesView />
+          ) : view === "labels" ? (
+            <LabelsView />
           ) : (
-            <ListView project={project} lanes={lanes} tasks={tasks} selectedId={selectedId} onSelect={(task) => model.select(task.id)} />
+            <ListView project={project} lanes={lanes} tasks={shown} labels={labels} modules={modules} display={display} selectedId={selectedId} onSelect={(task) => model.select(task.id)} />
           ))}
       </main>
       {selected && project && <TaskPanel key={selected.id} task={selected} projectKey={project.key} />}
       {presentation?.kind === "search" && <SearchPalette />}
       {presentation?.kind === "prompt" && <PromptDialog key={presentation.title} prompt={presentation} />}
       {presentation?.kind === "confirm" && <ConfirmDialog confirm={presentation} />}
+      {presentation?.kind === "projectSettings" && <ProjectSettingsDialog />}
+      {presentation?.kind === "manageProjects" && <ManageProjectsDialog />}
+      {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
     </div>
   );
 }
@@ -140,10 +197,12 @@ function shortcuts(event: KeyboardEvent) {
     const key = event.key.toLowerCase();
     if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });
     else if (key === "n" && model.workspaces?.current && model.projectId) model.createTask();
-    else if (key === "1") model.setView("board");
-    else if (key === "2") model.setView("list");
+    else if (key >= "1" && key <= String(TABS.length)) model.setView(TABS[Number(key) - 1].view);
     else return;
     event.preventDefault();
+  } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && !model.presentation && model.selectedId) {
+    const task = model.tasks.find((each) => each.id === model.selectedId);
+    if (task) model.deleteTask(task);
   } else if (event.key === "Escape" && !typing) {
     if (model.presentation) model.present(null);
     else if (model.selectedId) model.select(null);

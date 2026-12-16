@@ -44,7 +44,8 @@ const expect = (condition, message) => {
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // `windowsHide`: debug builds are console programs, and their console would open on the main screen.
-const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true });
+// `stdio: "pipe"` keeps an expected refusal's message out of the report; it is in the thrown error.
+const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
 
 let port = 9300;
@@ -77,6 +78,10 @@ async function launch(name, env) {
     page = browser.contexts()[0]?.pages().find((p) => !p.url().startsWith("devtools"));
     if (!page) await sleep(250);
   }
+  await page.waitForLoadState("domcontentloaded");
+  // The web view keeps its storage in the user's profile: start each run from the defaults.
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
   await page.waitForLoadState("domcontentloaded");
   current = page;
   return {
@@ -129,8 +134,6 @@ async function shoot(page, name) {
 
   await check("live reload shows imported data", async () => {
     await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click({ timeout: 10000 });
-    // The web view keeps its storage in the user's profile, so an earlier run may have left List on.
-    await page.keyboard.press("Control+1");
     await page.locator(".card", { hasText: "OB-7" }).waitFor();
     await shoot(page, "board");
   });
@@ -237,6 +240,101 @@ async function shoot(page, name) {
     await page.getByLabel("Title").and(page.locator('[value^="Calendar layout"]')).waitFor({ timeout: 5000 });
   });
 
+  await check("filters show only the chosen type", async () => {
+    await page.getByRole("button", { name: "Filters" }).click();
+    await page.getByRole("group", { name: "Type" }).getByLabel("Bug").check();
+    await sleep(300);
+    const bugs = ob(store, "tasks", "OB", "--all").filter((task) => task.type === "bug").length;
+    const drawn = await page.locator(".board .card").count();
+    expect(drawn === bugs && bugs > 0, `${drawn} cards drawn, ${bugs} bugs in the store`);
+    await shoot(page, "filters");
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await page.keyboard.press("Escape");
+  });
+
+  await check("Display hides and shows the backlog", async () => {
+    const backlog = page.locator(".lane", { has: page.locator(".lane-name", { hasText: /^Backlog$/ }) });
+    await page.getByRole("button", { name: "Display" }).click();
+    await shoot(page, "display");
+    await page.getByLabel("Show the backlog on the board").uncheck();
+    await sleep(200);
+    expect((await backlog.count()) === 0, "backlog still shown");
+    await page.getByLabel("Show the backlog on the board").check();
+    await page.keyboard.press("Escape");
+    await backlog.waitFor();
+  });
+
+  await check("due date and module save from the panel", async () => {
+    await page.locator(".card", { hasText: "OB-7" }).click();
+    await page.getByLabel("Due date").fill("2026-12-01");
+    await page.locator(".property", { hasText: "Module" }).locator("select").selectOption({ label: "Board" });
+    await sleep(600);
+    const task = ob(store, "show", "OB-7");
+    expect(task.due === "2026-12-01", `due is ${task.due}`);
+    expect(task.module === "Board", `module is ${task.module}`);
+    await page.locator(".card", { hasText: "OB-7" }).locator(".due-chip").waitFor({ timeout: 3000 });
+  });
+
+  await check("an agent's claim shows, and Release hands it back", async () => {
+    run(["--store", store, "claim", "OB-9", "--agent", "claude"]);
+    const card = page.locator(".card", { hasText: "OB-9" });
+    await card.locator(".agent-chip", { hasText: "claude" }).waitFor({ timeout: 5000 });
+    await card.click();
+    await page.locator(".panel .agent-chip", { hasText: "claude · working" }).waitFor();
+    await shoot(page, "agent");
+    await page.getByRole("button", { name: "Release" }).click();
+    await sleep(600);
+    expect(ob(store, "show", "OB-9").agent_session === "idle", `session is ${ob(store, "show", "OB-9").agent_session}`);
+  });
+
+  await check("Modules tab creates a module", async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+3");
+    await page.getByRole("button", { name: "New module" }).click();
+    await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("E2E Module");
+    await page.getByRole("dialog").getByLabel("Description").fill("Made by the end-to-end run");
+    await page.getByRole("button", { name: "Create module" }).click();
+    await page.locator(".module-card", { hasText: "E2E Module" }).waitFor();
+    expect(ob(store, "projects").find((p) => p.key === "OB").modules.includes("E2E Module"), "not in the store");
+    await shoot(page, "modules");
+  });
+
+  await check("Labels tab adds, renames and deletes a label", async () => {
+    await page.keyboard.press("Control+4");
+    const labels = () => ob(store, "projects").find((p) => p.key === "OB").labels;
+    await page.getByLabel("New label name").fill("E2E");
+    await page.getByRole("button", { name: "Add label" }).click();
+    await page.getByLabel("E2E name").waitFor();
+    expect(labels().includes("E2E"), `labels are ${labels()}`);
+    await page.getByLabel("E2E name").fill("E2E renamed");
+    await page.keyboard.press("Enter");
+    await page.getByLabel("E2E renamed name").waitFor();
+    expect(labels().includes("E2E renamed"), `labels are ${labels()}`);
+    await shoot(page, "labels");
+    await page.locator(".manage-row", { has: page.getByLabel("E2E renamed name") }).getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Delete label" }).click();
+    await sleep(500);
+    expect(!labels().includes("E2E renamed"), `labels are ${labels()}`);
+  });
+
+  await check("delete a work item after confirming", async () => {
+    await page.keyboard.press("Control+1");
+    await page.keyboard.press("Control+N");
+    const id = (await page.locator(".panel .copy-id").innerText({ timeout: 5000 })).trim();
+    ob(store, "show", id);
+    await page.locator(".panel").getByRole("button", { name: "Delete", exact: true }).click();
+    await shoot(page, "delete-task");
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await sleep(500);
+    let gone = false;
+    try {
+      ob(store, "show", id);
+    } catch {
+      gone = true;
+    }
+    expect(gone, `${id} is still in the store`);
+  });
+
   await check("new project from the sidebar", async () => {
     await page.getByRole("button", { name: "New project" }).click();
     await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("E2E Project");
@@ -259,12 +357,44 @@ async function shoot(page, name) {
     await page.keyboard.press("Enter");
     const renamed = page.locator(".lane", { has: page.locator(".lane-name", { hasText: /^QA$/ }) });
     await renamed.waitFor();
+    const order = () => ob(store, "projects").find((p) => p.name === "E2E Project").lanes.map((l) => l.name);
+    const before = order().indexOf("QA");
+    await renamed.getByRole("button", { name: "QA lane actions" }).click();
+    await page.getByRole("menuitem", { name: "Move left" }).click();
+    await sleep(500);
+    expect(order().indexOf("QA") === before - 1, `lanes are ${order().join(", ")}`);
     await renamed.getByRole("button", { name: "QA lane actions" }).click();
     await page.getByRole("menuitem", { name: "Delete lane…" }).click();
     await shoot(page, "delete-lane");
     await page.getByRole("button", { name: "Delete lane" }).click();
     await sleep(500);
     expect((await renamed.count()) === 0, "lane still there");
+  });
+
+  await check("project settings change the key", async () => {
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    await page.getByRole("dialog").getByLabel("Key").fill("QQ");
+    await shoot(page, "project-settings");
+    await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+    await sleep(500);
+    expect(ob(store, "projects").find((p) => p.name === "E2E Project")?.key === "QQ", "key not saved");
+  });
+
+  await check("an archived project comes back from Manage projects", async () => {
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Archive project…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Archive" }).click();
+    await sleep(500);
+    expect(!ob(store, "projects").some((p) => p.name === "E2E Project"), "still listed after archiving");
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Manage projects…" }).click();
+    const row = page.getByRole("dialog").locator(".manage-row", { hasText: "E2E Project" });
+    await shoot(page, "manage-projects");
+    await row.getByRole("button", { name: "Restore" }).click();
+    await sleep(500);
+    expect(ob(store, "projects").some((p) => p.name === "E2E Project"), "not restored");
+    await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   });
 
   await check("list view", async () => {

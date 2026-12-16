@@ -171,6 +171,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
             a.get("new_label_color")?,
             a.get("repository")?,
         )),
+        "project_repository" => to_json(store.project_repository(a.get("project_id")?)),
         "move_project" => to_json(store.move_project(a.get("id")?, a.get("index")?)),
         "set_project_archived" => to_json(store.set_project_archived(a.get("id")?, a.get("archived")?)),
         "delete_project" => to_json(store.delete_project(a.get("id")?)),
@@ -345,6 +346,18 @@ mod tests {
     fn ok(answer: Value) -> Value {
         assert!(answer.get("error").is_none(), "unexpected error: {answer}");
         answer["ok"].clone()
+    }
+
+    #[test]
+    fn project_repository_reads_the_linked_working_tree() {
+        let store = store();
+        let project = store.create_project("Repo".into()).unwrap();
+        assert_eq!(ok(call(&store, "project_repository", &json!({ "project_id": project.id }))), Value::Null);
+        let (path, _) = crate::git::test_repository();
+        store.set_project_repository(project.id.clone(), Some(path.clone())).unwrap();
+        let linked = ok(call(&store, "project_repository", &json!({ "project_id": project.id })));
+        std::fs::remove_dir_all(&path).unwrap();
+        assert!(linked.as_str().is_some_and(|linked| !linked.is_empty()));
     }
 
     #[test]

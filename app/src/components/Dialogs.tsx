@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Confirm, Prompt, useModel } from "../model";
 
 /** A modal over the window: Escape or a click outside closes it. */
-function Modal({ title, children }: { title: string; children: React.ReactNode }) {
+export function Modal({ title, children }: { title: string; children: React.ReactNode }) {
   const close = () => useModel.getState().present(null);
   return (
     <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()} onKeyDown={(event) => event.key === "Escape" && close()}>

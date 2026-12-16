@@ -1,9 +1,22 @@
-import { Lane, Project, Task } from "../backend/types";
+import { Label, Lane, Module, Project, Task } from "../backend/types";
+import { TaskChips } from "../components/TaskChips";
+import { Display } from "../display";
+
+interface ListProps {
+  project: Project;
+  lanes: Lane[];
+  tasks: Task[];
+  labels: Label[];
+  modules: Module[];
+  display: Display;
+  selectedId: string | null;
+  onSelect(task: Task): void;
+}
 
 /** The work items as rows, grouped by lane in board order. */
-export function ListView({ project, lanes, tasks, selectedId, onSelect }: { project: Project; lanes: Lane[]; tasks: Task[]; selectedId: string | null; onSelect(task: Task): void }) {
+export function ListView({ project, lanes, tasks, labels, modules, display, selectedId, onSelect }: ListProps) {
   return (
-    <div className="list">
+    <div className={`list density-${display.density}`}>
       {lanes.map((lane) => {
         const rows = tasks.filter((task) => task.lane_id === lane.id).sort((a, b) => a.sort_order - b.sort_order);
         return (
@@ -19,8 +32,9 @@ export function ListView({ project, lanes, tasks, selectedId, onSelect }: { proj
                   {project.key}-{task.number}
                 </span>
                 <span className="list-title">{task.title}</span>
-                <span className={`chip kind-${task.kind}`}>{task.kind}</span>
-                {task.priority !== "none" && <span className={`chip priority-${task.priority}`}>{task.priority}</span>}
+                <span className="list-chips">
+                  <TaskChips task={task} labels={labels} modules={modules} display={display} />
+                </span>
               </button>
             ))}
           </section>

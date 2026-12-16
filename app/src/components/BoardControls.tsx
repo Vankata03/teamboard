@@ -1,0 +1,117 @@
+import { Priority, TaskKind } from "../backend/types";
+import { CARD_FIELDS, DoneWindow, Filters, filtering, NO_FILTERS } from "../display";
+import { useModel } from "../model";
+import { Popover } from "./Popover";
+
+const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
+const PRIORITIES: Priority[] = ["urgent", "high", "medium", "low", "none"];
+const title = (word: string) => word[0].toUpperCase() + word.slice(1);
+
+function activeCount(filters: Filters): number {
+  return filters.kinds.length + filters.priorities.length + filters.labels.length + (filters.module ? 1 : 0);
+}
+
+function toggle<T>(list: T[], value: T): T[] {
+  return list.includes(value) ? list.filter((other) => other !== value) : [...list, value];
+}
+
+/** Type, priority, labels and module filters for the board and list. */
+export function FilterMenu() {
+  const { filters, setFilters, labels, modules } = useModel();
+  return (
+    <Popover label={filtering(filters) ? `Filters · ${activeCount(filters)}` : "Filters"} title="Filters" active={filtering(filters)}>
+      <fieldset className="choice-group">
+        <legend>Type</legend>
+        {KINDS.map((kind) => (
+          <label key={kind} className="choice">
+            <input type="checkbox" checked={filters.kinds.includes(kind)} onChange={() => setFilters({ ...filters, kinds: toggle(filters.kinds, kind) })} />
+            {title(kind)}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="choice-group">
+        <legend>Priority</legend>
+        {PRIORITIES.map((priority) => (
+          <label key={priority} className="choice">
+            <input type="checkbox" checked={filters.priorities.includes(priority)} onChange={() => setFilters({ ...filters, priorities: toggle(filters.priorities, priority) })} />
+            {priority === "none" ? "No priority" : title(priority)}
+          </label>
+        ))}
+      </fieldset>
+      {labels.length > 0 && (
+        <fieldset className="choice-group">
+          <legend>Labels</legend>
+          {labels.map((label) => (
+            <label key={label.id} className="choice">
+              <input type="checkbox" checked={filters.labels.includes(label.id)} onChange={() => setFilters({ ...filters, labels: toggle(filters.labels, label.id) })} />
+              <span className={`swatch color-${label.color}`} />
+              {label.name}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {modules.length > 0 && (
+        <label className="field">
+          <span>Module</span>
+          <select value={filters.module ?? ""} onChange={(event) => setFilters({ ...filters, module: event.target.value || null })}>
+            <option value="">Any module</option>
+            <option value="none">No module</option>
+            {modules.map((module) => (
+              <option key={module.id} value={module.id}>
+                {module.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button className="button small" disabled={!filtering(filters)} onClick={() => setFilters(NO_FILTERS)}>
+        Clear filters
+      </button>
+    </Popover>
+  );
+}
+
+const WINDOWS: { value: DoneWindow; label: string }[] = [
+  { value: "7", label: "Last 7 days" },
+  { value: "30", label: "Last 30 days" },
+  { value: "all", label: "All" },
+];
+
+/** Card fields, the backlog column, density, and how far back Done lanes reach. */
+export function DisplayMenu() {
+  const { display, setDisplay } = useModel();
+  return (
+    <Popover label="Display" title="Display">
+      <fieldset className="choice-group">
+        <legend>Card fields</legend>
+        {CARD_FIELDS.map(({ field, label }) => (
+          <label key={field} className="choice">
+            <input type="checkbox" checked={display.fields[field]} onChange={() => setDisplay({ ...display, fields: { ...display.fields, [field]: !display.fields[field] } })} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="choice">
+        <input type="checkbox" checked={display.backlog} onChange={() => setDisplay({ ...display, backlog: !display.backlog })} />
+        Show the backlog on the board
+      </label>
+      <label className="field">
+        <span>Density</span>
+        <select value={display.density} onChange={(event) => setDisplay({ ...display, density: event.target.value as typeof display.density })}>
+          <option value="comfortable">Comfortable</option>
+          <option value="compact">Compact</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Done lanes show</span>
+        <select value={display.doneWindow} onChange={(event) => setDisplay({ ...display, doneWindow: event.target.value as DoneWindow })}>
+          {WINDOWS.map((each) => (
+            <option key={each.value} value={each.value}>
+              {each.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </Popover>
+  );
+}

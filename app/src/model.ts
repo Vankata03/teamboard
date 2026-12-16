@@ -1,11 +1,18 @@
 import { create } from "zustand";
 import { Backend, TauriBackend, TauriWorkspaces, Workspaces } from "./backend/backend";
 import { Label, Lane, Module, Project, Task, TaskStatus, WorkspaceList } from "./backend/types";
+import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
 // App state, like the Mac app's AppModel: the loaded arrays are written only here, and every store
 // call goes through `attempt`, so a failure shows as `error` instead of being lost.
 
-export type View = "board" | "list" | "archived";
+export type View = "board" | "list" | "modules" | "labels" | "archived";
+export const TABS: { view: View; label: string }[] = [
+  { view: "board", label: "Board" },
+  { view: "list", label: "List" },
+  { view: "modules", label: "Modules" },
+  { view: "labels", label: "Labels" },
+];
 
 /** A one-field question: a name for a new project or lane, a rename. */
 export interface Prompt {
@@ -27,7 +34,16 @@ export interface Confirm {
 }
 
 /** One thing open over the window at a time; opening one closes the rest. */
-export type Presentation = null | { kind: "addWorkspace" } | { kind: "search" } | Prompt | Confirm;
+export type Presentation =
+  | null
+  | { kind: "addWorkspace" }
+  | { kind: "search" }
+  | { kind: "projectSettings" }
+  | { kind: "manageProjects" }
+  /** A new module (none given) or one to edit. */
+  | { kind: "module"; module?: Module }
+  | Prompt
+  | Confirm;
 
 interface State {
   workspaces: WorkspaceList | null;
@@ -41,6 +57,8 @@ interface State {
   /** The open project's archived work items, loaded while the Archived view shows. */
   archived: Task[];
   selectedId: string | null;
+  display: Display;
+  filters: Filters;
   presentation: Presentation;
   error: string | null;
   /** The store's `data_version` at the last load, to notice writes from agents and the command. */
@@ -55,16 +73,33 @@ interface State {
   setView(view: View): void;
   select(id: string | null): void;
   present(presentation: Presentation): void;
+  setDisplay(display: Display): void;
+  setFilters(filters: Filters): void;
   createTask(): Promise<void>;
   moveTask(id: string, laneId: string, index: number): Promise<void>;
-  saveTask(task: Task): Promise<void>;
+  /**
+   * Changes some fields of a work item. The change shows at once and builds on the newest copy, so
+   * two quick edits don't send the first one's stale fields with the second.
+   */
+  editTask(id: string, patch: Partial<Task>): Promise<void>;
   setTaskLabels(task: Task, labelIds: string[]): Promise<void>;
   archiveTask(id: string): Promise<void>;
+  deleteTask(task: Task): void;
+  releaseTask(task: Task): Promise<void>;
   restoreTask(id: string): Promise<void>;
 
   newProject(): void;
   renameProject(): void;
   archiveProject(): void;
+  restoreProject(id: string): Promise<void>;
+  deleteProject(project: Project): void;
+  saveProjectSettings(project: Project, repository: string | null): Promise<boolean>;
+  moveLane(lane: Lane, by: -1 | 1): Promise<void>;
+  createLabel(name: string, color: string): Promise<void>;
+  updateLabel(label: Label): Promise<void>;
+  deleteLabel(label: Label): void;
+  saveModule(module: Module | undefined, name: string, description: string): Promise<boolean>;
+  deleteModule(module: Module): void;
   newLane(): void;
   renameLane(lane: Lane): void;
   setLaneStatus(lane: Lane, status: TaskStatus): Promise<void>;
@@ -72,11 +107,29 @@ interface State {
 }
 
 export const backend: Backend = new TauriBackend();
+
+let edits: Promise<void> = Promise.resolve();
+
+/** Fields a later edit changed while this one was on its way, so its answer doesn't undo them. */
+function pendingFields(now: Task, sent: Task): Partial<Task> {
+  return Object.fromEntries(Object.entries(now).filter(([field, value]) => value !== sent[field]));
+}
 export const workspaces: Workspaces = new TauriWorkspaces();
 
 const remembered = {
-  view: (): View => (read("view") === "list" ? "list" : "board"),
   project: (): string | null => read("project"),
+  view: (): View => {
+    const view = read("view");
+    return view === "list" || view === "modules" || view === "labels" ? view : "board";
+  },
+  display: (): Display => {
+    try {
+      const saved = JSON.parse(read("display") ?? "{}");
+      return { ...DEFAULT_DISPLAY, ...saved, fields: { ...DEFAULT_DISPLAY.fields, ...saved.fields } };
+    } catch {
+      return DEFAULT_DISPLAY;
+    }
+  },
 };
 
 function read(key: string): string | null {
@@ -131,6 +184,8 @@ export const useModel = create<State>((set, get) => {
     view: remembered.view(),
     archived: [],
     selectedId: null,
+    display: remembered.display(),
+    filters: NO_FILTERS,
     presentation: null,
     error: null,
     version: null,
@@ -153,7 +208,7 @@ export const useModel = create<State>((set, get) => {
 
     openProject: async (id) => {
       write("project", id);
-      set({ projectId: id, selectedId: null });
+      set({ projectId: id, selectedId: null, filters: NO_FILTERS });
       await get().reload();
     },
 
@@ -197,6 +252,11 @@ export const useModel = create<State>((set, get) => {
     },
     select: (id) => set({ selectedId: id }),
     present: (presentation) => set({ presentation }),
+    setDisplay: (display) => {
+      write("display", JSON.stringify(display));
+      set({ display });
+    },
+    setFilters: (filters) => set({ filters }),
 
     createTask: () =>
       attempt(async () => {
@@ -216,10 +276,26 @@ export const useModel = create<State>((set, get) => {
         await get().reload();
       }).then(() => undefined),
 
-    saveTask: (task) =>
+    editTask: (id, patch) =>
       attempt(async () => {
-        const saved = await backend.updateTask(task);
-        set({ tasks: get().tasks.map((other) => (other.id === saved.id ? saved : other)) });
+        const base = get().tasks.find((task) => task.id === id);
+        if (!base) return;
+        set({ tasks: get().tasks.map((task) => (task.id === id ? { ...base, ...patch } : task)) });
+        // One write at a time, each sending the newest copy: store calls run on a thread pool and
+        // could otherwise land out of order.
+        const write = edits.then(async () => {
+          const sent = get().tasks.find((task) => task.id === id);
+          if (!sent) return;
+          const saved = await backend.updateTask(sent);
+          set({ tasks: get().tasks.map((task) => (task.id === id ? { ...saved, ...pendingFields(task, sent) } : task)) });
+        });
+        edits = write.catch(() => undefined);
+        try {
+          await write;
+        } catch (failure) {
+          await get().reload();
+          throw failure;
+        }
       }).then(() => undefined),
 
     setTaskLabels: (task, labelIds) =>
@@ -232,6 +308,29 @@ export const useModel = create<State>((set, get) => {
       attempt(async () => {
         await backend.archiveTask(id);
         if (get().selectedId === id) set({ selectedId: null });
+        await get().reload();
+      }).then(() => undefined),
+
+    deleteTask: (task) => {
+      const key = get().projects.find((p) => p.id === task.project_id)?.key ?? "";
+      set({
+        presentation: {
+          kind: "confirm",
+          title: `Delete ${key}-${task.number}?`,
+          message: "It is deleted for good, with its History. Archive keeps it out of sight instead.",
+          action: "Delete",
+          confirm: async () => {
+            await attempt(() => backend.deleteTask(task.id));
+            if (get().selectedId === task.id) set({ selectedId: null });
+            await get().reload();
+          },
+        },
+      });
+    },
+
+    releaseTask: (task) =>
+      attempt(async () => {
+        await backend.releaseTask(task.id, task.agent);
         await get().reload();
       }).then(() => undefined),
 
@@ -284,6 +383,99 @@ export const useModel = create<State>((set, get) => {
             await attempt(() => backend.setProjectArchived(project.id, true));
             set({ projectId: null });
             await loadWorkspace();
+          },
+        },
+      });
+    },
+
+    restoreProject: (id) =>
+      attempt(async () => {
+        await backend.setProjectArchived(id, false);
+        await get().reload();
+      }).then(() => undefined),
+
+    deleteProject: (project) =>
+      set({
+        presentation: {
+          kind: "confirm",
+          title: `Delete ${project.name}?`,
+          message: "The project is deleted for good with its lanes, labels, modules and every work item. Archive it to keep them.",
+          action: "Delete project",
+          confirm: async () => {
+            await attempt(() => backend.deleteProject(project.id));
+            if (get().projectId === project.id) set({ projectId: null });
+            await loadWorkspace();
+          },
+        },
+      }),
+
+    saveProjectSettings: async (project, repository) => {
+      const saved = await attempt(() => backend.saveProjectSettings(project, get().labels, repository));
+      if (saved) await get().reload();
+      return saved !== undefined;
+    },
+
+    moveLane: (lane, by) =>
+      attempt(async () => {
+        const board = get().lanes.filter((other) => other.status !== "backlog");
+        const index = board.findIndex((other) => other.id === lane.id) + by;
+        if (index < 0 || index >= board.length) return;
+        await backend.moveLane(lane.id, index);
+        await get().reload();
+      }).then(() => undefined),
+
+    createLabel: (name, color) =>
+      attempt(async () => {
+        const id = get().projectId;
+        if (!id) return;
+        await backend.createLabel(id, name, color);
+        await get().reload();
+      }).then(() => undefined),
+
+    updateLabel: (label) =>
+      attempt(async () => {
+        await backend.updateLabel(label);
+        await get().reload();
+      }).then(() => undefined),
+
+    deleteLabel: (label) => {
+      const count = get().tasks.filter((task) => task.label_ids.includes(label.id)).length;
+      set({
+        presentation: {
+          kind: "confirm",
+          title: `Delete the label ${label.name}?`,
+          message: count ? `It comes off ${count} work item${count === 1 ? "" : "s"}.` : "No work item has it.",
+          action: "Delete label",
+          confirm: async () => {
+            await attempt(() => backend.deleteLabel(label.id));
+            const { filters } = get();
+            set({ filters: { ...filters, labels: filters.labels.filter((id) => id !== label.id) } });
+            await get().reload();
+          },
+        },
+      });
+    },
+
+    saveModule: async (module, name, description) => {
+      const id = get().projectId;
+      if (!id) return false;
+      const saved = await attempt(() => (module ? backend.updateModule({ ...module, name, description }) : backend.createModule(id, name, description)));
+      if (saved) await get().reload();
+      return saved !== undefined;
+    },
+
+    deleteModule: (module) => {
+      const count = get().tasks.filter((task) => task.module_id === module.id).length;
+      set({
+        presentation: {
+          kind: "confirm",
+          title: `Delete the module ${module.name}?`,
+          message: count ? `Its ${count} work item${count === 1 ? " stays" : "s stay"} and leave${count === 1 ? "s" : ""} the module.` : "It has no work items.",
+          action: "Delete module",
+          confirm: async () => {
+            await attempt(() => backend.deleteModule(module.id));
+            if (get().filters.module === module.id) set({ filters: { ...get().filters, module: null } });
+            await get().reload();
           },
         },
       });

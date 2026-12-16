@@ -6,6 +6,7 @@ export function ArchivedView({ project }: { project: Project }) {
   const archived = useModel((state) => state.archived);
   const restoreTask = useModel((state) => state.restoreTask);
   const setView = useModel((state) => state.setView);
+  const deleteTask = useModel((state) => state.deleteTask);
   return (
     <div className="list">
       <div className="list-header">
@@ -23,6 +24,9 @@ export function ArchivedView({ project }: { project: Project }) {
           <span className="list-title">{task.title}</span>
           <button className="button small" onClick={() => restoreTask(task.id)}>
             Restore
+          </button>
+          <button className="button small destructive" onClick={() => deleteTask(task)}>
+            Delete…
           </button>
         </div>
       ))}
