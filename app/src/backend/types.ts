@@ -56,6 +56,25 @@ export interface Module {
   sort_order: number;
 }
 
+export interface SearchResults {
+  projects: Project[];
+  tasks: Task[];
+  modules: Module[];
+}
+
+/** One History entry of a task. `seq` restores it (`t<seq>`); 0 for entries that can't be. */
+export interface TaskChange {
+  task_id: string;
+  at: number;
+  field: string;
+  old_value: string;
+  new_value: string;
+  actor: string;
+  /** Empty for an edit on this device; `applied`, `older`, `refused` or `renumbered` otherwise. */
+  outcome: string;
+  seq?: number;
+}
+
 /** A workspace the desktop app can open (docs/adr/0004-workspaces-local-joined-or-hosted.md). */
 export interface Workspace {
   id: string;

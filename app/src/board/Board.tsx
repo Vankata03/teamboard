@@ -14,7 +14,9 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Lane, Project, Task } from "../backend/types";
+import { Lane, Project, Task, TaskStatus } from "../backend/types";
+import { Menu } from "../components/Menu";
+import { useModel } from "../model";
 
 /** Task ids per lane, in board order. The board's own copy while a drag is under way. */
 type Columns = Record<string, string[]>;
@@ -113,6 +115,7 @@ function Column({ lane, ids, children }: { lane: Lane; ids: string[]; children: 
         <span className={`state state-${lane.status}`} />
         <span className="lane-name">{lane.name}</span>
         <span className="lane-count">{ids.length}</span>
+        <LaneMenu lane={lane} />
       </header>
       <SortableContext id={lane.id} items={ids} strategy={verticalListSortingStrategy}>
         <div ref={setNodeRef} className="lane-items">
@@ -150,5 +153,31 @@ function CardBody({ task, projectKey, selected, lifted }: { task: Task; projectK
         {task.priority !== "none" && <span className={`chip priority-${task.priority}`}>{task.priority}</span>}
       </div>
     </article>
+  );
+}
+
+const COUNTS_AS: { status: TaskStatus; label: string }[] = [
+  { status: "todo", label: "To Do" },
+  { status: "doing", label: "In Progress" },
+  { status: "done", label: "Done" },
+];
+
+/** Rename, retype ("Counts as") and delete a lane. The Backlog lane is fixed. */
+function LaneMenu({ lane }: { lane: Lane }) {
+  const { renameLane, setLaneStatus, deleteLane, newLane } = useModel();
+  if (lane.status === "backlog") return null;
+  return (
+    <Menu
+      label="⋯"
+      title={`${lane.name} lane actions`}
+      items={[
+        { label: "Rename…", run: () => renameLane(lane) },
+        null,
+        ...COUNTS_AS.map(({ status, label }) => ({ label: `Counts as ${label}`, checked: lane.status === status, run: () => setLaneStatus(lane, status) })),
+        null,
+        { label: "New lane…", run: newLane },
+        { label: "Delete lane…", destructive: true, run: () => deleteLane(lane) },
+      ]}
+    />
   );
 }

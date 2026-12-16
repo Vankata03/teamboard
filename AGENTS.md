@@ -205,4 +205,6 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+For a change to the desktop app, also run its end-to-end checks on Windows: `pnpm tauri build --debug --no-bundle` in `app/`, `cargo build -p openboard-core --bin openboard`, then `pnpm e2e` (`app/tests/e2e.mjs`). They start the real app against stores in a temporary folder, drive it over WebView2's debugging port with Playwright, check the store with the `openboard` command, print `PASS` and `FAIL` lines, and save light and dark screenshots of every screen; look at them. The app window opens on a second monitor without taking focus, and the consoles stay hidden.
+
 A change is done when all three pass. CI (`.github/workflows/ci.yml`) runs the same commands on Linux, plus the legacy Linux app's checks; `windows.yml` and `release.yml` still build the legacy apps. The real store is the user's data: test against `--store` or `OPENBOARD_STORE` on a copy in a temporary folder.

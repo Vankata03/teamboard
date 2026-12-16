@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Priority, Task, TaskKind } from "./backend/types";
+import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
-import { useModel } from "./model";
+import { backend, useModel } from "./model";
 
 const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
 const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
@@ -11,7 +11,8 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
  * leaving the field, as in the Mac app; every other property saves at once.
  */
 export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string }) {
-  const { lanes, labels, saveTask, moveTask, setTaskLabels, select } = useModel();
+  const { lanes, labels, saveTask, moveTask, setTaskLabels, select, archiveTask, version } = useModel();
+  const [tab, setTab] = useState<"details" | "history">("details");
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
   const timer = useRef<number>(undefined);
@@ -48,9 +49,14 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         <span className="card-id">
           {projectKey}-{task.number}
         </span>
-        <button className="button" onClick={() => select(null)}>
-          Close
-        </button>
+        <div className="toolbar">
+          <button className="button small" onClick={() => archiveTask(task.id)} title="Hide it from the board; Archived items brings it back">
+            Archive
+          </button>
+          <button className="button small" onClick={() => select(null)}>
+            Close
+          </button>
+        </div>
       </header>
       <input
         className="panel-title"
@@ -60,7 +66,15 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         onBlur={saveText}
         onKeyDown={(event) => event.key === "Enter" && saveText()}
       />
-      <div className="properties">
+      <div className="tabs panel-tabs" role="tablist">
+        {(["details", "history"] as const).map((each) => (
+          <button key={each} role="tab" aria-selected={tab === each} className={`tab${tab === each ? " current" : ""}`} onClick={() => setTab(each)}>
+            {each === "details" ? "Details" : "History"}
+          </button>
+        ))}
+      </div>
+      {tab === "history" && <History taskId={task.id} version={version} />}
+      <div className="properties" hidden={tab !== "details"}>
         <label className="property">
           <span>Status</span>
           <select value={task.lane_id} onChange={(event) => moveTask(task.id, event.target.value, 0)}>
@@ -109,7 +123,72 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
           </div>
         )}
       </div>
-      <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />
+      <div hidden={tab !== "details"}>
+        <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />
+      </div>
     </aside>
   );
 }
+
+/** The item's History, newest first. Each entry can set its value back, as a new edit. */
+function History({ taskId, version }: { taskId: string; version: number | null }) {
+  const [changes, setChanges] = useState<TaskChange[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<number | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    backend.taskHistory(taskId).then(
+      (list) => current && setChanges([...list].sort((a, b) => b.at - a.at)),
+      (failure) => current && setError(String(failure.message ?? failure)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [taskId, version]);
+
+  const restore = async (seq: number) => {
+    setRestoring(seq);
+    try {
+      await backend.restoreChange(seq);
+      await useModel.getState().reload();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+    setRestoring(null);
+  };
+
+  if (error) return <div className="error">{error}</div>;
+  if (!changes) return null;
+  return (
+    <ol className="history">
+      {changes.map((change, index) => (
+        <li key={`${change.seq ?? 0}-${index}`} className="history-entry">
+          <div className="history-line">
+            <span className="history-field">{change.field}</span>
+            {change.outcome && <span className="chip">{change.outcome}</span>}
+            <time className="history-time" dateTime={new Date(change.at).toISOString()}>
+              {new Date(change.at).toLocaleString()}
+            </time>
+          </div>
+          {change.field !== "created" && (
+            <div className="history-values">
+              <span className="history-old">{short(change.old_value) || "—"}</span> → <span>{short(change.new_value) || "—"}</span>
+            </div>
+          )}
+          <div className="history-line">
+            {change.actor && <span className="history-actor">by {change.actor}</span>}
+            {change.seq ? (
+              <button className="button small" disabled={restoring !== null} onClick={() => restore(change.seq!)}>
+                Restore this
+              </button>
+            ) : null}
+          </div>
+        </li>
+      ))}
+      {changes.length === 0 && <li className="empty">No changes yet.</li>}
+    </ol>
+  );
+}
+
+const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` : text);

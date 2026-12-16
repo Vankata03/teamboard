@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use openboard_core::ProjectStore;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::{State, WebviewUrl, WebviewWindowBuilder};
 use workspaces::{Registry, Workspace};
 
 struct App {
@@ -117,7 +117,7 @@ pub fn run() {
     let app = App {
         folder: default_store.parent().map(Path::to_path_buf).unwrap_or_default(),
         default_store,
-        pinned: std::env::var_os("OPENBOARD_STORE").map(PathBuf::from),
+        pinned: std::env::var_os("OPENBOARD_STORE").filter(|value| !value.is_empty()).map(PathBuf::from),
         open: Mutex::new(None),
     };
     // Opens the workspace used last; a failure leaves none open, and the front end shows why.
@@ -127,8 +127,34 @@ pub fn run() {
         let _ = app.open(workspace);
     }
     tauri::Builder::default()
+        .setup(|app| {
+            open_window(app)?;
+            Ok(())
+        })
         .manage(app)
         .invoke_handler(tauri::generate_handler![store_call, workspace_list, workspace_create_local, workspace_open])
         .run(tauri::generate_context!())
         .expect("the app starts");
+}
+
+/// The main window. With `OPENBOARD_TEST_WINDOW=secondary` (end-to-end runs) it opens on a monitor
+/// other than the primary one and doesn't take focus, so a test run stays out of the way.
+fn open_window(app: &tauri::App) -> tauri::Result<()> {
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("OpenBoard")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(800.0, 500.0);
+    if std::env::var("OPENBOARD_TEST_WINDOW").is_ok_and(|value| value == "secondary") {
+        // Placed before it's shown: showing a window afterwards would bring it to the front.
+        builder = builder.focused(false);
+        let primary = app.primary_monitor()?.map(|monitor| *monitor.position());
+        if let Some(other) = app.available_monitors()?.into_iter().find(|monitor| Some(*monitor.position()) != primary)
+        {
+            let scale = other.scale_factor();
+            let at = other.position();
+            builder = builder.position(f64::from(at.x) / scale + 40.0, f64::from(at.y) / scale + 40.0);
+        }
+    }
+    builder.build()?;
+    Ok(())
 }

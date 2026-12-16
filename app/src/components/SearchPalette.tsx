@@ -1,0 +1,145 @@
+import { useEffect, useMemo, useState } from "react";
+import { SearchResults } from "../backend/types";
+import { backend, useModel } from "../model";
+import { MOD } from "../platform";
+
+interface Row {
+  key: string;
+  group: string;
+  title: string;
+  detail?: string;
+  run(): void;
+}
+
+/**
+ * ⌘K (Ctrl+K): search every project's work items, projects and modules, and run commands.
+ * Every word must match somewhere; the core ranks the results (`core/src/search.rs`).
+ */
+export function SearchPalette() {
+  const model = useModel();
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchResults | null>(null);
+  const [active, setActive] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    const words = query.trim();
+    if (!words) {
+      setResults(null);
+      return;
+    }
+    backend.search(words, 30).then(
+      (found) => current && setResults(found),
+      () => current && setResults(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [query]);
+
+  const close = () => model.present(null);
+  const keyOf = (projectId: string) => model.projects.find((p) => p.id === projectId)?.key ?? "";
+
+  const rows = useMemo<Row[]>(() => {
+    const words = query.trim().toLowerCase();
+    const commands: Row[] = [
+      { key: "c-new", group: "Commands", title: "New work item", detail: `${MOD}N`, run: () => (close(), model.createTask()) },
+      { key: "c-project", group: "Commands", title: "New project", run: () => model.newProject() },
+      { key: "c-board", group: "Commands", title: "Show board", run: () => (close(), model.setView("board")) },
+      { key: "c-list", group: "Commands", title: "Show list", run: () => (close(), model.setView("list")) },
+      { key: "c-archived", group: "Commands", title: "Show archived work items", run: () => (close(), model.setView("archived")) },
+      { key: "c-lane", group: "Commands", title: "New lane", run: () => model.newLane() },
+      { key: "c-workspace", group: "Commands", title: "Add workspace", run: () => model.present({ kind: "addWorkspace" }) },
+    ].filter((row) => !words || words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)));
+    if (!results) {
+      // An empty query lists the projects, to switch quickly.
+      const projects = model.projects.map((project) => ({
+        key: `p-${project.id}`,
+        group: "Projects",
+        title: project.name,
+        detail: project.key,
+        run: () => (close(), model.openProject(project.id)),
+      }));
+      return words ? commands : [...projects, ...commands];
+    }
+    return [
+      ...results.tasks.map((task) => ({
+        key: `t-${task.id}`,
+        group: "Work items",
+        title: task.title,
+        detail: `${keyOf(task.project_id)}-${task.number}`,
+        run: () => {
+          close();
+          const open = task.project_id === model.projectId ? Promise.resolve() : model.openProject(task.project_id);
+          open.then(() => useModel.getState().select(task.id));
+        },
+      })),
+      ...results.projects.map((project) => ({
+        key: `p-${project.id}`,
+        group: "Projects",
+        title: project.name,
+        detail: project.key,
+        run: () => (close(), model.openProject(project.id)),
+      })),
+      ...results.modules.map((module) => ({
+        key: `m-${module.id}`,
+        group: "Modules",
+        title: module.name,
+        detail: keyOf(module.project_id),
+        run: () => (close(), model.openProject(module.project_id)),
+      })),
+      ...commands,
+    ];
+    // `close` and `keyOf` read the model passed in; the rows only change with these.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results, query, model.projects, model.projectId]);
+
+  useEffect(() => setActive(0), [rows.length, query]);
+
+  const onKey = (event: React.KeyboardEvent) => {
+    if (event.key === "ArrowDown") setActive((at) => Math.min(at + 1, rows.length - 1));
+    else if (event.key === "ArrowUp") setActive((at) => Math.max(at - 1, 0));
+    else if (event.key === "Enter") rows[active]?.run();
+    else if (event.key === "Escape") close();
+    else return;
+    event.preventDefault();
+  };
+
+  return (
+    <div className="backdrop top" onMouseDown={(event) => event.target === event.currentTarget && close()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search">
+        <input
+          className="palette-input"
+          placeholder="Search work items, projects, modules, or run a command"
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={onKey}
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="palette-results"
+          aria-activedescendant={rows[active]?.key}
+        />
+        <div className="palette-results" id="palette-results" role="listbox">
+          {rows.map((row, index) => (
+            <div key={row.key}>
+              {(index === 0 || rows[index - 1].group !== row.group) && <div className="palette-group">{row.group}</div>}
+              <div
+                id={row.key}
+                role="option"
+                aria-selected={index === active}
+                className={`palette-row${index === active ? " active" : ""}`}
+                onMouseMove={() => setActive(index)}
+                onClick={row.run}
+              >
+                <span className="palette-title">{row.title}</span>
+                {row.detail && <span className="palette-detail">{row.detail}</span>}
+              </div>
+            </div>
+          ))}
+          {rows.length === 0 && <div className="empty">Nothing matches “{query}”.</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
