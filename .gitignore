@@ -11,7 +11,6 @@
 .idea/
 
 # The maintainer's own files, kept out of the repository (they stay on disk)
-/docs/
 /RELEASING.md
 /CLAUDE.local.md
 /.claude/

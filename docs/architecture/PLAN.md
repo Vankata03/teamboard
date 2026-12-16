@@ -1,0 +1,206 @@
+# Architecture plan: cross-platform app and team server
+
+Status: proposed, 2026-12-16. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md).
+
+This fork turns OpenBoard from a single-person app with three native front ends into one cross-platform app that a team can share through a server it hosts itself. The desktop app keeps working offline. The server is built so that a managed, multi-tenant service can come later without a rewrite.
+
+## Goals
+
+- One user interface for macOS, Windows, Linux and the browser.
+- A server that a team runs itself, with accounts, roles and live updates.
+- Desktop clients that work offline and sync when they reconnect.
+- AI agents (MCP and the command) working against both a local store and the server.
+- A path to a managed service later, without choosing it now.
+
+## Non-goals for now
+
+- Billing, plans, and sign-up for strangers.
+- Mobile apps. Tauri 2 can build for iOS and Android later from the same front end.
+- Offline use in the browser. The web client is online only at first.
+- A Postgres backend. See [Storage](#storage).
+
+## What exists today
+
+The Rust core (`core/`, about 17,000 lines) already holds every rule, and most of what sync needs:
+
+| Piece | File | Use in this plan |
+| --- | --- | --- |
+| Rules, models, SQLite store | `store.rs`, `model.rs`, `db.rs` | Unchanged core of the desktop app and of each server workspace. |
+| Change feed (one row per write) | `feed.rs` | The sync stream between devices and the server. |
+| Hybrid logical clock | `clock.rs` | Orders edits across devices; refuses clocks more than a day ahead. |
+| Apply with per-field "newest wins" | `apply.rs` | Merges incoming changes; keeps losing edits in History as `older`; renumbers `WEB-13` made on two devices. |
+| Discard unsent local changes | `discard.rs` | Rolls back local edits that the server refuses. |
+| Agent tools, MCP, command | `agent.rs`, `cli.rs` | Kept for local use; exposed remotely by the server later. |
+| Connectors | `connector/` | Kept on the desktop; server-side use waits for a sandbox. |
+| C ABI and UniFFI bindings | `ffi.rs`, `uniffi` | Removed once the native apps are gone. |
+
+The three native apps (`mac/`, `linux/`, `windows/`) stay in the tree as a reference until the new app reaches parity. Then they're deleted.
+
+## Target layout
+
+```
+core/            openboard-core: rules, models, SQLite store, feed, apply (no UI, no network)
+sync/            openboard-sync: versioned sync protocol types and the client sync loop
+server/          openboard-server: axum HTTP and WebSocket server, accounts, roles, workspaces
+app/
+  web/           the one front end (TypeScript, Vite single-page app)
+  src-tauri/     the desktop shell: Tauri 2 commands over openboard-core and openboard-sync
+cli/             the openboard command and local MCP server (moved out of core/src/bin)
+```
+
+### The front end
+
+`app/web` is a static single-page app with no server-side rendering, so the same build runs in two places:
+
+- **Desktop:** inside Tauri. It calls the local store through Tauri commands, and the sync loop runs in Rust in the background.
+- **Browser:** served by `openboard-server`. It calls the server's HTTP API and listens on a WebSocket for changes.
+
+The front end reaches data through one TypeScript interface, `Backend`, with two implementations: `TauriBackend` and `HttpBackend`. Screens never know which one they have. The method names match the existing store and agent tools (`list_tasks`, `update_task`, …), so the API surface already exists and has tests.
+
+Framework: React with TypeScript is the working assumption (largest ecosystem, best agent support). Svelte is the alternative. Decide before Phase 1 starts.
+
+## Storage
+
+**Desktop:** one SQLite file, as today.
+
+**Server:** one SQLite file per workspace, opened through the same `ProjectStore`, plus one server database for accounts, memberships, sessions, devices and tokens.
+
+A workspace file is exactly the store the desktop uses, so every rule, migration, export and import works on the server unchanged. Isolation between workspaces is physical: a query can't leak into another workspace because the other workspace is a different file. The same layout works for a managed service later (one file per tenant, as with Turso or LiteFS), so the tenancy seam costs nothing now.
+
+This replaces the earlier idea of adding a `workspace_id` column to every table. If a single shared Postgres database is ever required, that becomes a storage trait between the rules and `db.rs`; nothing in this plan blocks it.
+
+## Accounts and permissions
+
+The server database holds:
+
+- **users:** email, display name, password hash (Argon2id) or OIDC subject.
+- **workspaces:** name and the path of its store file.
+- **memberships:** user, workspace, role.
+- **project grants:** optional per-project role that narrows a workspace role.
+- **devices:** a desktop client registered to a user, with its sync token and the core's device id.
+- **tokens:** personal access tokens for agents and scripts, with scopes.
+
+Roles: `owner`, `admin`, `member` (read and write), `viewer` (read only). Every permission check runs on the server before a change reaches the workspace store. The desktop app may hide controls a role can't use, but it never decides.
+
+Sign-in: email and password first; OIDC (Google, Microsoft, Authentik, Keycloak) second. The first account on a fresh server becomes the owner.
+
+## Sync
+
+The protocol reuses the change lines the feed already writes and `apply` already reads. It is versioned (`/sync/v1`) from the first release, because self-hosted servers and desktop clients will run different versions.
+
+### Push
+
+1. The client sends its own change lines after the last sequence the server acknowledged.
+2. For each line, the server:
+   - sets `actor` to the authenticated user (a client can't write in another user's name);
+   - checks that the user may write to the line's `project_id`;
+   - applies it through `apply` (newest clock wins per field, renumbering, refused lines kept with a reason).
+3. The server answers with the lines it accepted and the lines it refused, with reasons.
+4. The client takes back refused lines with `discard`, then pulls the server's state for those items.
+
+### Pull
+
+1. The server keeps its own feed per workspace. Each accepted line gets a server sequence number.
+2. The client asks for lines after its last server sequence, filtered to projects it may read, leaving out its own device.
+3. The client applies them through `apply`.
+4. A WebSocket message tells connected clients that new lines exist, so they pull at once instead of polling.
+
+### Offline
+
+- A desktop client works against its local store with no server present. Its feed collects changes until the next push.
+- The hybrid clock orders edits made offline. A losing edit stays in History as `older`, so nothing is lost silently.
+- Task numbers made offline on two devices are settled by the existing renumbering, the same way on every device.
+
+### Problems this plan still has to solve
+
+- **Lost access.** When a user loses access to a project, the server stops sending it, and the client must delete its local copy. The core needs a "forget project" operation that writes nothing to the feed.
+- **Refused offline work.** A long offline session can produce changes that later turn out to be refused, for example edits to a project the user lost access to. The client shows these as a list the user can copy from before they're discarded.
+- **Claims.** Agent claims are local today (`agent`, `agent_session` and `agent_claim` never sync). For a team they must be server-wide, so that two agents on two machines can't take the same item. On a synced store, a claim becomes an online call to the server; an offline client can't claim.
+- **History size.** Every device keeps full History. The server may need to compact feed rows older than the oldest device's acknowledged sequence.
+
+## Team features
+
+These come after sync works, as ordinary core changes (migration, rules, tests first):
+
+- **Assignee:** a user id on a task, from the workspace's members.
+- **Comments:** a new synced entity (task, author, Markdown body, created and edited clocks).
+- **Mentions:** `@name` in comments and notes; notifications in the app first, email later.
+- **Activity:** the existing History, with actors resolved to user names.
+
+Members, which the current design rules out ("no members"), become part of the product here. Dashboards and analytics stay out.
+
+## Agents
+
+- **Local:** unchanged. The command and `openboard mcp` work on the local store, and their changes sync like any other.
+- **Remote:** the server serves MCP over Streamable HTTP and the same tools over its HTTP API, authorized with a personal access token. History records the actor as the user plus the agent name, for example `sam/claude`.
+- **Claims:** server-wide, as described under Sync.
+
+## Connectors
+
+- **Desktop:** unchanged. Connectors run locally with their manifest permissions, and secrets stay in the system's password store.
+- **Self-hosted server:** off at first. Later the admin installs connectors on the server; each runs as its own process per workspace, with the permissions its manifest asks for. Secrets are encrypted in the server database with a key from the server's environment.
+- **Managed service:** never runs arbitrary connector programs on shared machines. Options then are a WebAssembly sandbox, a container per run, or integrations written and run by the service itself.
+
+## Deployment
+
+- One `openboard-server` binary that serves the web app, the API, sync and WebSocket.
+- A Docker image with one volume for the server database and the workspace files.
+- Backup: copy the volume, or use `VACUUM INTO` per file while the server runs.
+- HTTPS through a reverse proxy (Caddy or Traefik); the server itself speaks plain HTTP.
+
+## Phases
+
+Each phase ends with a working product.
+
+### Phase 0: Fork setup
+
+- Detach the fork from the upstream network and pick a product name, so the fork isn't confused with upstream OpenBoard. Keep the MIT license and its copyright notice.
+- Set up CI for the new layout: Rust format, Clippy, tests, and the front end's lint and tests.
+- Done when: CI is green on the current code under the new layout.
+
+### Phase 1: One desktop app, local only
+
+- Tauri 2 shell over `openboard-core`; `TauriBackend`.
+- Rebuild the screens: sidebar and projects, Board, List, task panel, Markdown notes editor, ⌘K search and command palette, Settings, export and import, themes, keyboard shortcuts.
+- Use `FEATURE_PARITY.md` as the checklist, with a new column for the Tauri app.
+- Done when: every row the Mac app has is ✅ in the Tauri app on macOS, Windows and Linux. Then delete `mac/`, `linux/`, `windows/`, `ffi.rs`, and UniFFI.
+
+### Phase 2: Server, browser only
+
+- `openboard-server` with accounts, workspaces, roles, sessions, and the HTTP API; `HttpBackend`.
+- Live updates over WebSocket.
+- Docker image.
+- Done when: a team can sign in from browsers, share one workspace, and see each other's changes within a second.
+
+### Phase 3: Desktop sync
+
+- `openboard-sync`: device sign-in, push, pull, refusal handling, the "forget project" operation, and claims as server calls.
+- Done when: two desktop clients and one browser edit the same project, one client offline for a day, and all three end up with the same data and History, with tests that script this.
+
+### Phase 4: Team features
+
+- Assignees, comments, mentions, notifications.
+- Done when: those work across desktop and browser, offline included.
+
+### Phase 5: Remote agents
+
+- Personal access tokens, remote MCP, server claims for agents.
+- Done when: an agent on a machine without the desktop app claims and finishes an item through the server.
+
+### Phase 6: Managed service (optional)
+
+- Tenant provisioning, billing, SAML single sign-on, sandboxed connectors, monitoring, and data export and deletion on request.
+- Start only after Phase 5 has real users.
+
+## Trade-offs accepted
+
+- **Size and memory.** The Mac app ships at 3.6 MB and idles at about 26 MB for an empty window. A Tauri app on the system web view is larger and needs more memory, on the order of 100 MB at idle. One code base for every platform and the browser is worth that.
+- **Platform look.** The native apps follow each platform's controls (Liquid Glass, Fluent, GTK). The new app has one design of its own on every platform.
+- **Web view differences.** WebKit on macOS and Linux and WebView2 on Windows differ in small ways. Linux's WebKitGTK is the weakest of the three. The UI tests run on all three.
+
+## Open questions
+
+- React or Svelte for `app/web`.
+- Product name for the fork.
+- Whether the browser client ever needs offline use (SQLite in WebAssembly with the same sync).
+- Self-hosted only, or a managed service later. ADR 0002 keeps both open.
