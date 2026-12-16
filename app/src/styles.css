@@ -9,6 +9,14 @@
   --text-3: #8a8a95;
   --accent: var(--accent-light, #4f5bd5);
   --code-bg: #eeeef2;
+  /* Code in the notes' fenced blocks (MarkdownEditor's codeStyle). */
+  --syntax-keyword: #c2185b;
+  --syntax-string: #c0392b;
+  --syntax-number: #8445bc;
+  --syntax-type: #0f7c8c;
+  --syntax-key: #0f7c8c;
+  --syntax-tag: #1d64c4;
+  --syntax-attribute: #b35900;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06);
   --lift: 0 12px 28px rgb(0 0 0 / 0.18);
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace;
@@ -30,6 +38,13 @@
     --text-3: #7c7c88;
     --accent: var(--accent-dark, #8b93f5);
     --code-bg: #2a2a31;
+    --syntax-keyword: #ff6b93;
+    --syntax-string: #ff8a7a;
+    --syntax-number: #c79bf2;
+    --syntax-type: #5ccfe0;
+    --syntax-key: #5ccfe0;
+    --syntax-tag: #6cb1ff;
+    --syntax-attribute: #ffb055;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
     --lift: 0 12px 28px rgb(0 0 0 / 0.5);
   }
@@ -46,6 +61,13 @@
   --text-3: #7c7c88;
   --accent: var(--accent-dark, #8b93f5);
   --code-bg: #2a2a31;
+  --syntax-keyword: #ff6b93;
+  --syntax-string: #ff8a7a;
+  --syntax-number: #c79bf2;
+  --syntax-type: #5ccfe0;
+  --syntax-key: #5ccfe0;
+  --syntax-tag: #6cb1ff;
+  --syntax-attribute: #ffb055;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
   --lift: 0 12px 28px rgb(0 0 0 / 0.5);
 }
@@ -353,6 +375,102 @@ button {
   margin: 0 6px 0 0;
   vertical-align: -2px;
   accent-color: var(--accent);
+}
+
+/* As tall as its text between --editor-min and --editor-max (set by MarkdownEditor), then scrolls. */
+.markdown-editor .cm-editor {
+  max-height: var(--editor-max, none);
+}
+
+.markdown-editor .cm-scroller {
+  overflow-y: auto;
+}
+
+.markdown-editor .cm-content {
+  min-height: var(--editor-min, 0);
+}
+
+.md-inline-code {
+  background: var(--code-bg);
+  border-radius: 4px;
+  padding: 1px 3px;
+}
+
+.md-rule {
+  display: inline-block;
+  width: 100%;
+  vertical-align: middle;
+  border-top: 1px solid var(--border);
+}
+
+/* A fenced code block: one rounded panel, its lines inset, the copy button in its top right corner. */
+.markdown-editor .cm-line.md-code {
+  position: relative;
+  background: var(--code-bg);
+  padding: 0 40px 0 12px;
+  font-family: var(--mono);
+  font-size: 0.92em;
+  line-height: 1.55;
+}
+
+.markdown-editor .cm-line.md-code-first {
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  padding-top: 3px;
+}
+
+.markdown-editor .cm-line.md-code-last {
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  padding-bottom: 3px;
+}
+
+.markdown-editor .cm-line.md-code-fence {
+  color: var(--text-3);
+}
+
+.markdown-editor .cm-line.md-code-labelled {
+  padding-top: 6px;
+  line-height: 16px;
+}
+
+.markdown-editor .cm-line.md-code-gap {
+  font-size: 4px;
+  line-height: 6px;
+}
+
+.md-code-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.md-code-copy {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.md-code-copy:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.md-code-copy.copied {
+  color: var(--accent);
 }
 
 .visually-hidden {
@@ -1251,9 +1369,6 @@ select {
 }
 
 .sheet-notes {
-  min-height: 120px;
-  max-height: 40vh;
-  overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 4px 8px;

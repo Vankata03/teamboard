@@ -72,7 +72,7 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
         onKeyDown={(event) => event.key === "Enter" && create()}
       />
       <div className="sheet-notes">
-        <MarkdownEditor key={round} value={draft.notes} placeholder="Notes" onChange={(notes) => setDraft((current) => ({ ...current, notes }))} />
+        <MarkdownEditor key={round} value={draft.notes} placeholder="Notes" minHeight={220} maxHeight={460} onChange={(notes) => setDraft((current) => ({ ...current, notes }))} />
       </div>
       <div className="sheet-properties">
         <label className="field">

@@ -63,9 +63,9 @@ async function launch(name, env) {
       // Opens on a second monitor when there is one, without taking focus.
       OPENBOARD_TEST_WINDOW: "secondary",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debug}`,
-      // A web view folder of its own: otherwise a second run's app joins the first one's browser
-      // process, which ignores the new debugging port.
-      WEBVIEW2_USER_DATA_FOLDER: join(data, "webview2"),
+      // A web view profile of the run's own: a running copy of the app (another worktree's run)
+      // holds the shared one with other arguments, and a second web view on it fails to start.
+      WEBVIEW2_USER_DATA_FOLDER: join(data, "webview"),
       ...env,
     },
     stdio: "ignore",
@@ -220,6 +220,55 @@ async function shoot(page, name) {
     await sleep(2600);
     expect(ob(store, "show", "OB-8").notes.includes("- [x] first step"), "checkbox didn't toggle the text");
     expect((await page.locator(".md-bullet").count()) >= 1, "no bullet drawn");
+  });
+
+  await check("notes: a rule draws, a fence is one panel with its label, colors, and a copy button", async () => {
+    const code = "name: openboard # the app\ncount: 3";
+    run(["--store", store, "edit", "OB-8", "--notes", `Intro\n\n---\n\n\`\`\`yaml\n${code}\n\`\`\`\n\n\`\`\`\nplain text\n\`\`\`\n\nAfter`]);
+    const panel = page.locator(".panel .markdown-editor");
+    await panel.locator(".md-code-label", { hasText: "yaml" }).waitFor({ timeout: 5000 });
+    expect((await panel.locator(".md-rule").count()) === 1, "the rule isn't drawn");
+    expect((await panel.locator(".cm-line.md-code-first").count()) === 2, "not one panel per fence");
+    expect((await panel.locator(".cm-line.md-code-last").count()) === 2, "a panel doesn't close");
+    expect((await panel.locator(".cm-line.md-code-gap").count()) === 3, "bare fence lines don't fold");
+    // The YAML grammar loads on first use: a key, a number, and a comment each get a color of their own.
+    const colors = () =>
+      panel.locator(".cm-line.md-code").evaluateAll((lines) => {
+        const spans = lines.flatMap((line) => [...line.querySelectorAll("span")]).filter((span) => !span.children.length);
+        return new Set(spans.map((span) => getComputedStyle(span).color)).size;
+      });
+    for (let tries = 0; (await colors()) < 3 && tries < 30; tries++) await sleep(100);
+    expect((await colors()) >= 3, `only ${await colors()} colors in the code`);
+    await shoot(page, "notes-code");
+    // The copy button copies the code without its fences, and the caret stays where it was.
+    await page.evaluate(() => {
+      window.copiedCode = null;
+      navigator.clipboard.writeText = async (text) => void (window.copiedCode = text);
+    });
+    await panel.locator(".md-code-copy").first().click();
+    expect((await page.evaluate(() => window.copiedCode)) === code, `copied ${JSON.stringify(await page.evaluate(() => window.copiedCode))}`);
+    await panel.locator(".md-code-copy.copied").waitFor({ timeout: 2000 });
+    expect((await panel.locator(".cm-line.md-code-fence").count()) === 0, "the copy click moved the caret");
+    // On the caret's line a fence shows its Markdown.
+    await panel.locator(".cm-line", { hasText: "count: 3" }).click();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await panel.locator(".cm-line.md-code-fence", { hasText: "```yaml" }).waitFor({ timeout: 2000 });
+    await page.getByLabel("Title").click();
+    await panel.locator(".md-code-label", { hasText: "yaml" }).waitFor({ timeout: 2000 });
+  });
+
+  await check("notes: the editor grows with its text, then scrolls", async () => {
+    const editor = page.locator(".panel .markdown-editor .cm-editor");
+    const short = (await editor.boundingBox()).height;
+    expect(short >= 150 && short < 360, `with a short note the editor is ${short}px tall`);
+    run(["--store", store, "edit", "OB-8", "--notes", Array.from({ length: 60 }, (_, line) => `line ${line + 1}`).join("\n")]);
+    await page.locator(".panel .cm-line", { hasText: "line 1" }).first().waitFor({ timeout: 5000 });
+    await sleep(200);
+    const tall = (await editor.boundingBox()).height;
+    expect(Math.abs(tall - 360) <= 1, `with a long note the editor is ${tall}px tall`);
+    const scroller = page.locator(".panel .markdown-editor .cm-scroller");
+    expect(await scroller.evaluate((node) => node.scrollHeight > node.clientHeight + 100), "the long note doesn't scroll");
   });
 
   await check("History lists the edits", async () => {
