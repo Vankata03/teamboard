@@ -48,7 +48,8 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
 
-let port = 9300;
+// OPENBOARD_E2E_PORT moves the debugging ports, so two runs (two worktrees) can go at once.
+let port = Number(process.env.OPENBOARD_E2E_PORT) || 9300;
 /** Starts the app with `env` and returns the page and a way to stop it. */
 async function launch(name, env) {
   const debug = port++;
