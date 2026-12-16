@@ -2,7 +2,7 @@
 # `linux/` is the legacy GTK app, built on its own until the Tauri app replaces it.
 [workspace]
 resolver = "3"
-members = ["core"]
+members = ["core", "app/src-tauri"]
 exclude = ["linux"]
 
 [profile.release]

@@ -33,7 +33,7 @@ The Rust core (`core/`, about 17,000 lines) already holds every rule, and most o
 | Discard unsent local changes | `discard.rs` | Rolls back local edits that the server refuses. |
 | Agent tools, MCP, command | `agent.rs`, `cli.rs` | Kept for local use; exposed remotely by the server later. |
 | Connectors | `connector/` | Kept on the desktop; server-side use waits for a sandbox. |
-| C ABI and UniFFI bindings | `ffi.rs`, `uniffi` | Removed once the native apps are gone. |
+| JSON bridge, C ABI, UniFFI bindings | `ffi.rs`, `uniffi` | The JSON bridge (`ffi::call`) serves the Tauri app; the C ABI and UniFFI go once the native apps are gone. |
 
 The three native apps (`mac/`, `linux/`, `windows/`) stay in the tree as a reference until the new app reaches parity. Then they're deleted.
 
@@ -44,22 +44,21 @@ core/            openboard-core: rules, models, SQLite store, feed, apply (no UI
 sync/            openboard-sync: versioned sync protocol types and the client sync loop
 server/          openboard-server: axum HTTP and WebSocket server, accounts, roles, workspaces;
                  a library the desktop app embeds to host, plus a binary for Docker
-app/
-  web/           the one front end (TypeScript, Vite single-page app)
+app/             the one front end (React, TypeScript, Vite single-page app) in src/
   src-tauri/     the desktop shell: Tauri 2 commands over openboard-core and openboard-sync
 cli/             the openboard command and local MCP server (moved out of core/src/bin)
 ```
 
 ### The front end
 
-`app/web` is a static single-page app with no server-side rendering, so the same build runs in two places:
+`app/` is a static single-page app with no server-side rendering, so the same build runs in two places:
 
 - **Desktop:** inside Tauri. It calls the local store through Tauri commands, and the sync loop runs in Rust in the background.
 - **Browser:** served by `openboard-server`. It calls the server's HTTP API and listens on a WebSocket for changes.
 
 The front end reaches data through one TypeScript interface, `Backend`, with two implementations: `TauriBackend` and `HttpBackend`. Screens never know which one they have. The method names match the existing store and agent tools (`list_tasks`, `update_task`, …), so the API surface already exists and has tests.
 
-Framework: React with TypeScript is the working assumption (largest ecosystem, best agent support). Svelte is the alternative. Decide before Phase 1 starts.
+Framework: React with TypeScript, chosen on 2026-12-16 over Svelte for its ecosystem and agent support. The desktop shell reaches the store through one Tauri command, `store_call`, that runs the core's JSON bridge (`openboard_core::ffi::call`), so the front end calls store methods by their existing names.
 
 ## Workspaces and setup
 
@@ -208,7 +207,7 @@ Each phase ends with a working product.
 - Rebuild the screens: sidebar and projects, Board, List, task panel, Markdown notes editor, ⌘K search and command palette, Settings, export and import, themes, keyboard shortcuts.
 - The workspace switcher and first-run setup, with **Just me** working and the two team choices shown but not yet available.
 - Use `FEATURE_PARITY.md` as the checklist, with a new column for the Tauri app.
-- Done when: every row the Mac app has is ✅ in the Tauri app on macOS, Windows and Linux. Then delete `mac/`, `linux/`, `windows/`, `ffi.rs`, and UniFFI.
+- Done when: every row the Mac app has is ✅ in the Tauri app on macOS, Windows and Linux. Then delete `mac/`, `linux/`, `windows/`, the C ABI in `ffi.rs` (keeping its JSON bridge), and UniFFI.
 
 ### Phase 2: Server, browser only
 
@@ -247,7 +246,6 @@ Each phase ends with a working product.
 
 ## Open questions
 
-- React or Svelte for `app/web`.
 - Product name for the fork.
 - Whether the browser client ever needs offline use (SQLite in WebAssembly with the same sync).
 - Self-hosted only, or a managed service later. ADR 0002 keeps both open. A managed service would appear in setup as a fourth choice, or as a preset server address under Join.

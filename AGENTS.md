@@ -172,7 +172,7 @@ This repository is a fork of OpenBoard being reworked from a single-person app w
 
 ## Phase
 
-Phase 0 (fork setup) of the plan. Phase 1 builds the Tauri app to parity with the Mac app; then `mac/`, `linux/`, `windows/`, `core/src/ffi.rs` and UniFFI are deleted.
+Phase 1 of the plan: the Tauri app, currently a prototype of the board with dragging and the Markdown notes editor (the ADR 0001 check). Phase 1 builds the Tauri app to parity with the Mac app; then `mac/`, `linux/`, `windows/`, the C ABI in `core/src/ffi.rs` (its JSON bridge stays) and UniFFI are deleted.
 
 ## Layout
 
@@ -182,6 +182,7 @@ Phase 0 (fork setup) of the plan. Phase 1 builds the Tauri app to parity with th
   - `src/agent.rs` what agents use: tools (`list_projects`, `list_tasks`, `get_task`, `search_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, the connector links for the command only (`connect_task`, `list_connections`, `set_connection_state`, `disconnect_task`, kept in `outside_link`; `get_task` shows them), `get_history`, `restore_change`, plus `delete_task` for the command only: agents archive instead) that take names people see (`WEB-12`, lane names, label names), the MCP handler, and the command-line parser. `src/bin/openboard.rs` is the `openboard` command (`openboard mcp` serves MCP on stdio). The first part of `AGENTS.md` (above its marker line) is the guide built into the binary (`openboard help`, MCP `instructions`), so keep it in step with the tools.
 - `core/src/ffi.rs` is a small C ABI over `ProjectStore`: `ob_store_open`, `ob_store_call(handle, method, args_json)`, `ob_string_free`, `ob_store_close`, plus `ob_default_store_path`, `ob_guide`. Every call takes and returns JSON (`{"ok":…}` or `{"error":{"kind","message"}}`), so the bridge is one function and the rules stay in Rust. A new store method gets a case there and a Rust test.
 - `samples/sample-data.json` is an export file with test data (5 projects, cycles, modules, labels). A Rust test imports it, so keep it in step with the export format.
+- `app/` the Tauri 2 desktop app (Phase 1, in progress): React and TypeScript in `app/src/`, the Rust shell in `app/src-tauri/` (crate `openboard-desktop`, a workspace member). The shell has one command, `store_call`, over the core's JSON bridge (`ffi::call`); the front end reaches data only through the `Backend` interface (`app/src/backend/backend.ts`), so the same screens can later run against the team server. Run `pnpm install` and `pnpm build` in `app/` before building the workspace: the Tauri build embeds `app/dist`. Try it with `OPENBOARD_STORE` set to a copy in a temporary folder.
 - `mac/`, `linux/`, `windows/` the legacy native apps (SwiftUI, GTK 4, WinUI 3), frozen as a behavior reference until the Tauri app reaches parity. Fix only what breaks their build or CI. `docs/legacy/NATIVE-APPS.md` describes how each screen behaves and why; read it when rebuilding a screen. `linux/` is excluded from the workspace and builds on its own.
 - `FEATURE_PARITY.md` the feature matrix, and Phase 1's checklist for the Tauri app.
 - `site/` the website: one landing page, plain HTML/CSS/JS with no build step.
@@ -196,7 +197,7 @@ Phase 0 (fork setup) of the plan. Phase 1 builds the Tauri app to parity with th
 
 ## Build and check
 
-From the repository root:
+From the repository root, after `pnpm install && pnpm build` in `app/`:
 
 ```
 cargo fmt --all --check
