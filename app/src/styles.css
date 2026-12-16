@@ -1433,3 +1433,248 @@ select {
 .links-header .button {
   color: var(--text);
 }
+
+/* Sidebar edge */
+
+.sidebar-handle {
+  width: 6px;
+  margin-left: -6px;
+  flex: none;
+  cursor: col-resize;
+  position: relative;
+  z-index: 5;
+}
+
+.sidebar-handle:hover {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.sidebar-footer {
+  display: flex;
+  gap: 6px;
+}
+
+/* Home and Overview */
+
+.home {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1100px;
+}
+
+.home h1 {
+  margin: 0;
+  font-size: 26px;
+}
+
+.home header {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.home-date {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.empty-home {
+  align-items: flex-start;
+  padding-top: 40px;
+}
+
+.summary-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.summary-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.summary-card h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  padding: 5px 6px;
+  text-align: left;
+  color: var(--text);
+}
+
+.summary-row:hover,
+.summary-progress:hover,
+.project-tile:hover {
+  background: var(--bg);
+}
+
+.summary-row .card-id {
+  min-width: 64px;
+}
+
+.summary-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  padding: 5px 6px;
+  text-align: left;
+  color: var(--text);
+}
+
+.summary-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.summary-progress-head .lane-count {
+  margin-left: auto;
+}
+
+.project-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text);
+}
+
+.project-tile-head,
+.project-tile-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.project-tile-name {
+  font-weight: 600;
+}
+
+.project-tile-foot {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.stat-value {
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.stat-doing .stat-value {
+  color: var(--doing);
+}
+
+.stat-overdue .stat-value {
+  color: #e5484d;
+}
+
+.stat-done .stat-value {
+  color: var(--done);
+}
+
+.status-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.status-bar .status-done { background: var(--done); }
+.status-bar .status-doing { background: var(--doing); }
+.status-bar .status-todo { background: var(--todo); }
+.status-bar .status-backlog { background: var(--backlog); opacity: 0.6; }
+
+.status-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 6px;
+  align-items: center;
+}
+
+.status-legend strong {
+  margin-left: auto;
+  color: var(--text);
+}
+
+/* Keyboard shortcuts */
+
+.shortcuts {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.shortcuts td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+kbd {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.popover .segmented {
+  align-self: flex-start;
+}

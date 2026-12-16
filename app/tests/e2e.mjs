@@ -335,7 +335,7 @@ async function shoot(page, name) {
   });
 
   await check("the New Work Item sheet creates items, and Create more keeps it open", async () => {
-    await page.keyboard.press("Control+1");
+    await page.keyboard.press("Control+2");
     await page.keyboard.press("Control+N");
     const sheet = page.getByRole("dialog", { name: "New work item" });
     await sheet.getByLabel("Title").fill("E2E sheet one");
@@ -411,6 +411,61 @@ async function shoot(page, name) {
     await settings.getByRole("button", { name: "Done" }).click();
   });
 
+  await check("Overview counts the project's work items", async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+1");
+    const all = ob(store, "tasks", "OB", "--all");
+    const open = all.filter((task) => task.status !== "done").length;
+    const tile = page.locator(".stat", { hasText: "Open" });
+    await tile.waitFor();
+    const shown = Number(await tile.locator(".stat-value").innerText());
+    expect(shown === open, `Overview shows ${shown} open, the store has ${open}`);
+    await shoot(page, "overview");
+    await page.keyboard.press("Control+2");
+  });
+
+  await check("Home lists what's in progress everywhere and opens a project", async () => {
+    await page.keyboard.press("Control+0");
+    const doing = page.getByRole("region", { name: "In progress" });
+    await doing.locator(".summary-row").first().waitFor({ timeout: 5000 });
+    await shoot(page, "home");
+    await page.locator(".project-tile", { hasText: "Personal Website" }).click();
+    await page.getByRole("heading", { name: "Personal Website" }).waitFor();
+    await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
+  });
+
+  await check("the sidebar hides with Ctrl+S, and Alt+2 opens the second project", async () => {
+    await page.keyboard.press("Control+S");
+    await page.locator(".sidebar").waitFor({ state: "hidden" });
+    await shoot(page, "sidebar-hidden");
+    await page.keyboard.press("Control+S");
+    await page.locator(".sidebar").waitFor();
+    const second = ob(store, "projects")[1].name;
+    await page.keyboard.press("Alt+2");
+    await page.getByRole("heading", { name: second }).waitFor();
+    await page.keyboard.press("Control+Alt+ArrowLeft");
+    await page.getByRole("heading", { name: "OpenBoard App" }).waitFor();
+  });
+
+  await check("Ctrl+/ lists the keyboard shortcuts", async () => {
+    await page.keyboard.press("Control+/");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+    await shoot(page, "shortcuts");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("an automatic backup on start, and Back up now adds one", async () => {
+    const folder = join(out, "main", "Backups");
+    const automatic = () => (existsSync(folder) ? readdirSync(folder).filter((name) => name.startsWith("OpenBoard ")) : []);
+    expect(automatic().length === 1, `automatic backups: ${automatic()}`);
+    await sleep(1100);
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Back up now" }).click();
+    await page.getByText("Last backup:").waitFor({ timeout: 5000 });
+    expect(automatic().length === 2, `backups after Back up now: ${automatic()}`);
+    await page.keyboard.press("Escape");
+  });
+
   await check("new project from the sidebar", async () => {
     await page.getByRole("button", { name: "New project" }).click();
     await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("E2E Project");
@@ -473,11 +528,16 @@ async function shoot(page, name) {
     await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   });
 
-  await check("list view", async () => {
-    await page.keyboard.press("Control+2");
+  await check("list layout from the Display menu", async () => {
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.getByRole("radio", { name: "List" }).click();
+    await page.keyboard.press("Escape");
     await page.locator(".list-group").first().waitFor();
     await shoot(page, "list");
-    await page.keyboard.press("Control+1");
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.getByRole("radio", { name: "Board" }).click();
+    await page.keyboard.press("Escape");
+    await page.locator(".lane").first().waitFor();
   });
 
   await check("export a project to a file", async () => {
@@ -507,7 +567,7 @@ async function shoot(page, name) {
     const message = await page.getByRole("dialog", { name: "Imported" }).innerText();
     await page.getByRole("button", { name: "OK" }).click();
     expect(ob(store, "projects").map((p) => p.name).join() === "OpenBoard App", `projects: ${ob(store, "projects").map((p) => p.name)}`);
-    const backups = readdirSync(join(out, "main", "Backups"));
+    const backups = readdirSync(join(out, "main", "Backups")).filter((name) => name.startsWith("before-import"));
     expect(backups.length === 1 && message.includes(backups[0]), `backups ${backups}, message ${message}`);
   });
 

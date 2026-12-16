@@ -73,6 +73,10 @@ export interface DataFiles {
   exportFile(projectId: string | null, suggested: string): Promise<string | null>;
   pickImportFile(): Promise<string | null>;
   importFile(path: string, mode: "merge" | "replace"): Promise<ImportSummary>;
+  /** Backs up the open workspace beside its file; answers the backup's path. */
+  backupNow(): Promise<string>;
+  /** Backs up when the last automatic backup is a day old; its path, or null when not due. */
+  backupIfDue(): Promise<string | null>;
 }
 
 /** The desktop app's workspaces. The browser has one workspace, its server's, and no such list. */
@@ -239,6 +243,12 @@ export class TauriDataFiles implements DataFiles {
   }
   importFile(path: string, mode: "merge" | "replace") {
     return command<ImportSummary>("import_file", { path, mode });
+  }
+  backupNow() {
+    return command<string>("backup_now", {});
+  }
+  backupIfDue() {
+    return command<string | null>("backup_if_due", {});
   }
 }
 

@@ -10,7 +10,7 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
 
 /** App settings, kept on this computer, plus the open workspace's data file, export and import. */
 export function SettingsDialog() {
-  const { settings, setSettings, workspaces, exportData, importData, present } = useModel();
+  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, present } = useModel();
   const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
   return (
     <Modal title="Settings" wide>
@@ -39,6 +39,16 @@ export function SettingsDialog() {
         </div>
       </section>
       <section className="settings-section">
+        <h3>Start</h3>
+        <label className="field">
+          <span>Open at launch</span>
+          <select value={settings.openAt} onChange={(event) => setSettings({ ...settings, openAt: event.target.value as "home" | "last" })}>
+            <option value="last">The last project</option>
+            <option value="home">Home</option>
+          </select>
+        </label>
+      </section>
+      <section className="settings-section">
         <h3>Work items</h3>
         <label className="choice">
           <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />
@@ -52,7 +62,19 @@ export function SettingsDialog() {
             {workspace.name}: <code>{workspace.path}</code>
           </p>
         )}
+        <label className="choice">
+          <input type="checkbox" checked={settings.automaticBackups} onChange={() => setSettings({ ...settings, automaticBackups: !settings.automaticBackups })} />
+          Back up every day (the newest 14 are kept in Backups beside the data file)
+        </label>
+        {lastBackup && (
+          <p className="settings-path">
+            Last backup: <code>{lastBackup}</code>
+          </p>
+        )}
         <div className="preset-row">
+          <button className="button" onClick={backupNow}>
+            Back up now
+          </button>
           <button className="button" onClick={() => exportData(null)}>
             Export all data…
           </button>

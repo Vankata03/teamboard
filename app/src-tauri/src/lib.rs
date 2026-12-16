@@ -153,6 +153,28 @@ async fn import_file(app: State<'_, App>, path: String, mode: String) -> Result<
         .map_err(|error| error.to_string())?
 }
 
+/// Backs up the open workspace now (`Backups/` beside its file) and answers the file's path.
+#[tauri::command]
+async fn backup_now(app: State<'_, App>) -> Result<String, String> {
+    let (workspace, store) = app.current()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        files::back_up(&store, &workspace.path).map(|p| p.display().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Backs up when the last automatic backup is a day old; the new file's path, or null.
+#[tauri::command]
+async fn backup_if_due(app: State<'_, App>) -> Result<Option<String>, String> {
+    let (workspace, store) = app.current()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        files::back_up_if_due(&store, &workspace.path).map(|p| p.map(|p| p.display().to_string()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let default_store = openboard_core::cli::default_store_path();
@@ -168,8 +190,14 @@ pub fn run() {
     {
         let _ = app.open(workspace);
     }
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let testing = std::env::var_os("OPENBOARD_TEST_WINDOW").is_some();
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    // The window comes back at the size and place it was closed in; test windows are placed by
+    // `open_window` instead, and don't touch what the user's window remembers.
+    if !testing {
+        builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    }
+    builder
         .setup(|app| {
             open_window(app)?;
             Ok(())
@@ -182,7 +210,9 @@ pub fn run() {
             workspace_open,
             export_file,
             pick_import_file,
-            import_file
+            import_file,
+            backup_now,
+            backup_if_due
         ])
         .run(tauri::generate_context!())
         .expect("the app starts");

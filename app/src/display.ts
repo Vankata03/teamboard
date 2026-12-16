@@ -7,7 +7,11 @@ export type CardField = "priority" | "labels" | "module" | "due" | "agent";
 export type Density = "comfortable" | "compact";
 export type DoneWindow = "7" | "30" | "all";
 
+export type Layout = "board" | "list";
+
 export interface Display {
+  /** The Board tab shows Kanban lanes or a list grouped by lane. */
+  layout: Layout;
   fields: Record<CardField, boolean>;
   backlog: boolean;
   density: Density;
@@ -26,6 +30,7 @@ export interface Filters {
 export const NO_FILTERS: Filters = { kinds: [], priorities: [], labels: [], module: null };
 
 export const DEFAULT_DISPLAY: Display = {
+  layout: "board",
   fields: { priority: true, labels: true, module: true, due: true, agent: true },
   backlog: true,
   density: "comfortable",

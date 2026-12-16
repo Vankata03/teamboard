@@ -82,6 +82,13 @@ export function DisplayMenu() {
   const { display, setDisplay } = useModel();
   return (
     <Popover label="Display" title="Display">
+      <div className="segmented" role="radiogroup" aria-label="Layout">
+        {(["board", "list"] as const).map((layout) => (
+          <button key={layout} role="radio" aria-checked={display.layout === layout} className={`tab${display.layout === layout ? " current" : ""}`} onClick={() => setDisplay({ ...display, layout })}>
+            {layout === "board" ? "Board" : "List"}
+          </button>
+        ))}
+      </div>
       <fieldset className="choice-group">
         <legend>Card fields</legend>
         {CARD_FIELDS.map(({ field, label }) => (

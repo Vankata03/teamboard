@@ -9,9 +9,13 @@ export interface Settings {
   accent: string;
   /** Ask before deleting a work item for good (archived items always ask). */
   confirmDelete: boolean;
+  /** What the window shows when the app starts: Home, or the project open last. */
+  openAt: "home" | "last";
+  /** Back up the open workspace once a day while the app runs. */
+  automaticBackups: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true };
+export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true };
 
 export const ACCENTS: { token: string; light: string; dark: string }[] = [
   { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },

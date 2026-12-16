@@ -1,17 +1,20 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Board } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
 import { ManageProjectsDialog, ModuleDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { TaskMenu } from "./components/TaskMenu";
 import { filtering, storeIndex, visibleTasks } from "./display";
 import { LabelsView } from "./views/LabelsView";
 import { ModulesView } from "./views/ModulesView";
+import { HomeView } from "./views/HomeView";
+import { OverviewView } from "./views/OverviewView";
 import { ConfirmDialog, ImportChoiceDialog, MessageDialog, PromptDialog } from "./components/Dialogs";
 import { Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
-import { isMod, MOD } from "./platform";
+import { IS_MAC, isMod, MOD } from "./platform";
 import { ArchivedView } from "./views/ArchivedView";
 import { TABS, useModel } from "./model";
 import { Setup } from "./setup/Setup";
@@ -20,14 +23,20 @@ import { ListView } from "./views/ListView";
 
 export default function App() {
   const model = useModel();
-  const { workspaces, projects, projectId, lanes, tasks, labels, modules, blocked, display, filters, view, selectedId, presentation, error } = model;
+  const { workspaces, projects, projectId, lanes, tasks, labels, modules, blocked, display, filters, view, home, selectedId, presentation, error, sidebarHidden, sidebarWidth } = model;
 
   useEffect(() => {
     useModel.getState().start();
     const timer = window.setInterval(() => useModel.getState().poll(), 1000);
+    // Hourly, so a window left open for days still backs up daily.
+    const backups = window.setInterval(() => {
+      const state = useModel.getState();
+      if (state.settings.automaticBackups && state.workspaces?.current) state.backupIfDue();
+    }, 3_600_000);
     window.addEventListener("keydown", shortcuts);
     return () => {
       window.clearInterval(timer);
+      window.clearInterval(backups);
       window.removeEventListener("keydown", shortcuts);
     };
   }, []);
@@ -36,7 +45,7 @@ export default function App() {
   if (!workspaces.current) return <Setup />;
   if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
 
-  const project = projects.find((p) => p.id === projectId);
+  const project = home ? undefined : projects.find((p) => p.id === projectId);
   const selected = tasks.find((task) => task.id === selectedId);
   const current = workspaces.workspaces.find((w) => w.id === workspaces.current);
   const shown = visibleTasks(tasks, lanes, filters, display);
@@ -51,8 +60,12 @@ export default function App() {
 
   return (
     <div className="window">
-      <nav className="sidebar" aria-label="Projects">
+      <nav className="sidebar" aria-label="Projects" hidden={sidebarHidden} style={{ width: sidebarWidth }}>
         <WorkspaceSwitcher />
+        <button className={`sidebar-row${home ? " current" : ""}`} onClick={model.goHome} title={`Home (${MOD}0)`}>
+          <span className="sidebar-key">⌂</span>
+          Home
+        </button>
         <div className="sidebar-title">
           Projects
           <button className="button icon small" title="New project" aria-label="New project" onClick={model.newProject}>
@@ -60,7 +73,7 @@ export default function App() {
           </button>
         </div>
         {projects.map((p) => (
-          <button key={p.id} className={`sidebar-row${p.id === projectId ? " current" : ""}`} onClick={() => model.openProject(p.id)}>
+          <button key={p.id} className={`sidebar-row${!home && p.id === projectId ? " current" : ""}`} onClick={() => model.openProject(p.id)}>
             <span className="sidebar-key">{p.key}</span>
             {p.name}
           </button>
@@ -70,11 +83,20 @@ export default function App() {
           <button className="button small" title={`Settings (${MOD},)`} onClick={() => model.present({ kind: "settings" })}>
             Settings
           </button>
+          <button className="button small" title={`Hide the sidebar (${MOD}S)`} onClick={model.toggleSidebar}>
+            Hide
+          </button>
         </div>
       </nav>
+      {!sidebarHidden && <SidebarHandle />}
       <main className="page">
         <header className="page-header">
-          <h1>{project?.name ?? current?.name}</h1>
+          {sidebarHidden && (
+            <button className="button small" title={`Show the sidebar (${MOD}S)`} onClick={model.toggleSidebar}>
+              Sidebar
+            </button>
+          )}
+          {!home && <h1>{project?.name ?? current?.name}</h1>}
           {project && (
             <div className="toolbar">
               <div className="tabs" role="tablist">
@@ -91,7 +113,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              {(view === "board" || view === "list") && (
+              {view === "board" && (
                 <>
                   {scope && (
                     <span className="scope-chip">
@@ -135,8 +157,9 @@ export default function App() {
             {error}
           </div>
         )}
+        {home && <HomeView />}
         {project &&
-          (view === "board" ? (
+          (view === "board" && display.layout === "board" ? (
             <Board
               project={project}
               lanes={boardLanes}
@@ -151,6 +174,8 @@ export default function App() {
               onSelect={(task) => model.select(task.id)}
               onMove={move}
             />
+          ) : view === "overview" ? (
+            <OverviewView project={project} />
           ) : view === "archived" ? (
             <ArchivedView project={project} />
           ) : view === "modules" ? (
@@ -172,8 +197,29 @@ export default function App() {
       {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
       {presentation?.kind === "taskMenu" && <TaskMenu taskId={presentation.taskId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
+      {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
     </div>
+  );
+}
+
+/** The sidebar's right edge: drag to resize it (210 to 320 pixels, kept between launches). */
+function SidebarHandle() {
+  const setWidth = useModel((state) => state.setSidebarWidth);
+  const start = useRef<{ x: number; width: number } | null>(null);
+  return (
+    <div
+      className="sidebar-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the sidebar"
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        start.current = { x: event.clientX, width: useModel.getState().sidebarWidth };
+      }}
+      onPointerMove={(event) => start.current && setWidth(start.current.width + event.clientX - start.current.x)}
+      onPointerUp={() => (start.current = null)}
+    />
   );
 }
 
@@ -210,12 +256,25 @@ function WorkspaceSwitcher() {
 function shortcuts(event: KeyboardEvent) {
   const model = useModel.getState();
   const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable=true], .cm-editor");
-  if (isMod(event) && !event.shiftKey && !event.altKey) {
+  const ready = Boolean(model.workspaces?.current);
+  // Projects by number: ⌃1–9 on macOS, Alt+1–9 elsewhere (Ctrl+1–4 are the tabs).
+  const projectKey = IS_MAC ? event.ctrlKey && !event.metaKey && !event.altKey : event.altKey && !event.ctrlKey && !event.metaKey;
+  if (ready && projectKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
+    const project = model.projects[Number(event.code.slice(5)) - 1];
+    if (project) model.openProject(project.id);
+    event.preventDefault();
+  } else if (ready && isMod(event) && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    model.stepProject(event.key === "ArrowLeft" ? -1 : 1);
+    event.preventDefault();
+  } else if (isMod(event) && !event.shiftKey && !event.altKey) {
     const key = event.key.toLowerCase();
     if (key === ",") model.present({ kind: "settings" });
+    else if (key === "/") model.present({ kind: "shortcuts" });
+    else if (key === "s") model.toggleSidebar();
+    else if (key === "0" && ready) model.goHome();
     else if (key === "k") model.present(model.presentation?.kind === "search" ? null : { kind: "search" });
-    else if (key === "n" && model.workspaces?.current && model.projectId) model.createTask();
-    else if (key >= "1" && key <= String(TABS.length)) model.setView(TABS[Number(key) - 1].view);
+    else if (key === "n" && ready && model.projectId && !model.home) model.createTask();
+    else if (key >= "1" && key <= String(TABS.length) && model.projectId) model.setView(TABS[Number(key) - 1].view);
     else return;
     event.preventDefault();
   } else if ((event.key === "Delete" || event.key === "Backspace") && !typing && !model.presentation && model.selectedId) {

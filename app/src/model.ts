@@ -7,10 +7,11 @@ import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 // App state, like the Mac app's AppModel: the loaded arrays are written only here, and every store
 // call goes through `attempt`, so a failure shows as `error` instead of being lost.
 
-export type View = "board" | "list" | "modules" | "labels" | "archived";
+export type View = "overview" | "board" | "modules" | "labels" | "archived";
+/** A project's tabs, in shortcut order (Ctrl/⌘ 1 to 4), as in the Mac app. List is a Board layout. */
 export const TABS: { view: View; label: string }[] = [
+  { view: "overview", label: "Overview" },
   { view: "board", label: "Board" },
-  { view: "list", label: "List" },
   { view: "modules", label: "Modules" },
   { view: "labels", label: "Labels" },
 ];
@@ -56,6 +57,7 @@ export type Presentation =
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }
   | { kind: "settings" }
+  | { kind: "shortcuts" }
   /** The New Work Item sheet, starting in a lane when one is given. */
   | { kind: "newTask"; laneId?: string }
   /** A work item's right-click menu, at a point in the window. */
@@ -75,6 +77,14 @@ interface State {
   labels: Label[];
   modules: Module[];
   view: View;
+  /** Home shows instead of a project: what's due and in progress everywhere. */
+  home: boolean;
+  /** Every project's work items, loaded while Home shows. */
+  everything: Task[];
+  sidebarHidden: boolean;
+  sidebarWidth: number;
+  /** The path of the last backup made in this session. */
+  lastBackup: string | null;
   /** The open project's archived work items, loaded while the Archived view shows. */
   archived: Task[];
   selectedId: string | null;
@@ -92,6 +102,15 @@ interface State {
   createLocalWorkspace(name: string): Promise<void>;
   openWorkspace(id: string): Promise<void>;
   openProject(id: string): Promise<void>;
+  goHome(): Promise<void>;
+  /** Opens the project `by` places after the open one (or Home's neighbour), wrapping around. */
+  stepProject(by: -1 | 1): void;
+  /** Opens a work item, in its own project if that isn't the open one. */
+  openTask(task: Task): Promise<void>;
+  toggleSidebar(): void;
+  setSidebarWidth(width: number): void;
+  backupNow(): Promise<void>;
+  backupIfDue(): Promise<void>;
   reload(): Promise<void>;
   poll(): Promise<void>;
   setView(view: View): void;
@@ -152,7 +171,7 @@ const remembered = {
   project: (): string | null => read("project"),
   view: (): View => {
     const view = read("view");
-    return view === "list" || view === "modules" || view === "labels" ? view : "board";
+    return view === "overview" || view === "modules" || view === "labels" ? view : "board";
   },
   display: (): Display => {
     try {
@@ -203,6 +222,7 @@ export const useModel = create<State>((set, get) => {
     const projectId = projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id ?? null;
     set({ projects, projectId });
     await get().reload();
+    if (get().settings.automaticBackups) get().backupIfDue();
   }
 
   return {
@@ -214,6 +234,11 @@ export const useModel = create<State>((set, get) => {
     labels: [],
     modules: [],
     view: remembered.view(),
+    home: loadSettings().openAt === "home" || (loadSettings().openAt === "last" && read("place") === "home"),
+    everything: [],
+    sidebarHidden: read("sidebarHidden") === "true",
+    sidebarWidth: Math.min(320, Math.max(210, Number(read("sidebarWidth")) || 240)),
+    lastBackup: null,
     archived: [],
     selectedId: null,
     blocked: [],
@@ -246,15 +271,64 @@ export const useModel = create<State>((set, get) => {
 
     openProject: async (id) => {
       write("project", id);
-      set({ projectId: id, selectedId: null, filters: NO_FILTERS });
+      write("place", "project");
+      set({ projectId: id, home: false, selectedId: null, filters: NO_FILTERS });
       await get().reload();
     },
+
+    goHome: async () => {
+      write("place", "home");
+      set({ home: true, selectedId: null });
+      await get().reload();
+    },
+
+    stepProject: (by) => {
+      const { projects, projectId, home } = get();
+      if (projects.length === 0) return;
+      const at = home ? (by === 1 ? -1 : 0) : projects.findIndex((p) => p.id === projectId);
+      get().openProject(projects[(at + by + projects.length) % projects.length].id);
+    },
+
+    openTask: async (task) => {
+      if (get().home || get().projectId !== task.project_id) await get().openProject(task.project_id);
+      if (get().view !== "board") get().setView("board");
+      set({ selectedId: task.id });
+    },
+
+    toggleSidebar: () => {
+      write("sidebarHidden", String(!get().sidebarHidden));
+      set({ sidebarHidden: !get().sidebarHidden });
+    },
+
+    setSidebarWidth: (width) => {
+      const clamped = Math.round(Math.min(320, Math.max(210, width)));
+      write("sidebarWidth", String(clamped));
+      set({ sidebarWidth: clamped });
+    },
+
+    backupNow: () =>
+      attempt(async () => {
+        const path = await dataFiles.backupNow();
+        set({ lastBackup: path });
+      }).then(() => undefined),
+
+    // Quiet: a backup that isn't due does nothing, and one that fails shows as the error.
+    backupIfDue: () =>
+      attempt(async () => {
+        const path = await dataFiles.backupIfDue();
+        if (path) set({ lastBackup: path });
+      }).then(() => undefined),
 
     reload: () =>
       attempt(async () => {
         const version = await backend.dataVersion();
         const projects = await backend.projects();
         const id = get().projectId;
+        if (get().home) {
+          const everything = (await Promise.all(projects.map((project) => backend.tasks(project.id)))).flat();
+          set({ projects, everything, version });
+          return;
+        }
         if (!id) {
           set({ projects, version });
           return;
@@ -292,7 +366,8 @@ export const useModel = create<State>((set, get) => {
 
     setView: (view) => {
       if (view !== "archived") write("view", view);
-      set({ view, selectedId: null });
+      if (get().home) write("place", "project");
+      set({ view, home: false, selectedId: null });
       get().reload();
     },
     select: (id) => set({ selectedId: id }),
