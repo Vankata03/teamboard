@@ -20,6 +20,8 @@ export function ShortcutsDialog() {
     [`${MOD}B / ${MOD}I`, "Bold or italic in notes"],
     [`${MOD}[ / ${MOD}]`, "Move the selected work item a lane left or right"],
     [`${MOD}Enter`, "Mark the selected work item done"],
+    [`${MOD}L`, "Add a link to the selected work item"],
+    [IS_MAC ? "⌥⌘L" : "Ctrl+Alt+L", "Release the selected work item from its agent"],
     ["Delete", "Delete the selected work item"],
     ["Esc", "Close what's open, or the work item"],
   ];

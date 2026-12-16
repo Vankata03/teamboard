@@ -1,0 +1,41 @@
+import { Project } from "../backend/types";
+import { useModel } from "../model";
+import { ContextMenu, MenuItem } from "./Menu";
+
+/**
+ * The project menu, the same wherever a project is: the page header's ⋯, a sidebar row's or a Home
+ * tile's right-click (the Mac app's `ProjectMenu.items`). Items that work on the open project open
+ * this one first.
+ */
+export function projectMenuItems(project: Project): (MenuItem | null)[] {
+  const model = useModel.getState();
+  const open = !model.home && model.projectId === project.id;
+  const then = (work: () => void) => async () => {
+    if (!open) await useModel.getState().openProject(project.id);
+    work();
+  };
+  const archived = open && model.view === "archived";
+  return [
+    ...(open ? [] : [{ label: "Open", run: () => model.openProject(project.id) }]),
+    { label: "Rename project…", run: () => model.renameProject(project) },
+    { label: "Project settings…", run: then(() => useModel.getState().present({ kind: "projectSettings" })) },
+    null,
+    { label: "New lane…", run: then(() => useModel.getState().newLane()) },
+    { label: "New module…", run: then(() => useModel.getState().present({ kind: "module" })) },
+    null,
+    { label: "Export project…", run: () => model.exportData(project.id) },
+    { label: "Archived work items", checked: archived, run: then(() => useModel.getState().setView(archived ? "board" : "archived")) },
+    { label: "Manage projects…", run: () => model.present({ kind: "manageProjects" }) },
+    null,
+    { label: "Archive project…", destructive: true, run: () => model.archiveProject(project) },
+    { label: "Delete project…", destructive: true, run: () => model.deleteProject(project) },
+  ];
+}
+
+/** A project's right-click menu at a point. */
+export function ProjectContextMenu({ projectId, x, y }: { projectId: string; x: number; y: number }) {
+  const project = useModel((state) => state.projects.find((p) => p.id === projectId));
+  const present = useModel((state) => state.present);
+  if (!project) return null;
+  return <ContextMenu label={`${project.name} project actions`} items={projectMenuItems(project)} x={x} y={y} onClose={() => present(null)} />;
+}

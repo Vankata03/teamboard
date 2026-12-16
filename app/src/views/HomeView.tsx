@@ -4,7 +4,7 @@ import { useModel } from "../model";
 
 /** Every project at a glance: what's overdue, due this week, and in progress, and each project's progress. */
 export function HomeView() {
-  const { everything, projects, openProject, newProject } = useModel();
+  const { everything, projects, openProject, newProject, present } = useModel();
   const open = everything.filter((task) => task.status !== "done");
   const byDue = (a: { due_date: string | null }, b: { due_date: string | null }) => (a.due_date ?? "").localeCompare(b.due_date ?? "");
   const overdue = open.filter((task) => task.due_date && task.due_date < today()).sort(byDue);
@@ -42,7 +42,15 @@ export function HomeView() {
             const own = everything.filter((task) => task.project_id === project.id);
             const done = own.filter((task) => task.status === "done").length;
             return (
-              <button key={project.id} className="project-tile" onClick={() => openProject(project.id)}>
+              <button
+                key={project.id}
+                className="project-tile"
+                onClick={() => openProject(project.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  present({ kind: "projectMenu", projectId: project.id, x: event.clientX, y: event.clientY });
+                }}
+              >
                 <span className="project-tile-head">
                   <span className="project-tile-name">{project.name}</span>
                   <span className="sidebar-key">{project.key}</span>

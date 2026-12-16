@@ -71,6 +71,10 @@ export type Presentation =
   /** Merge or Replace for the export file at `path`. */
   | { kind: "importChoice"; path: string }
   | { kind: "message"; title: string; message: string }
+  /** The New Project form: name and key. */
+  | { kind: "newProject" }
+  /** A project's right-click menu (sidebar row, Home tile). */
+  | { kind: "projectMenu"; projectId: string; x: number; y: number }
   | Prompt
   | Confirm;
 
@@ -166,8 +170,13 @@ interface State {
   showBackups(): Promise<void>;
 
   newProject(): void;
-  renameProject(): void;
-  archiveProject(): void;
+  /** Creates a project from the New Project form and opens it; false when the store refused it. */
+  createProject(name: string, key: string): Promise<boolean>;
+  /** Moves an active project `by` places in the sidebar order. */
+  moveProject(id: string, by: -1 | 1): Promise<void>;
+  /** The open project unless another is given. */
+  renameProject(project?: Project): void;
+  archiveProject(project?: Project): void;
   restoreProject(id: string): Promise<void>;
   deleteProject(project: Project): void;
   saveProjectSettings(project: Project, repository: string | null): Promise<boolean>;
@@ -629,23 +638,26 @@ export const useModel = create<State>((set, get) => {
     showDataFile: () => attempt(() => shell.showDataFile()).then(() => undefined),
     showBackups: () => attempt(() => shell.showBackups()).then(() => undefined),
 
-    newProject: () =>
-      set({
-        presentation: {
-          kind: "prompt",
-          title: "New project",
-          label: "Name",
-          initial: "",
-          action: "Create",
-          submit: async (name) => {
-            const project = await attempt(() => backend.createProject(name));
-            if (project) await get().openProject(project.id);
-          },
-        },
-      }),
+    newProject: () => set({ presentation: { kind: "newProject" } }),
 
-    renameProject: () => {
-      const project = get().projects.find((p) => p.id === get().projectId);
+    createProject: async (name, key) => {
+      const project = await attempt(() => backend.createProjectFrom(name, key));
+      if (!project) return false;
+      set({ projects: await backend.projects() });
+      await get().openProject(project.id);
+      return true;
+    },
+
+    moveProject: (id, by) =>
+      attempt(async () => {
+        const index = get().projects.findIndex((p) => p.id === id) + by;
+        if (index < 0 || index >= get().projects.length) return;
+        await backend.moveProject(id, index);
+        set({ projects: await backend.projects() });
+      }).then(() => undefined),
+
+    renameProject: (chosen) => {
+      const project = chosen ?? get().projects.find((p) => p.id === get().projectId);
       if (!project) return;
       set({
         presentation: {
@@ -659,8 +671,8 @@ export const useModel = create<State>((set, get) => {
       });
     },
 
-    archiveProject: () => {
-      const project = get().projects.find((p) => p.id === get().projectId);
+    archiveProject: (chosen) => {
+      const project = chosen ?? get().projects.find((p) => p.id === get().projectId);
       if (!project) return;
       set({
         presentation: {
@@ -670,7 +682,7 @@ export const useModel = create<State>((set, get) => {
           action: "Archive",
           confirm: async () => {
             await attempt(() => backend.setProjectArchived(project.id, true));
-            set({ projectId: null });
+            if (get().projectId === project.id) set({ projectId: null });
             await loadWorkspace();
           },
         },

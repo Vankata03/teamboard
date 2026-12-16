@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { SearchResults } from "../backend/types";
 import { backend, useModel } from "../model";
-import { MOD } from "../platform";
+import { IS_MAC, MOD } from "../platform";
 
 interface Row {
   key: string;
@@ -38,6 +38,13 @@ export function SearchPalette() {
   }, [query]);
 
   const close = () => model.present(null);
+  // The selected item, while an agent holds it: release it (⌥⌘L / Ctrl+Alt+L).
+  const releaseRows = (): Row[] => {
+    const held = model.tasks.find((task) => task.id === model.selectedId && task.agent && (task.agent_session === "working" || task.agent_session === "blocked"));
+    if (!held) return [];
+    const id = `${keyOf(held.project_id)}-${held.number}`;
+    return [{ key: "c-release", group: "Commands", title: `Release ${id} from ${held.agent}`, detail: IS_MAC ? "⌥⌘L" : "Ctrl+Alt+L", run: () => (close(), model.releaseTask(held)) }];
+  };
   const keyOf = (projectId: string) => model.projects.find((p) => p.id === projectId)?.key ?? "";
 
   const rows = useMemo<Row[]>(() => {
@@ -62,6 +69,7 @@ export function SearchPalette() {
       { key: "c-data-file", group: "Commands", title: "Show data file", run: () => (close(), model.showDataFile()) },
       { key: "c-backups", group: "Commands", title: "Show backups", run: () => (close(), model.showBackups()) },
       { key: "c-workspace", group: "Commands", title: "Add workspace", run: () => model.present({ kind: "addWorkspace" }) },
+      ...releaseRows(),
     ].filter((row) => !words || words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)));
     if (!results) {
       // An empty query lists the projects, to switch quickly.
@@ -104,7 +112,7 @@ export function SearchPalette() {
     ];
     // `close` and `keyOf` read the model passed in; the rows only change with these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, query, model.projects, model.projectId]);
+  }, [results, query, model.projects, model.projectId, model.tasks, model.selectedId]);
 
   useEffect(() => setActive(0), [rows.length, query]);
 

@@ -312,6 +312,25 @@ async function shoot(page, name) {
     expect(ob(store, "show", "OB-9").agent_session === "idle", `session is ${ob(store, "show", "OB-9").agent_session}`);
   });
 
+  await check("Ctrl+Alt+L and the palette release the selected item", async () => {
+    const session = () => ob(store, "show", "OB-9").agent_session;
+    const card = page.locator(".card", { hasText: "OB-9" });
+    run(["--store", store, "claim", "OB-9", "--agent", "claude"]);
+    await page.locator(".panel .agent-chip", { hasText: "claude · working" }).waitFor({ timeout: 5000 });
+    await page.keyboard.press("Control+Alt+L");
+    for (let tries = 0; session() !== "idle" && tries < 30; tries++) await sleep(100);
+    expect(session() === "idle", `after Ctrl+Alt+L the session is ${session()}`);
+    run(["--store", store, "claim", "OB-9", "--agent", "codex"]);
+    await card.locator(".agent-chip", { hasText: "codex" }).waitFor({ timeout: 5000 });
+    await page.keyboard.press("Control+K");
+    await page.locator(".palette-input").fill("release");
+    await page.getByRole("option", { name: /Release OB-9 from codex/ }).waitFor();
+    await shoot(page, "palette-release");
+    await page.keyboard.press("Enter");
+    for (let tries = 0; session() !== "idle" && tries < 30; tries++) await sleep(100);
+    expect(session() === "idle", `after the palette command the session is ${session()}`);
+  });
+
   await check("Modules tab creates a module", async () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+3");
@@ -531,6 +550,17 @@ async function shoot(page, name) {
     run(["--store", store, "move", "OB-10", start]);
   });
 
+  await check("Ctrl+L opens the selected item's Add link form", async () => {
+    await page.locator(".card", { hasText: "OB-10" }).click();
+    await page.keyboard.press("Control+L");
+    const form = page.locator(".panel .link-form");
+    await form.waitFor({ timeout: 3000 });
+    expect(await form.evaluate((element) => element.contains(document.activeElement) && document.activeElement.tagName === "INPUT"), "the form's field isn't focused");
+    await shoot(page, "add-link-shortcut");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await form.waitFor({ state: "detached" });
+  });
+
   await check("the right-click menu renames and sets the type and labels", async () => {
     const label = ob(store, "projects").find((p) => p.key === "OB").labels[2];
     const card = page.locator(".card", { hasText: "OB-9" });
@@ -643,11 +673,22 @@ async function shoot(page, name) {
 
   await check("new project from the sidebar", async () => {
     await page.getByRole("button", { name: "New project" }).click();
-    await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("E2E Project");
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill("OpenBoard Again");
+    // The suggestion is the store's: OB is taken, so another free key.
+    const suggested = ob(store, "projects").some((p) => p.key === "OB");
+    await dialog.locator(".key-hint", { hasText: /Work items show as [A-Z0-9]+-1\./ }).waitFor();
+    const hint = await dialog.locator(".key-hint").innerText();
+    expect(suggested && !hint.includes(" OB-1"), `hint: ${hint}`);
+    await dialog.getByLabel("Name", { exact: true }).fill("E2E Project");
+    await dialog.getByLabel("Key").fill("ep");
+    await dialog.locator(".key-hint", { hasText: "Work items show as EP-1." }).waitFor();
     await shoot(page, "new-project");
-    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Create project" }).click();
     await page.locator(".sidebar-row", { hasText: "E2E Project" }).waitFor();
-    expect(ob(store, "projects").some((project) => project.name === "E2E Project"), "not in the store");
+    await page.getByRole("heading", { name: "E2E Project" }).waitFor();
+    const made = ob(store, "projects").find((project) => project.name === "E2E Project");
+    expect(made?.key === "EP", `in the store: ${JSON.stringify(made?.key)}`);
   });
 
   await check("lane menu: add, rename and delete a lane", async () => {
@@ -705,6 +746,59 @@ async function shoot(page, name) {
     await sleep(500);
     expect(ob(store, "projects").some((p) => p.name === "E2E Project"), "not restored");
     await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+  });
+
+  await check("Manage projects reorders with up and down, and the sidebar follows", async () => {
+    const names = () => ob(store, "projects").map((p) => p.name);
+    const sidebar = () => page.locator(".sidebar > .sidebar-row:not(:first-of-type)").allInnerTexts();
+    const before = names();
+    const at = before.indexOf("E2E Project");
+    expect(at > 0, `E2E Project is at ${at} in ${before}`);
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Manage projects…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Move E2E Project up" }).click();
+    for (let tries = 0; names().indexOf("E2E Project") === at && tries < 30; tries++) await sleep(100);
+    expect(names().indexOf("E2E Project") === at - 1, `after up: ${names()}`);
+    await page.waitForFunction((name) => [...document.querySelectorAll(".sidebar .sidebar-row")].map((row) => row.textContent).findIndex((text) => text.includes(name)) >= 0, "E2E Project");
+    const rows = (await sidebar()).map((text) => text.replace(/\s+/g, " "));
+    const shown = names().map((name) => rows.findIndex((row) => row.includes(name)));
+    expect(shown.every((index, i) => i === 0 || index > shown[i - 1]), `sidebar ${rows} against ${names()}`);
+    await shoot(page, "manage-projects-reorder");
+    await page.getByRole("dialog").getByRole("button", { name: "Move E2E Project down" }).click();
+    for (let tries = 0; names().indexOf("E2E Project") !== at && tries < 30; tries++) await sleep(100);
+    expect(names().join() === before.join(), `after down: ${names()}`);
+    await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+  });
+
+  await check("the project menu from a sidebar row and a Home tile", async () => {
+    // Another project than the open one (OpenBoard App): its menu opens it first.
+    await page.getByRole("heading", { name: "OpenBoard App" }).waitFor();
+    await page.locator(".sidebar-row", { hasText: "E2E Project" }).click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "E2E Project project actions" });
+    await menu.waitFor();
+    await shoot(page, "project-menu-sidebar");
+    const items = await menu.getByRole("menuitem").allInnerTexts();
+    for (const item of ["Open", "Rename project…", "Project settings…", "New lane…", "Export project…", "Manage projects…", "Delete project…"]) {
+      expect(items.some((text) => text.includes(item)), `no ${item} in ${items}`);
+    }
+    await menu.getByRole("menuitem", { name: "Project settings…" }).click();
+    await page.getByRole("heading", { name: "E2E Project" }).waitFor();
+    const settings = page.getByRole("dialog", { name: "Project settings" });
+    expect((await settings.getByLabel("Name", { exact: true }).inputValue()) === "E2E Project", "settings of another project");
+    await settings.getByRole("button", { name: "Cancel" }).click();
+    await page.keyboard.press("Control+0");
+    await page.locator(".project-tile", { hasText: "E2E Project" }).click({ button: "right" });
+    const tile = page.getByRole("menu", { name: "E2E Project project actions" });
+    await tile.waitFor();
+    await shoot(page, "project-menu-home");
+    await tile.getByRole("menuitem", { name: "Rename project…" }).click();
+    await page.getByRole("dialog", { name: "Rename project" }).getByLabel("Name", { exact: true }).fill("E2E Project Renamed");
+    await page.keyboard.press("Enter");
+    for (let tries = 0; !ob(store, "projects").some((p) => p.name === "E2E Project Renamed") && tries < 30; tries++) await sleep(100);
+    expect(ob(store, "projects").some((p) => p.name === "E2E Project Renamed"), "not renamed from the Home tile");
+    run(["--store", store, "project-edit", "QQ", "--name", "E2E Project"]);
+    await page.locator(".sidebar-row", { hasText: "E2E Project" }).click();
+    await page.getByRole("heading", { name: "E2E Project" }).waitFor({ timeout: 5000 });
   });
 
   await check("list layout from the Display menu", async () => {

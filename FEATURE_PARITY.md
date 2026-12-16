@@ -75,11 +75,11 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Create project | ✅ draft page slid in past last project | ✅ draft page slid in past last project | ◐ modal form | ◐ name only, from the sidebar + or ⌘K; key derived by the core |
-| Suggested/derived project key while typing | ✅ live suggestion + "Tasks show as KEY-1" preview | ◐ suggestion placeholder + live hint; key box takes 10 chars, core refuses over 5 on Create | ◐ no live suggestion; empty key derived by core at create; field capped at 5 chars | ❌ |
+| Create project | ✅ draft page slid in past last project | ✅ draft page slid in past last project | ◐ modal form | ◐ New project form (sidebar +, ⌘K, Home): name and key, created with `create_project_from` and opened; modal, no icon or theme at creation |
+| Suggested/derived project key while typing | ✅ live suggestion + "Tasks show as KEY-1" preview | ◐ suggestion placeholder + live hint; key box takes 10 chars, core refuses over 5 on Create | ◐ no live suggestion; empty key derived by core at create; field capped at 5 chars | ✅ live suggestion from the core (`suggest_project_key`) as the key's placeholder, editable key, "Work items show as KEY-1" hint |
 | Rename project inline | ✅ double-click title, ⌃⌘R, menu | ◐ sidebar header only (not page header) | ◐ project form only | ◐ rename dialog from the project menu, not inline |
-| One project menu everywhere | ◐ identical from title, sidebar, dots, list, menu bar; Home tiles have none | ✅ same from sidebar header, dots, Home tiles, list (page header has none) | ◐ shorter menu (no Rename, New Module, Manage Projects; adds Move left/right); page-header ⋯ and dot right-click only; Home tiles have none | ❌ |
-| Manage projects (list, reorder, archive/restore, delete) | ✅ sheet, drag reorder | ◐ ↑↓ reorder, no drag | ◐ no manage page; restore only inside Settings | ◐ dialog: open, restore, delete; no reorder |
+| One project menu everywhere | ◐ identical from title, sidebar, dots, list, menu bar; Home tiles have none | ✅ same from sidebar header, dots, Home tiles, list (page header has none) | ◐ shorter menu (no Rename, New Module, Manage Projects; adds Move left/right); page-header ⋯ and dot right-click only; Home tiles have none | ✅ same items (`projectMenuItems`) from the page header ⋯, sidebar row and Home tile right-click; no Change Icon or Edit Theme items yet |
+| Manage projects (list, reorder, archive/restore, delete) | ✅ sheet, drag reorder | ◐ ↑↓ reorder, no drag | ◐ no manage page; restore only inside Settings | ◐ dialog: ↑↓ reorder (sidebar follows), open, restore, delete; no drag |
 | Archive / restore project | ✅ | ✅ | ◐ restore via Settings list only | ✅ archive with confirmation; restore in Manage projects |
 | Delete project with confirmation | ✅ cascading-delete warning | ✅ | ✅ | ✅ |
 | Project Settings | ◐ name/key/notes/repo/icon/label renames/new label atomic on Save; label color and delete write immediately | ◐ labels write immediately; refused key does not roll them back | ◐ name/key/icon/theme only; no notes, repo, or label editing | ◐ name, key, icon, color, notes, repository saved together; no theme; labels are edited on the Labels tab |
@@ -172,7 +172,7 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Internal links blocks/relates/evidence in GUI | ✅ Add Link sheet (⌘L), Links section, badges, open target, http evidence, remove | ✅ Add Link dialog (Ctrl+L), badges, open target, launch http evidence, remove | ❌ CLI (`link`/`unlink`) | ◐ Links section in the panel: add (blocks, blocked by, relates, evidence) with targets searched in any project, remove; a click opens the item in its project, web evidence in the browser, a path in its folder; no Add Link shortcut |
+| Internal links blocks/relates/evidence in GUI | ✅ Add Link sheet (⌘L), Links section, badges, open target, http evidence, remove | ✅ Add Link dialog (Ctrl+L), badges, open target, launch http evidence, remove | ❌ CLI (`link`/`unlink`) | ✅ Links section in the panel: add (blocks, blocked by, relates, evidence) with targets searched in any project, remove; a click opens the item in its project, web evidence in the browser, a path in its folder; ⌘L / Ctrl+L opens Add link for the selected item |
 | Blocked chip on board (unfinished blocker) | ✅ board cards only | ✅ board cards only | ❌ | ✅ board cards only |
 | Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ❌ |
 | Outside links create/disconnect in GUI | ❌ CLI/connector only | ❌ CLI only | ❌ CLI only | ❌ |
@@ -183,7 +183,7 @@ Headline gaps:
 | Archive/restore task + archived-items view | ✅ sheet per project | ✅ dialog per project | ✅ page per project (rows cannot be opened) | ✅ archive from the panel, Archived work items view with Restore |
 | Delete archived task for good | ✅ always confirms (ignores the delete setting) | ✅ inline confirm | ✅ confirms | ✅ confirms |
 | Agent chip / held-by display | ✅ card, row, panel (blocked highlighted on card/row) | ✅ card, row, panel | ✅ card, row, panel | ✅ card, row, panel (blocked in red) |
-| Release a held task from GUI | ✅ panel, menus, palette, ⌥⌘L | ✅ panel, menus, palette, Ctrl+Alt+L | ✅ panel button and card menu | ◐ panel button and right-click menu; no palette command or shortcut |
+| Release a held task from GUI | ✅ panel, menus, palette, ⌥⌘L | ✅ panel, menus, palette, Ctrl+Alt+L | ✅ panel button and card menu | ✅ panel button, right-click menu, palette command, ⌥⌘L / Ctrl+Alt+L |
 | Claim a task / set yourself Working or Blocked in GUI | ❌ by design (apps never claim) | ❌ by design | ❌ by design | ❌ |
 
 ## 9. Settings, appearance, themes & app icon
