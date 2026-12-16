@@ -1,12 +1,13 @@
 # Architecture plan: cross-platform app and team server
 
-Status: proposed, 2026-12-16. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md).
+Status: proposed, 2026-12-16. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md), [ADR 0004](../adr/0004-workspaces-local-joined-or-hosted.md).
 
 This fork turns OpenBoard from a single-person app with three native front ends into one cross-platform app that a team can share through a server it hosts itself. The desktop app keeps working offline. The server is built so that a managed, multi-tenant service can come later without a rewrite.
 
 ## Goals
 
 - One user interface for macOS, Windows, Linux and the browser.
+- A first-run setup that asks how to work: local only, join a team server, or host one from this app. All three stay supported, side by side, in one app.
 - A server that a team runs itself, with accounts, roles and live updates.
 - Desktop clients that work offline and sync when they reconnect.
 - AI agents (MCP and the command) working against both a local store and the server.
@@ -41,7 +42,8 @@ The three native apps (`mac/`, `linux/`, `windows/`) stay in the tree as a refer
 ```
 core/            openboard-core: rules, models, SQLite store, feed, apply (no UI, no network)
 sync/            openboard-sync: versioned sync protocol types and the client sync loop
-server/          openboard-server: axum HTTP and WebSocket server, accounts, roles, workspaces
+server/          openboard-server: axum HTTP and WebSocket server, accounts, roles, workspaces;
+                 a library the desktop app embeds to host, plus a binary for Docker
 app/
   web/           the one front end (TypeScript, Vite single-page app)
   src-tauri/     the desktop shell: Tauri 2 commands over openboard-core and openboard-sync
@@ -59,9 +61,51 @@ The front end reaches data through one TypeScript interface, `Backend`, with two
 
 Framework: React with TypeScript is the working assumption (largest ecosystem, best agent support). Svelte is the alternative. Decide before Phase 1 starts.
 
+## Workspaces and setup
+
+A **workspace** is the unit the desktop app opens: a set of projects with one store file. The app can hold several workspaces and switches between them, as Slack switches between teams. Each workspace is one of three kinds:
+
+| Kind | Where the data lives | Who can use it | Needs a network |
+| --- | --- | --- | --- |
+| **Local** | One store file on this machine | This user | No |
+| **Joined** | A replica store file on this machine, synced with a server elsewhere | The server's members | Only to sync |
+| **Hosted** | A workspace store file served by the server built into this app | This user and the teammates they invite | Teammates reach this machine |
+
+All three use the same store file format and the same `ProjectStore`. A local workspace is a joined workspace with no server attached, so the kinds differ only in what's bound to the store: nothing, the sync loop, or the embedded server.
+
+### First-run setup
+
+The first screen asks how to start, with three choices:
+
+1. **Just me, on this computer.** Creates a local workspace. No account, works as the app does today.
+2. **Join a team server.** Takes a server address or an invite link, then sign-in. Creates a joined workspace and pulls its data.
+3. **Host a team server here.** Creates the owner account and a hosted workspace, starts the embedded server, and shows an invite link to send to teammates.
+
+Setup creates the first workspace only. **Add workspace** in the workspace switcher runs the same three choices later.
+
+### Moving between kinds
+
+- **Local to hosted or joined:** "Share this workspace" uploads a local workspace to a server, either the embedded one or a remote one where the user may create workspaces. The upload sends a full export (the existing export format) and the server imports it into a new workspace file; the device then binds to it at the server's current sequence. A full export, not the feed, because data from before the feed existed isn't in it.
+- **Hosted to a dedicated server:** the embedded server and the Docker image use the same data folder layout (server database plus workspace files). Moving off the desktop means copying that folder to the Docker volume and pointing members at the new address.
+- **Joined to local:** "Leave server" keeps the replica as a local workspace, a copy that no longer syncs.
+
+### Hosting from the desktop app
+
+The embedded server is the same `openboard-server` library the Docker image runs, started inside the Tauri process. What differs is the setting it runs in:
+
+- **Availability.** Teammates sync only while the host machine is on and awake. Their apps keep working offline in the meantime (ADR 0003), so a sleeping host delays sync but loses nothing. The app warns about this and offers to keep the machine awake while hosting.
+- **Reachability.** The server listens on the local network by default. Reaching it from outside needs a tunnel or a mesh VPN (Tailscale, for example) or a port forward; the app documents these and never opens router ports by itself.
+- **Encryption.** The embedded server always serves HTTPS with a certificate it generates. The invite link carries the certificate's fingerprint, and joining clients pin it, so there's no certificate authority to set up and no plain HTTP on the network.
+- **The host's own access.** The host's app talks to its hosted workspace in-process through the same permission checks as any member, so the host is an ordinary owner and not a special case.
+- **Firewall prompts.** macOS and Windows ask once whether the app may accept incoming connections. Setup explains this before it happens.
+
+### Invite links
+
+An invite link holds the server address, a one-time invite token, and (for an embedded server) the certificate fingerprint, for example `teamboard://join?server=https://192.168.1.20:7443&invite=…&cert=sha256:…`. Opening it starts the Join flow with everything filled in. An invite gives a role, expires, and can be revoked.
+
 ## Storage
 
-**Desktop:** one SQLite file, as today.
+**Desktop:** one SQLite file per workspace. A local workspace is exactly today's store.
 
 **Server:** one SQLite file per workspace, opened through the same `ProjectStore`, plus one server database for accounts, memberships, sessions, devices and tokens.
 
@@ -162,6 +206,7 @@ Each phase ends with a working product.
 
 - Tauri 2 shell over `openboard-core`; `TauriBackend`.
 - Rebuild the screens: sidebar and projects, Board, List, task panel, Markdown notes editor, ⌘K search and command palette, Settings, export and import, themes, keyboard shortcuts.
+- The workspace switcher and first-run setup, with **Just me** working and the two team choices shown but not yet available.
 - Use `FEATURE_PARITY.md` as the checklist, with a new column for the Tauri app.
 - Done when: every row the Mac app has is ✅ in the Tauri app on macOS, Windows and Linux. Then delete `mac/`, `linux/`, `windows/`, `ffi.rs`, and UniFFI.
 
@@ -175,7 +220,9 @@ Each phase ends with a working product.
 ### Phase 3: Desktop sync
 
 - `openboard-sync`: device sign-in, push, pull, refusal handling, the "forget project" operation, and claims as server calls.
-- Done when: two desktop clients and one browser edit the same project, one client offline for a day, and all three end up with the same data and History, with tests that script this.
+- **Join a team server** in setup and in Add workspace; invite links; Share this workspace (local to remote server); Leave server.
+- **Host a team server here:** the embedded server with generated certificate and pinning, invites, the keep-awake option.
+- Done when: two desktop clients and one browser edit the same project, one client offline for a day, and all three end up with the same data and History, with tests that script this; and the same holds with one of the desktop apps hosting instead of a Docker server.
 
 ### Phase 4: Team features
 
@@ -203,4 +250,5 @@ Each phase ends with a working product.
 - React or Svelte for `app/web`.
 - Product name for the fork.
 - Whether the browser client ever needs offline use (SQLite in WebAssembly with the same sync).
-- Self-hosted only, or a managed service later. ADR 0002 keeps both open.
+- Self-hosted only, or a managed service later. ADR 0002 keeps both open. A managed service would appear in setup as a fourth choice, or as a preset server address under Join.
+- Whether the embedded server should also serve the browser client to teammates on the local network, or desktop clients only.
