@@ -4,9 +4,10 @@ import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
 import { CommitDialog } from "./components/CommitDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
+import { ProjectIcon } from "./components/IconPicker";
 import { ProjectTitle } from "./components/ProjectTitle";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
-import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectIconDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { ManageProjectsDialog, ModuleDialog, ProjectIconDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { ConnectorQuestionDialog, ConnectorsDialog } from "./components/ConnectorsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -25,6 +26,7 @@ import { MOD } from "./platform";
 import { commandKey, connectMenu } from "./commands";
 import { ArchivedView } from "./views/ArchivedView";
 import { TABS, useModel } from "./model";
+import { LaunchFailure } from "./setup/LaunchFailure";
 import { Setup } from "./setup/Setup";
 import { TaskPanel } from "./TaskPanel";
 import { ThemeEditor } from "./components/ThemeEditor";
@@ -54,7 +56,8 @@ export default function App() {
   }, []);
   const tint = useWindowTint(home ? undefined : projects.find((p) => p.id === projectId), model.settings.themeTint, model.settings.appearance);
 
-  if (!workspaces) return <div className="window" />;
+  if (!workspaces) return error ? <LaunchFailure failure={null} /> : <div className="window" />;
+  if (workspaces.failure) return <LaunchFailure failure={workspaces.failure} />;
   if (!workspaces.current) return <Setup />;
   if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
 
@@ -96,7 +99,7 @@ export default function App() {
               model.present({ kind: "projectMenu", projectId: p.id, x: event.clientX, y: event.clientY });
             }}
           >
-            <span className={`sidebar-key project-mark color-${p.color}`}>{projectIcon(p.icon) || <span className="swatch" />}</span>
+            <span className={`sidebar-key project-mark color-${p.color}`}><ProjectIcon icon={p.icon} /></span>
             {p.name}
             <span className="sidebar-key trailing">{p.key}</span>
           </button>

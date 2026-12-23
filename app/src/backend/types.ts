@@ -161,6 +161,16 @@ export interface WorkspaceList {
   current: string | null;
   /** True when the app was started on one store (`OPENBOARD_STORE`): no switching or adding. */
   pinned: boolean;
+  /** Why no workspace opened on start; null once one is open, and on a fresh machine. */
+  failure: LaunchFailure | null;
+}
+
+export interface LaunchFailure {
+  /** The workspace that didn't open; null when the list of workspaces itself can't be read. */
+  workspace: Workspace | null;
+  /** The file that didn't open: the workspace's store, or the list. */
+  path: string;
+  message: string;
 }
 
 /** An error the store answered with; `kind` is `storage`, `not_found`, `invalid_input`, `import` or `bad_call`. */

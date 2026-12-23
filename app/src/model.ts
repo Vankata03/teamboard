@@ -143,6 +143,10 @@ export interface State {
   putOffQuestion(connector: ConnectorInfo): void;
   createLocalWorkspace(name: string): Promise<void>;
   openWorkspace(id: string): Promise<void>;
+  /** After a start that opened no workspace: tries the same one again. */
+  retryLaunch(): Promise<void>;
+  /** Asks for a folder, starting at `current`; null when cancelled. */
+  chooseFolder(current: string | null): Promise<string | null>;
   openProject(id: string): Promise<void>;
   goHome(): Promise<void>;
   /** Opens the project `by` places after the open one (or Home's neighbour), wrapping around. */
@@ -397,6 +401,14 @@ export const useModel = create<State>((set, get) => {
         set({ projectId: null, selectedId: null });
         await loadWorkspace();
       }).then(() => undefined),
+
+    retryLaunch: () =>
+      attempt(async () => {
+        await workspaces.retry();
+        await loadWorkspace();
+      }).then(() => undefined),
+
+    chooseFolder: (current) => attempt(() => shell.pickPath(true, current)).then((path) => path ?? null),
 
     openProject: async (id) => {
       write("project", id);

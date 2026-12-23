@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ConnectorField, ConnectorInfo, ConnectorOption, ConnectorValue } from "../backend/types";
-import { connectors as hub, useModel } from "../model";
+import { connectors as hub, shell, useModel } from "../model";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -90,7 +90,7 @@ export function ConnectorFieldRow({ connector, field, projectId, value, error }:
       case "folder": {
         const choose = async () => {
           try {
-            const path = await hub.pickPath(field.kind === "folder", text || null);
+            const path = await shell.pickPath(field.kind === "folder", text || null);
             if (path) await saveText(path);
           } catch (failure) {
             setRefused(message(failure));

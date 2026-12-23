@@ -681,6 +681,7 @@ select {
   color: var(--text-2);
 }
 
+.icon-picker-top input,
 .field input {
   font-size: 14px;
   padding: 6px 8px;
@@ -2220,10 +2221,113 @@ kbd {
 
 /* Icon picker, commit */
 
-.emoji-grid {
+.symbol {
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  flex: none;
+}
+
+.project-mark .symbol {
+  width: 16px;
+  height: 16px;
+  color: var(--label);
+}
+
+.icon-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.icon-picker-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-picker-top input {
+  flex: 1;
+  min-width: 0;
+}
+
+.icon-list {
+  /* The offsets the arrow keys compare are from here. */
+  position: relative;
+  height: 264px;
+  overflow-y: auto;
+}
+
+.icon-group h3 {
+  margin: 0;
+  padding: 6px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.icon-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 32px);
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.icon-categories {
+  display: flex;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.icon-category {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font-size: 15px;
+}
+
+.icon-category:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.launch-failure {
+  width: min(560px, 100%);
+}
+
+.launch-failure .error {
+  margin: 0;
+}
+
+.launch-failure-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.launch-failure-buttons,
+.launch-failure-others {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
+}
+
+.launch-failure-others h2 {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  font-size: 13px;
 }
 
 .emoji {
@@ -2231,15 +2335,15 @@ kbd {
   height: 32px;
   border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: none;
   font-size: 17px;
   padding: 0;
+  display: grid;
+  place-items: center;
 }
 
-.emoji.none {
-  width: auto;
-  font-size: 12px;
-  padding: 0 10px;
+.emoji:hover {
+  background: var(--surface-2);
 }
 
 .emoji.current {

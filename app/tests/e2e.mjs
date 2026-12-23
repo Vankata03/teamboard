@@ -196,6 +196,51 @@ async function shoot(page, name) {
   await stop();
 }
 
+// 1b. The workspace used last doesn't open: the app says so instead of offering a first run.
+{
+  const appdata = join(out, "failure", "appdata", "OpenBoard");
+  mkdirSync(join(appdata, "Other"), { recursive: true });
+  const broken = join(appdata, "OpenBoard.sqlite");
+  const junk = "this is no database ".repeat(200);
+  writeFileSync(broken, junk);
+  const good = join(appdata, "Other", "OpenBoard.sqlite");
+  const registry = join(appdata, "workspaces.json");
+  const workspace = (id, name, path) => ({ id, name, kind: "local", path });
+  const list = JSON.stringify({ workspaces: [workspace("w1", "Broken one", broken), workspace("w2", "Good one", good)], current: "w1" });
+  writeFileSync(registry, list);
+  const opened = join(out, "failure", "opened.txt");
+  const { page, stop } = await launch("failure", { OPENBOARD_TEST_OPEN: opened });
+  const title = page.getByRole("heading", { name: "Can't open your data" });
+  await check("a store that doesn't open is named on start, and Show in folder shows it", async () => {
+    await title.waitFor({ timeout: 10000 });
+    await page.getByText("The workspace “Broken one” didn't open.").waitFor();
+    await page.getByText(broken).waitFor();
+    await shoot(page, "launch-failure");
+    await page.getByRole("button", { name: "Show in folder" }).click();
+    for (let tries = 0; !existsSync(opened) && tries < 50; tries++) await sleep(100);
+    expect(readFileSync(opened, "utf8").includes(`reveal ${broken}`), "the file wasn't shown");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await sleep(500);
+    expect(await title.isVisible(), "still broken, but the failure went away");
+    expect(readFileSync(broken, "utf8") === junk, "the file that didn't open was changed");
+  });
+  await check("a list of workspaces that can't be read fails too, until it can", async () => {
+    writeFileSync(registry, "{ half");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByText("The list of your workspaces didn't open.").waitFor();
+    await page.getByText(registry).waitFor();
+    writeFileSync(registry, list);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByText("The workspace “Broken one” didn't open.").waitFor();
+  });
+  await check("the failure screen opens another workspace", async () => {
+    await page.getByRole("button", { name: "Good one" }).click();
+    await page.getByText("No projects in Good one yet.").first().waitFor();
+    expect(JSON.parse(readFileSync(registry, "utf8")).current === "w2", "the workspace opened isn't the one used last");
+  });
+  await stop();
+}
+
 // 2. Everyday work on the sample data, with the store pinned to a file of the run's own.
 {
   const store = join(out, "main", "store.sqlite");
@@ -1226,7 +1271,10 @@ async function shoot(page, name) {
     await page.getByRole("button", { name: "Project actions" }).click();
     await page.getByRole("menuitem", { name: "Project settings…" }).click();
     await page.getByRole("dialog").getByLabel("Key").fill("QQ");
-    await page.getByRole("dialog").getByRole("radio", { name: "🚀" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Choose icon…" }).click();
+    await page.getByRole("dialog").getByRole("tab", { name: "Emoji" }).click();
+    await page.getByRole("dialog").getByLabel("Search icons").fill("rocket");
+    await page.getByRole("dialog").getByRole("radio", { name: "rocket", exact: true }).click();
     await page.getByRole("dialog").getByRole("radio", { name: "Teal" }).click();
     await shoot(page, "project-settings");
     await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
@@ -1234,6 +1282,25 @@ async function shoot(page, name) {
     const saved = ob(store, "projects").find((p) => p.name === "E2E Project");
     expect(saved?.key === "QQ" && saved?.icon === "🚀" && saved?.color === "teal", `saved ${JSON.stringify(saved)}`);
     await page.locator(".sidebar-row", { hasText: "E2E Project" }).locator(".project-mark", { hasText: "🚀" }).waitFor();
+  });
+
+  await check("Project Settings choose the repository's folder", async () => {
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    const dialog = page.getByRole("dialog");
+    const path = dialog.getByLabel("Git repository", { exact: true });
+    writeFileSync(picked, root);
+    await dialog.getByRole("button", { name: "Choose the Git repository's folder" }).click();
+    for (let tries = 0; (await path.inputValue()) !== root && tries < 30; tries++) await sleep(100);
+    expect((await path.inputValue()) === root, `the field has ${await path.inputValue()}`);
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    for (let tries = 0; !(await path.inputValue()) && tries < 30; tries++) await sleep(100);
+    const saved = await path.inputValue();
+    expect(resolve(saved.replace(/^\\\\\?\\/, "")).toLowerCase() === root.toLowerCase(), `saved ${saved}`);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
   });
 
   await check("an archived project comes back from Manage projects", async () => {
@@ -1306,14 +1373,37 @@ async function shoot(page, name) {
     const dialog = page.getByRole("dialog", { name: "Icon of OpenBoard App" });
     await page.keyboard.press("Control+Alt+I");
     await dialog.waitFor();
+    // A symbol, found by its name and drawn in the sidebar.
+    await dialog.getByRole("tab", { name: "Symbols" }).click();
+    await shoot(page, "change-icon-symbols");
+    await dialog.getByLabel("Search icons").fill("ham");
+    expect((await dialog.getByRole("radio").count()) === 1, `"ham" finds ${await dialog.getByRole("radio").count()} symbols`);
+    await dialog.getByRole("radio", { name: "hammer" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await mark.locator("svg").waitFor();
+    expect(icon() === "hammer.fill", `icon is ${icon()}`);
+    // Emoji: the categories jump, the arrow keys move, and a search narrows.
+    await page.keyboard.press("Control+Alt+I");
+    await dialog.getByRole("tab", { name: "Emoji" }).click();
+    await dialog.getByRole("button", { name: "Food & Drink" }).click();
+    await dialog.getByRole("radio", { name: "grapes" }).focus();
+    await page.keyboard.press("ArrowRight");
+    const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+    expect((await focused()) === "melon", `the focus is on ${await focused()}`);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    expect((await focused()) === "melon", `down and up again is on ${await focused()}`);
     await shoot(page, "change-icon");
-    await dialog.getByRole("radio", { name: "🎯" }).click();
+    await dialog.getByLabel("Search icons").fill("no such thing");
+    await dialog.getByText("No emoji matches").waitFor();
+    await dialog.getByLabel("Search icons").fill("bullseye");
+    await dialog.getByRole("radio", { name: "bullseye" }).click();
     await dialog.waitFor({ state: "detached" });
     await mark.getByText("🎯").waitFor();
     expect(icon() === "🎯", `icon is ${icon()}, was ${was}`);
     await page.getByRole("button", { name: "Project actions" }).click();
     await page.getByRole("menuitem", { name: "Change icon…" }).click();
-    await dialog.getByRole("radio", { name: "No icon" }).click();
+    await dialog.getByRole("button", { name: "No icon" }).click();
     await mark.locator(".swatch").waitFor();
     expect(icon() === "", `icon is ${icon()}`);
   });

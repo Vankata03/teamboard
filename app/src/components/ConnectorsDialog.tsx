@@ -42,7 +42,7 @@ export function ConnectorsDialog({ id }: { id?: string }) {
   };
   const choose = () =>
     attempt(async () => {
-      const folder = await hub.pickPath(true, null);
+      const folder = await shell.pickPath(true, null);
       if (folder) setStep({ kind: "add", folder, proposal: await hub.inspect(folder) });
     });
   const back = () => setStep(null);
@@ -129,7 +129,7 @@ function ConnectorRow({ connector, open, onToggle, attempt, show }: { connector:
     let input: string | null = null;
     if (action.input) {
       await attempt(async () => {
-        input = await hub.pickPath(action.input === "folder", null);
+        input = await shell.pickPath(action.input === "folder", null);
       });
       if (!input) return;
     }

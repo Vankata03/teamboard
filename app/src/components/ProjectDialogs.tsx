@@ -1,35 +1,11 @@
 import { useEffect, useState } from "react";
 import { Module } from "../backend/types";
 import { backend, useModel } from "../model";
+import { IconPicker, ProjectIcon } from "./IconPicker";
 import { ProjectConnectors } from "./ProjectConnectors";
 import { Modal } from "./Dialogs";
 
 const COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
-const EMOJI = ["📁", "🚀", "🛠️", "🏠", "📚", "🎯", "💡", "🧪", "🎨", "📝", "🌱", "⚙️", "🐛", "📦", "🗂️", "🌍", "💼", "🎮", "🎵", "🏃", "🍳", "✈️", "💰", "❤️"];
-
-/**
- * A project's icon as the sidebar shows it: an emoji, or nothing. Icons from the Mac app are SF
- * Symbol names (`hammer`), which this app can't draw, so they show as no icon.
- */
-export function projectIcon(icon: string): string {
-  return /^[\x00-\x7F]*$/.test(icon) ? "" : icon;
-}
-
-/** The icons to pick from, and none. `icon` is the current one, null when it's one this app can't draw. */
-function IconGrid({ icon, onPick }: { icon: string | null; onPick(icon: string): void }) {
-  return (
-    <div className="emoji-grid" role="radiogroup" aria-label="Icon">
-      {EMOJI.map((each) => (
-        <button key={each} role="radio" aria-checked={icon === each} className={`emoji${icon === each ? " current" : ""}`} onClick={() => onPick(each)}>
-          {each}
-        </button>
-      ))}
-      <button role="radio" aria-checked={icon === ""} className={`emoji none${icon === "" ? " current" : ""}`} onClick={() => onPick("")}>
-        No icon
-      </button>
-    </div>
-  );
-}
 
 /** Change Icon: a click on an icon saves it and closes. */
 export function ProjectIconDialog({ projectId }: { projectId: string }) {
@@ -42,9 +18,9 @@ export function ProjectIconDialog({ projectId }: { projectId: string }) {
   };
   return (
     <Modal title={`Icon of ${project.name}`}>
-      <IconGrid icon={project.icon && !projectIcon(project.icon) ? null : project.icon} onPick={pick} />
+      <IconPicker icon={project.icon} onPick={pick} />
       <div className="dialog-buttons">
-        <button className="button" autoFocus onClick={() => present(null)}>
+        <button className="button" onClick={() => present(null)}>
           Cancel
         </button>
       </div>
@@ -54,13 +30,14 @@ export function ProjectIconDialog({ projectId }: { projectId: string }) {
 
 /** Name, key, notes and the linked Git working tree of the open project, saved together. */
 export function ProjectSettingsDialog() {
-  const { projects, projectId, saveProjectSettings, present, error } = useModel();
+  const { projects, projectId, saveProjectSettings, chooseFolder, present, error } = useModel();
   const project = projects.find((p) => p.id === projectId);
   const [name, setName] = useState(project?.name ?? "");
   const [key, setKey] = useState(project?.key ?? "");
   const [notes, setNotes] = useState(project?.notes ?? "");
   const [repository, setRepository] = useState("");
-  const [icon, setIcon] = useState(projectIcon(project?.icon ?? ""));
+  const [icon, setIcon] = useState(project?.icon ?? "");
+  const [pickingIcon, setPickingIcon] = useState(false);
   const [color, setColor] = useState(project?.color ?? "indigo");
   const [busy, setBusy] = useState(false);
 
@@ -69,11 +46,13 @@ export function ProjectSettingsDialog() {
   }, [project?.id]);
 
   if (!project) return null;
+  const chooseRepository = async () => {
+    const path = await chooseFolder(repository.trim() || null);
+    if (path) setRepository(path);
+  };
   const save = async (then: "close" | "theme" = "close") => {
     setBusy(true);
-    // An SF Symbol name from the Mac app stays unless an emoji or "No icon" replaces it.
-    const keptIcon = icon || (projectIcon(project.icon) ? "" : project.icon);
-    const saved = await saveProjectSettings({ ...project, name, key, notes, icon: keptIcon, color }, repository.trim() || null);
+    const saved = await saveProjectSettings({ ...project, name, key, notes, icon, color }, repository.trim() || null);
     setBusy(false);
     if (saved) present(then === "theme" ? { kind: "themeEditor" } : null);
   };
@@ -92,7 +71,23 @@ export function ProjectSettingsDialog() {
       </label>
       <div className="field">
         <span>Icon</span>
-        <IconGrid icon={icon} onPick={setIcon} />
+        <div className="icon-field">
+          <span className={`project-mark color-${color}`}>
+            <ProjectIcon icon={icon} />
+          </span>
+          <button className="button small" aria-expanded={pickingIcon} onClick={() => setPickingIcon(!pickingIcon)}>
+            {pickingIcon ? "Done choosing" : "Choose icon…"}
+          </button>
+        </div>
+        {pickingIcon && (
+          <IconPicker
+            icon={icon}
+            onPick={(picked) => {
+              setIcon(picked);
+              setPickingIcon(false);
+            }}
+          />
+        )}
       </div>
       <div className="field">
         <span>Color</span>
@@ -120,11 +115,16 @@ export function ProjectSettingsDialog() {
         <span>Notes</span>
         <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
       </label>
-      <label className="field">
-        <span>Git repository</span>
-        <input value={repository} placeholder="C:\path\to\working\tree" onChange={(event) => setRepository(event.target.value)} />
+      <div className="field">
+        <label htmlFor="project-repository">Git repository</label>
+        <div className="connector-inline">
+          <input id="project-repository" value={repository} spellCheck={false} placeholder="Full path to the working tree" onChange={(event) => setRepository(event.target.value)} />
+          <button className="button small" aria-label="Choose the Git repository's folder" onClick={chooseRepository}>
+            Choose…
+          </button>
+        </div>
         <small>A local working tree, so commit IDs on work items resolve. Kept on this computer only.</small>
-      </label>
+      </div>
       <ProjectConnectors projectId={project.id} />
       {error && <div className="error">{error}</div>}
       <div className="dialog-buttons">

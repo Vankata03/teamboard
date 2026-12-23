@@ -112,6 +112,8 @@ export interface Shell {
   showDataFile(): Promise<void>;
   /** Opens the open workspace's Backups folder. */
   showBackups(): Promise<void>;
+  /** Asks for a file or folder, starting at `current`; null when cancelled. */
+  pickPath(folder: boolean, current: string | null): Promise<string | null>;
 }
 
 /** The `openboard` command shipped with the desktop app, which agents and terminals run. */
@@ -148,8 +150,6 @@ export interface Connectors {
   options(id: string, name: string): Promise<ConnectorOption[]>;
   runAction(id: string, action: string, input: string | null): Promise<ConnectorAnswer>;
   log(id: string): Promise<string>;
-  /** Asks for a file or folder; null when cancelled. */
-  pickPath(folder: boolean, current: string | null): Promise<string | null>;
 }
 
 /** True for links the app opens in the browser or mail program; anything else is a path. */
@@ -162,6 +162,8 @@ export interface Workspaces {
   list(): Promise<WorkspaceList>;
   createLocal(name: string): Promise<Workspace>;
   open(id: string): Promise<Workspace>;
+  /** Tries again to open the workspace used last; `list` then says how it went. */
+  retry(): Promise<void>;
 }
 
 type Answer = { ok: unknown } | { error: { kind: string; message: string } };
@@ -381,6 +383,9 @@ export class TauriWorkspaces implements Workspaces {
   open(id: string) {
     return command<Workspace>("workspace_open", { id });
   }
+  async retry() {
+    await command("workspace_retry", {});
+  }
 }
 
 export class TauriConnectors implements Connectors {
@@ -436,9 +441,6 @@ export class TauriConnectors implements Connectors {
   log(id: string) {
     return this.call<string>("log", { id });
   }
-  pickPath(folder: boolean, current: string | null) {
-    return command<string | null>("pick_path", { folder, current });
-  }
 }
 
 export class TauriCommandLine implements CommandLine {
@@ -459,6 +461,9 @@ export class TauriShell implements Shell {
   }
   async revealPath(path: string) {
     await command("reveal_path", { path });
+  }
+  pickPath(folder: boolean, current: string | null) {
+    return command<string | null>("pick_path", { folder, current });
   }
   async showDataFile() {
     await command("show_data_file", {});

@@ -32,6 +32,18 @@ struct App {
     /// `OPENBOARD_STORE`, when set: one workspace on that file, no registry. For tests and trials.
     pinned: Option<PathBuf>,
     open: Mutex<Option<Open>>,
+    /// Why no workspace opened on start; cleared once one opens.
+    failure: Mutex<Option<Failure>>,
+}
+
+/// A start that opened no workspace, for the front end to show in place of the window.
+#[derive(Debug, Clone, Serialize)]
+struct Failure {
+    /// The workspace that didn't open; `None` when the registry itself can't be read.
+    workspace: Option<Workspace>,
+    /// The file that didn't open: the workspace's store, or the registry.
+    path: PathBuf,
+    message: String,
 }
 
 /// The open workspace: its store, and its connectors, which run while it is open.
@@ -58,6 +70,22 @@ impl App {
         }
     }
 
+    /// Opens the workspace used last, on start and on Try Again. What went wrong is kept in
+    /// `failure`; a fresh machine has nothing to open, which is no failure.
+    fn open_last(&self) -> Result<(), String> {
+        let failure = match self.registry() {
+            Err(message) => Some(Failure { workspace: None, path: Registry::file(&self.folder), message }),
+            Ok(registry) => {
+                registry.current.as_deref().and_then(|id| registry.get(id)).cloned().and_then(|workspace| {
+                    let message = self.open(workspace.clone()).err()?;
+                    Some(Failure { path: workspace.path.clone(), workspace: Some(workspace), message })
+                })
+            }
+        };
+        *self.failure.lock().map_err(|_| "the app's state is broken")? = failure;
+        Ok(())
+    }
+
     fn open(&self, workspace: Workspace) -> Result<(), String> {
         if let Some(folder) = workspace.path.parent() {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
@@ -68,6 +96,7 @@ impl App {
         let connectors = ConnectorHub::new(Arc::clone(&store), path);
         let opened = Open { workspace, store, connectors };
         let before = self.open.lock().map_err(|_| "the app's state is broken")?.replace(opened);
+        *self.failure.lock().map_err(|_| "the app's state is broken")? = None;
         if let Some(before) = before {
             // Waits for running connectors to end, so not on this thread.
             std::thread::spawn(move || before.connectors.stop());
@@ -103,14 +132,26 @@ struct Workspaces {
     current: Option<String>,
     /// True under `OPENBOARD_STORE`: the one workspace can't be switched or added to.
     pinned: bool,
+    failure: Option<Failure>,
 }
 
 #[tauri::command]
 fn workspace_list(app: State<'_, App>) -> Result<Workspaces, String> {
-    let registry = app.registry()?;
+    let failure = app.failure.lock().map_err(|_| "the app's state is broken")?.clone();
+    let registry = match app.registry() {
+        // A registry that can't be read is what `failure` reports.
+        Err(_) if failure.is_some() => Registry::default(),
+        registry => registry?,
+    };
     let current =
         app.open.lock().map_err(|_| "the app's state is broken")?.as_ref().map(|open| open.workspace.id.clone());
-    Ok(Workspaces { workspaces: registry.workspaces, current, pinned: app.pinned.is_some() })
+    Ok(Workspaces { workspaces: registry.workspaces, current, pinned: app.pinned.is_some(), failure })
+}
+
+/// Tries again to open the workspace used last, after a start that opened none.
+#[tauri::command]
+fn workspace_retry(app: State<'_, App>) -> Result<(), String> {
+    app.open_last()
 }
 
 #[tauri::command]
@@ -157,7 +198,7 @@ async fn connector_call(app: State<'_, App>, method: String, args: Value) -> Res
         .map_err(|error| error.to_string())
 }
 
-/// Asks for a file or folder for a connector, starting near `current`. `None` when cancelled.
+/// Asks for a file or folder (a connector's setting, a project's repository), starting near `current`. `None` when cancelled.
 #[tauri::command]
 async fn pick_path(handle: tauri::AppHandle, folder: bool, current: Option<String>) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -283,13 +324,10 @@ pub fn run() {
         default_store,
         pinned: std::env::var_os("OPENBOARD_STORE").filter(|value| !value.is_empty()).map(PathBuf::from),
         open: Mutex::new(None),
+        failure: Mutex::new(None),
     };
-    // Opens the workspace used last; a failure leaves none open, and the front end shows why.
-    if let Ok(registry) = app.registry()
-        && let Some(workspace) = registry.current.as_deref().and_then(|id| registry.get(id)).cloned()
-    {
-        let _ = app.open(workspace);
-    }
+    // A failure leaves no workspace open, and the front end shows why.
+    let _ = app.open_last();
     let testing = std::env::var_os("OPENBOARD_TEST_WINDOW").is_some();
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
     // The window comes back at the size and place it was closed in; test windows are placed by
@@ -312,6 +350,7 @@ pub fn run() {
             workspace_list,
             workspace_create_local,
             workspace_open,
+            workspace_retry,
             export_file,
             pick_import_file,
             import_file,
@@ -360,4 +399,75 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     }
     builder.build()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str) -> App {
+        let folder = std::env::temp_dir().join(format!("openboard-app-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&folder).unwrap();
+        App {
+            default_store: folder.join("OpenBoard.sqlite"),
+            folder,
+            pinned: None,
+            open: Mutex::new(None),
+            failure: Mutex::new(None),
+        }
+    }
+
+    fn failure(app: &App) -> Option<Failure> {
+        app.failure.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_fresh_machine_is_no_failure() {
+        let app = app("fresh");
+        app.open_last().unwrap();
+        assert!(failure(&app).is_none());
+        assert!(app.current().is_err());
+    }
+
+    #[test]
+    fn a_store_that_does_not_open_is_named_and_left_alone_and_opens_once_it_can() {
+        let app = app("broken-store");
+        let junk = b"not a database, but somebody's file all the same".repeat(40);
+        std::fs::write(&app.default_store, &junk).unwrap();
+        app.open_last().unwrap();
+        let failed = failure(&app).unwrap();
+        assert_eq!(failed.path, app.default_store);
+        assert_eq!(failed.workspace.unwrap().name, "Personal");
+        assert!(!failed.message.is_empty());
+        assert!(app.current().is_err());
+        assert_eq!(std::fs::read(&app.default_store).unwrap(), junk);
+
+        std::fs::remove_file(&app.default_store).unwrap();
+        ProjectStore::open(app.default_store.display().to_string()).unwrap();
+        app.open_last().unwrap();
+        assert!(failure(&app).is_none());
+        assert!(app.current().is_ok());
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_read_is_a_failure_without_a_workspace() {
+        let app = app("broken-registry");
+        std::fs::write(Registry::file(&app.folder), "{ half").unwrap();
+        app.open_last().unwrap();
+        let failed = failure(&app).unwrap();
+        assert!(failed.workspace.is_none());
+        assert_eq!(failed.path, Registry::file(&app.folder));
+    }
+
+    #[test]
+    fn opening_another_workspace_ends_the_failure() {
+        let app = app("other");
+        std::fs::write(&app.default_store, b"junk".repeat(400)).unwrap();
+        app.open_last().unwrap();
+        assert!(failure(&app).is_some());
+        let mut registry = app.registry().unwrap();
+        let id = registry.add_local(&app.folder, &app.default_store, "Other");
+        app.open(registry.get(&id).unwrap().clone()).unwrap();
+        assert!(failure(&app).is_none());
+    }
 }
