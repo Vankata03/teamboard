@@ -6,7 +6,8 @@
 //! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`
 //! draws the menu bar the front end describes (`menu.rs`); `command_status` and
 //! `command_set_installed` find the `openboard` command shipped with the app and put it on the
-//! user's PATH (`command.rs`).
+//! user's PATH (`command.rs`); `connector_call` lists, sets up and runs the workspace's connectors
+//! through the core's `ffi::connector_call`.
 
 mod command;
 mod files;
@@ -18,9 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use openboard_core::ProjectStore;
+use openboard_core::connector::app::ConnectorHub;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use workspaces::{Registry, Workspace};
 
 struct App {
@@ -29,7 +31,15 @@ struct App {
     default_store: PathBuf,
     /// `OPENBOARD_STORE`, when set: one workspace on that file, no registry. For tests and trials.
     pinned: Option<PathBuf>,
-    open: Mutex<Option<(Workspace, Arc<ProjectStore>)>>,
+    open: Mutex<Option<Open>>,
+}
+
+/// The open workspace: its store, and its connectors, which run while it is open.
+#[derive(Clone)]
+struct Open {
+    workspace: Workspace,
+    store: Arc<ProjectStore>,
+    connectors: Arc<ConnectorHub>,
 }
 
 impl App {
@@ -52,9 +62,16 @@ impl App {
         if let Some(folder) = workspace.path.parent() {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        let store =
-            ProjectStore::open(workspace.path.to_string_lossy().into_owned()).map_err(|error| error.to_string())?;
-        *self.open.lock().map_err(|_| "the app's state is broken")? = Some((workspace, store));
+        let path = workspace.path.to_string_lossy().into_owned();
+        let store = ProjectStore::open(path.clone()).map_err(|error| error.to_string())?;
+        // They start with the front end's first `connector_call` of `poll`.
+        let connectors = ConnectorHub::new(Arc::clone(&store), path);
+        let opened = Open { workspace, store, connectors };
+        let before = self.open.lock().map_err(|_| "the app's state is broken")?.replace(opened);
+        if let Some(before) = before {
+            // Waits for running connectors to end, so not on this thread.
+            std::thread::spawn(move || before.connectors.stop());
+        }
         Ok(())
     }
 
@@ -64,7 +81,14 @@ impl App {
 
     fn current(&self) -> Result<(Workspace, Arc<ProjectStore>), String> {
         let open = self.open.lock().map_err(|_| "the app's state is broken")?;
-        open.clone().ok_or_else(|| "No workspace is open.".into())
+        open.as_ref()
+            .map(|open| (open.workspace.clone(), Arc::clone(&open.store)))
+            .ok_or_else(|| "No workspace is open.".into())
+    }
+
+    fn connectors(&self) -> Result<Arc<ConnectorHub>, String> {
+        let open = self.open.lock().map_err(|_| "the app's state is broken")?;
+        open.as_ref().map(|open| Arc::clone(&open.connectors)).ok_or_else(|| "No workspace is open.".into())
     }
 }
 
@@ -85,7 +109,7 @@ struct Workspaces {
 fn workspace_list(app: State<'_, App>) -> Result<Workspaces, String> {
     let registry = app.registry()?;
     let current =
-        app.open.lock().map_err(|_| "the app's state is broken")?.as_ref().map(|(workspace, _)| workspace.id.clone());
+        app.open.lock().map_err(|_| "the app's state is broken")?.as_ref().map(|open| open.workspace.id.clone());
     Ok(Workspaces { workspaces: registry.workspaces, current, pinned: app.pinned.is_some() })
 }
 
@@ -122,6 +146,25 @@ async fn store_call(app: State<'_, App>, method: String, args: Value) -> Result<
     tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::call(&store, &method, &args))
         .await
         .map_err(|error| error.to_string())
+}
+
+/// The open workspace's connectors: `ffi::connector_call`, answering as `store_call` does.
+#[tauri::command]
+async fn connector_call(app: State<'_, App>, method: String, args: Value) -> Result<Value, String> {
+    let connectors = app.connectors()?;
+    tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::connector_call(&connectors, &method, &args))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Asks for a file or folder for a connector, starting near `current`. `None` when cancelled.
+#[tauri::command]
+async fn pick_path(handle: tauri::AppHandle, folder: bool, current: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        files::pick_path(&handle, folder, current.as_deref().map(Path::new)).map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Asks where to save, then writes all data or one project there. `None` when the user cancelled.
@@ -258,6 +301,8 @@ pub fn run() {
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             store_call,
+            connector_call,
+            pick_path,
             workspace_list,
             workspace_create_local,
             workspace_open,
@@ -276,8 +321,16 @@ pub fn run() {
             menu::menu_items,
             menu::menu_click
         ])
-        .run(tauri::generate_context!())
-        .expect("the app starts");
+        .build(tauri::generate_context!())
+        .expect("the app starts")
+        .run(|handle, event| {
+            // Connectors run only while the app does.
+            if let RunEvent::Exit = event
+                && let Ok(connectors) = handle.state::<App>().connectors()
+            {
+                connectors.stop();
+            }
+        });
 }
 
 /// The main window. With `OPENBOARD_TEST_WINDOW=secondary` (end-to-end runs) it opens on a monitor

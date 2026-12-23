@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { Confirm, Prompt, useModel } from "../model";
 
-/** A modal over the window: Escape or a click outside closes it. */
-export function Modal({ title, wide, children }: { title: string; wide?: boolean; children: React.ReactNode }) {
-  const close = () => useModel.getState().present(null);
+/** A modal over the window: Escape or a click outside closes it, or runs `onClose` (a step going back). */
+export function Modal({ title, wide, onClose, children }: { title: string; wide?: boolean; onClose?(): void; children: React.ReactNode }) {
+  const close = onClose ?? (() => useModel.getState().present(null));
   return (
-    <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()} onKeyDown={(event) => event.key === "Escape" && close()}>
+    <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()} onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        // Kept from the window's own Esc, which would close the whole dialog under a step.
+        event.stopPropagation();
+        close();
+      }}>
       <div className={`dialog${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {children}

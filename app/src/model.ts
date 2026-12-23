@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { Backend, CommandLine, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
-import { Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
+import { ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
@@ -61,6 +61,10 @@ export type Presentation =
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }
   | { kind: "settings" }
+  /** The connectors, with one of them open when its id is given. */
+  | { kind: "connectors"; id?: string }
+  /** What a connector's run asked. */
+  | { kind: "connectorQuestion"; id: string }
   | { kind: "shortcuts" }
   /** The New Work Item sheet, starting in a lane when one is given. */
   | { kind: "newTask"; laneId?: string }
@@ -113,8 +117,22 @@ export interface State {
   error: string | null;
   /** The store's `data_version` at the last load, to notice writes from agents and the command. */
   version: number | null;
+  connectors: ConnectorInfo[];
+  /** False when another process runs them; this app then only shows and sets them up. */
+  connectorsRun: boolean;
+  /** The hub's generation at the last load, to notice runs and changes. */
+  connectorsAt: number | null;
+  /** Questions put off with Decide later, until they change or the app restarts. */
+  putOff: string[];
 
   start(): Promise<void>;
+  loadConnectors(): Promise<void>;
+  pollConnectors(): Promise<void>;
+  /** Runs every connector that's on and has what it needs, now. */
+  runAllConnectors(): Promise<void>;
+  /** Runs the action behind a question's choice; answers why it failed, or null. */
+  answerConnector(id: string, action: string): Promise<string | null>;
+  putOffQuestion(connector: ConnectorInfo): void;
   createLocalWorkspace(name: string): Promise<void>;
   openWorkspace(id: string): Promise<void>;
   openProject(id: string): Promise<void>;
@@ -205,7 +223,13 @@ function pendingFields(now: Task, sent: Task): Partial<Task> {
 export const workspaces: Workspaces = new TauriWorkspaces();
 export const dataFiles: DataFiles = new TauriDataFiles();
 export const shell: Shell = new TauriShell();
+export const connectors: Connectors = new TauriConnectors();
 export const commandLine: CommandLine = new TauriCommandLine();
+
+const questionKey = (connector: ConnectorInfo) => [connector.id, connector.question?.title, connector.question?.message].join("\n");
+
+/** On, with every setting it needs, and not running already. */
+export const readyToRun = (connector: ConnectorInfo) => (connector.enabled || connector.projects.length > 0) && connector.missing.length === 0 && !connector.running;
 
 const remembered = {
   project: (): string | null => read("project"),
@@ -250,9 +274,18 @@ export const useModel = create<State>((set, get) => {
     }
   }
 
+  /** For what is tried again every second: a real failure shows on the next action. */
+  async function attemptQuietly(work: () => Promise<void>) {
+    try {
+      await work();
+    } catch {
+      // The next tick tries again.
+    }
+  }
+
   async function loadWorkspace() {
     const list = await workspaces.list();
-    set({ workspaces: list });
+    set({ workspaces: list, connectors: [], connectorsAt: null });
     if (!list.current) {
       set({ projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], selectedId: null, version: null });
       return;
@@ -294,6 +327,43 @@ export const useModel = create<State>((set, get) => {
     presentation: null,
     error: null,
     version: null,
+    connectors: [],
+    connectorsRun: false,
+    connectorsAt: null,
+    putOff: [],
+
+    loadConnectors: async () => {
+      await attemptQuietly(async () => set({ connectors: await connectors.list() }));
+    },
+
+    pollConnectors: () =>
+      attemptQuietly(async () => {
+        const { runs, generation } = await connectors.poll();
+        if (runs !== get().connectorsRun) set({ connectorsRun: runs });
+        // Read after the generation: a change in between only means one more load.
+        if (generation !== get().connectorsAt) set({ connectors: await connectors.list(), connectorsAt: generation });
+        if (get().presentation) return;
+        const asking = get().connectors.find((each) => each.question && !each.running && !get().putOff.includes(questionKey(each)));
+        if (asking) set({ presentation: { kind: "connectorQuestion", id: asking.id } });
+      }),
+
+    runAllConnectors: () =>
+      attempt(async () => {
+        for (const each of get().connectors.filter(readyToRun)) await connectors.runNow(each.id);
+      }).then(() => undefined),
+
+    answerConnector: async (id, action) => {
+      try {
+        const answer = await connectors.runAction(id, action, null);
+        return answer.ok ? null : answer.message;
+      } catch (failure) {
+        return failure instanceof Error ? failure.message : String(failure);
+      } finally {
+        await get().loadConnectors();
+      }
+    },
+
+    putOffQuestion: (connector) => set({ putOff: [...get().putOff, questionKey(connector)] }),
 
     start: () => attempt(loadWorkspace).then(() => undefined),
 
@@ -401,6 +471,7 @@ export const useModel = create<State>((set, get) => {
     poll: async () => {
       const { workspaces: list, version } = get();
       if (!list?.current || version === null) return;
+      void get().pollConnectors();
       try {
         if ((await backend.dataVersion()) !== version) await get().reload();
       } catch {

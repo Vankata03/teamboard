@@ -11,6 +11,9 @@
 //! but locked, or an unlock prompt that was dismissed, is an error: the secret never lands in the
 //! file for that.
 //!
+//! The names in the map end in `@<folder>` for a connectors folder other than the default store's:
+//! two workspaces can have the same connector with different accounts, and mustn't share them.
+//!
 //! Older versions kept one item per secret ("OpenBoard connector <id>"); a read that misses a
 //! secret looks there, moves what it finds into the shared item, and deletes the old one.
 
@@ -81,9 +84,11 @@ fn legacy_entry(connector: &str, account: &str) -> keyring::Result<keyring::Entr
 #[derive(Clone)]
 pub enum Secrets {
     /// The shared item in `vault`; `fallback` is the file used on Linux without Secret Service.
+    /// `scope` ends every name in it: empty for the default store's connectors.
     System {
         vault: Arc<dyn Vault>,
         fallback: PathBuf,
+        scope: String,
     },
     File(PathBuf),
 }
@@ -103,13 +108,13 @@ impl Secrets {
         let file = root.join("secrets.json");
         match std::env::var("OPENBOARD_SECRETS").as_deref() {
             Ok("file") => Secrets::File(file),
-            _ => Secrets::System { vault: Arc::new(SystemVault), fallback: file },
+            _ => Secrets::System { vault: Arc::new(SystemVault), fallback: file, scope: scope(root) },
         }
     }
 
     pub fn set(&self, connector: &str, account: &str, value: &str) -> Result<(), CoreError> {
         self.update(|secrets| {
-            secrets.insert(key(connector, account), value.to_string());
+            secrets.insert(self.name(connector, account), value.to_string());
         })?;
         // An older copy in an item of its own goes, so it can't come back.
         self.forget_legacy(connector, &[account.to_string()])
@@ -124,12 +129,22 @@ impl Secrets {
         let mut stored = self.read_all()?;
         let mut found: BTreeMap<String, String> = accounts
             .iter()
-            .filter_map(|account| stored.remove(&key(connector, account)).map(|value| (account.clone(), value)))
+            .filter_map(|account| stored.remove(&self.name(connector, account)).map(|value| (account.clone(), value)))
             .collect();
-        let Secrets::System { vault, .. } = self else { return Ok(found) };
-        // Saved by an older version, one item per secret: move them into the shared item.
+        let Secrets::System { vault, scope, .. } = self else { return Ok(found) };
         let mut moved = BTreeMap::new();
-        for account in accounts.iter().filter(|account| !found.contains_key(*account)) {
+        if !scope.is_empty() {
+            // Saved before names said which folder they are for: this folder gets its own copy.
+            for account in accounts.iter().filter(|account| !found.contains_key(*account)) {
+                if let Some(value) = stored.remove(&key(connector, account)) {
+                    moved.insert(account.clone(), value);
+                }
+            }
+        }
+        // Saved by an older version, one item per secret: move them into the shared item.
+        let wanted: Vec<&String> =
+            accounts.iter().filter(|account| !found.contains_key(*account) && !moved.contains_key(*account)).collect();
+        for account in wanted {
             match vault.legacy_get(connector, account) {
                 Ok(Some(value)) => {
                     moved.insert(account.clone(), value);
@@ -142,10 +157,10 @@ impl Secrets {
         if !moved.is_empty() {
             self.update(|secrets| {
                 for (account, value) in &moved {
-                    secrets.entry(key(connector, account)).or_insert_with(|| value.clone());
+                    secrets.entry(self.name(connector, account)).or_insert_with(|| value.clone());
                 }
             })?;
-            for account in moved.keys() {
+            for account in moved.keys().filter(|_| scope.is_empty()) {
                 // Left behind if it can't go; the shared item is read first from now on.
                 let _ = vault.legacy_delete(connector, account);
             }
@@ -165,7 +180,7 @@ impl Secrets {
         }
         self.update(|secrets| {
             for account in accounts {
-                secrets.remove(&key(connector, account));
+                secrets.remove(&self.name(connector, account));
             }
         })?;
         self.forget_legacy(connector, accounts)
@@ -178,6 +193,12 @@ impl Secrets {
         let prefix = format!("{connector}/");
         let secrets = file_read(fallback).ok()?;
         secrets.keys().any(|key| key.starts_with(&prefix)).then(|| fallback.clone())
+    }
+
+    /// A secret's name in the map.
+    fn name(&self, connector: &str, account: &str) -> String {
+        let scope = if let Secrets::System { scope, .. } = self { scope.as_str() } else { "" };
+        format!("{}{scope}", key(connector, account))
     }
 
     /// Reads every secret, changes them with `change`, and writes them back, holding the lock
@@ -195,7 +216,7 @@ impl Secrets {
     fn read_all(&self) -> Result<BTreeMap<String, String>, CoreError> {
         match self {
             Secrets::File(path) => file_read(path),
-            Secrets::System { vault, fallback } => {
+            Secrets::System { vault, fallback, .. } => {
                 let mut secrets = match vault.read() {
                     Ok(Some(contents)) => serde_json::from_slice(&contents).map_err(|_| CoreError::Storage {
                         message: format!("The \"{SERVICE}\" item in the system's password store isn't readable."),
@@ -218,7 +239,7 @@ impl Secrets {
     fn write_all(&self, secrets: &BTreeMap<String, String>) -> Result<(), CoreError> {
         match self {
             Secrets::File(path) => file_write(path, secrets),
-            Secrets::System { vault, fallback } => {
+            Secrets::System { vault, fallback, .. } => {
                 let written = if secrets.is_empty() {
                     vault.clear()
                 } else {
@@ -244,7 +265,11 @@ impl Secrets {
     }
 
     fn forget_legacy(&self, connector: &str, accounts: &[String]) -> Result<(), CoreError> {
-        let Secrets::System { vault, .. } = self else { return Ok(()) };
+        // They are the default folder's; another folder only copied them.
+        let Secrets::System { vault, scope, .. } = self else { return Ok(()) };
+        if !scope.is_empty() {
+            return Ok(());
+        }
         for account in accounts {
             match vault.legacy_delete(connector, account) {
                 Ok(()) => {}
@@ -292,6 +317,27 @@ fn names_no_service(text: &str) -> bool {
 
 fn failed(error: keyring::Error) -> CoreError {
     CoreError::Storage { message: format!("The system's password store refused: {error}") }
+}
+
+/// What ends the names of the secrets of the connectors in `root`: nothing for the default store's,
+/// `@` and a short hash of the path for any other, since Credential Manager holds little.
+fn scope(root: &Path) -> String {
+    let plain = |path: &Path| {
+        let folder = path.parent().unwrap_or(path);
+        let folder = folder.canonicalize().or_else(|_| std::path::absolute(folder)).unwrap_or(folder.to_path_buf());
+        let text = folder.join(path.file_name().unwrap_or_default()).to_string_lossy().into_owned();
+        if cfg!(windows) { text.to_lowercase() } else { text }
+    };
+    let root_text = plain(root);
+    let default = super::Connectors::folder_beside(&crate::cli::default_store_path());
+    if root_text == plain(&default) {
+        return String::new();
+    }
+    // FNV-1a: the same on every build, unlike the standard library's hasher.
+    let hash = root_text
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("@{hash:016x}")
 }
 
 fn key(connector: &str, account: &str) -> String {
@@ -386,7 +432,7 @@ mod tests {
     fn system(vault: &Arc<FakeVault>) -> (Secrets, PathBuf) {
         let root = std::env::temp_dir().join(format!("openboard-secrets-{}", uuid::Uuid::new_v4()));
         let fallback = root.join("secrets.json");
-        (Secrets::System { vault: vault.clone(), fallback }, root)
+        (Secrets::System { vault: vault.clone(), fallback, scope: String::new() }, root)
     }
 
     #[test]
@@ -411,6 +457,31 @@ mod tests {
         secrets.delete("github", "token").unwrap();
         assert!(vault.item.lock().unwrap().is_none(), "the last secret takes the item with it");
         assert!(!root.join("secrets.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn connectors_folders_keep_their_secrets_apart() {
+        let vault = Arc::new(FakeVault::default());
+        let (first, root) = system(&vault);
+        let at = |folder: &str| Secrets::System {
+            vault: vault.clone(),
+            fallback: root.join("secrets.json"),
+            scope: scope(&root.join(folder).join("Connectors")),
+        };
+        let (second, third) = (at("w2"), at("w3"));
+        first.set("s3", "token", "one").unwrap();
+        // Saved before names were kept apart, a folder's secret is still found, as its own copy.
+        assert_eq!(second.get("s3", "token").unwrap().as_deref(), Some("one"));
+        second.set("s3", "token", "two").unwrap();
+        third.set("s3", "token", "three").unwrap();
+        assert_eq!(first.get("s3", "token").unwrap().as_deref(), Some("one"));
+        third.delete("s3", "token").unwrap();
+        assert_eq!(second.get("s3", "token").unwrap().as_deref(), Some("two"));
+        assert_eq!(first.get("s3", "token").unwrap().as_deref(), Some("one"));
+
+        let default = crate::connector::Connectors::folder_beside(&crate::cli::default_store_path());
+        assert_eq!(scope(&default), "", "the default store's names stay as they were");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -137,6 +137,15 @@ export function SettingsDialog() {
       </section>
       <AgentsSection />
       <section className="settings-section">
+        <h3>Connectors</h3>
+        <p className="settings-path">Keep this workspace in step with other devices and services.</p>
+        <div className="preset-row">
+          <button className="button" onClick={() => present({ kind: "connectors" })}>
+            Manage connectors…
+          </button>
+        </div>
+      </section>
+      <section className="settings-section">
         <h3>Data</h3>
         {workspace && (
           <p className="settings-path">

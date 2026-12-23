@@ -65,6 +65,8 @@ export function SearchPalette() {
       { key: "c-labels", group: "Commands", title: "Show labels", run: () => (close(), model.setView("labels")) },
       { key: "c-theme", group: "Commands", title: "Edit theme", detail: `${IS_MAC ? "⇧⌘" : "Ctrl+Shift+"}T`, run: () => model.present({ kind: "themeEditor" }) },
       { key: "c-settings", group: "Commands", title: "Settings", detail: `${MOD},`, run: () => model.present({ kind: "settings" }) },
+      { key: "c-connectors", group: "Commands", title: "Connectors", run: () => model.present({ kind: "connectors" }) },
+      ...(model.connectors.length ? [{ key: "c-run-connectors", group: "Commands", title: "Run all connectors", detail: IS_MAC ? "⌥⌘R" : "Ctrl+Alt+Shift+R", run: () => (close(), model.runAllConnectors()) }] : []),
       { key: "c-export", group: "Commands", title: "Export all data", run: () => (close(), model.exportData(null)) },
       { key: "c-import", group: "Commands", title: "Import data", run: () => (close(), model.importData()) },
       { key: "c-data-file", group: "Commands", title: "Show data file", run: () => (close(), model.showDataFile()) },

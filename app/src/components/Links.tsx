@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { isWebLink } from "../backend/backend";
-import { ItemLink, LinkKind, Task } from "../backend/types";
+import { ItemLink, LinkKind, OutsideLink, Task } from "../backend/types";
 import { backend, useModel } from "../model";
 
 type Choice = "blocks" | "blocked-by" | "relates" | "evidence";
@@ -22,6 +22,8 @@ export const ADD_LINK = "openboard:add-link";
 export function Links({ task }: { task: Task }) {
   const { tasks, projects, version, reload, openTask, openExternal } = useModel();
   const [links, setLinks] = useState<ItemLink[]>([]);
+  const [outside, setOutside] = useState<OutsideLink[]>([]);
+  const connectors = useModel((state) => state.connectors);
   // Items of other projects that links point at, fetched once each.
   const [elsewhere, setElsewhere] = useState<Record<string, Task | null>>({});
   const [adding, setAdding] = useState(false);
@@ -35,6 +37,7 @@ export function Links({ task }: { task: Task }) {
   useEffect(() => {
     let current = true;
     backend.itemLinks(task.id).then((list) => current && setLinks(list), () => undefined);
+    backend.outsideLinks(task.id).then((list) => current && setOutside(list), () => undefined);
     return () => {
       current = false;
     };
@@ -127,6 +130,17 @@ export function Links({ task }: { task: Task }) {
               </button>
               <button className="link-remove" aria-label={`Remove link: ${text}`} onClick={() => remove(link.id)}>
                 ✕
+              </button>
+            </li>
+          );
+        })}
+        {/* Made by connectors, so there's nothing to remove here. */}
+        {outside.map((link) => {
+          const text = `${connectors.find((each) => each.id === link.connector)?.name ?? link.connector}: ${link.outside_id}`;
+          return (
+            <li key={link.id} className="link-row link-outside">
+              <button className="link-text" title={link.url ? `${text}\nOpen in the browser` : text} disabled={!isWebLink(link.url)} onClick={() => openExternal(link.url)}>
+                {text}
               </button>
             </li>
           );

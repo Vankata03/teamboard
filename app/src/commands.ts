@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { State, TABS, useModel } from "./model";
+import { readyToRun, State, TABS, useModel } from "./model";
 import { IS_MAC } from "./platform";
 import { Swimlanes } from "./display";
 import { ADD_LINK } from "./components/Links";
@@ -69,6 +69,15 @@ export const COMMANDS: Command[] = [
   { id: "export", label: "Export…", keys: [{ mod: true, shift: true, code: "KeyE" }], enabled: ready, run: (s) => s.exportData(null) },
   { id: "back-up", label: "Back Up Now", keys: [{ mod: true, shift: true, code: "KeyB" }], enabled: ready, run: (s) => s.backupNow() },
   { id: "show-backups", label: "Show Backups", enabled: ready, run: (s) => s.showBackups() },
+  { id: "connectors", label: "Connectors…", enabled: ready, run: (s) => s.present({ kind: "connectors" }) },
+  {
+    id: "run-connectors",
+    label: "Run All Connectors",
+    // ⌥⌘R as in the Mac app; Ctrl+Alt+R renames the project on Windows and Linux, so Shift is added there.
+    keys: [IS_MAC ? { mod: true, alt: true, code: "KeyR" } : { mod: true, alt: true, shift: true, code: "KeyR" }],
+    enabled: (s) => ready(s) && s.connectorsRun && s.connectors.some(readyToRun),
+    run: (s) => s.runAllConnectors(),
+  },
   { id: "settings", label: IS_MAC ? "Settings…" : "Settings", keys: [{ mod: true, code: "Comma" }], enabled: () => true, run: (s) => s.present({ kind: "settings" }) },
   // View
   {
@@ -238,7 +247,7 @@ function menus(): { title: string; items: Entry[] }[] {
     : [];
   return [
     ...app,
-    { title: "File", items: ["new-task", "new-project", null, "import", "export", null, "back-up", "show-backups", ...(IS_MAC ? [] : [null, "settings", null, { native: "quit" }])] },
+    { title: "File", items: ["new-task", "new-project", null, "import", "export", null, "back-up", "show-backups", null, "connectors", "run-connectors", ...(IS_MAC ? [] : [null, "settings", null, { native: "quit" }])] },
     ...edit,
     { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", go, null, swimlanes, "sidebar"] },
     { title: "Project", items: ["project-settings", "edit-theme", "rename-project", null, "new-lane", "new-module", null, "export-project", "archived-items", "manage-projects", null, "archive-project", "delete-project"] },

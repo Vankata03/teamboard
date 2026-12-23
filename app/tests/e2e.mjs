@@ -10,7 +10,7 @@
 // Never touches the real store: APPDATA and OPENBOARD_STORE point into the output folder.
 
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -30,7 +30,10 @@ const fail = (name, why) => {
 };
 /** The page under test, for a screenshot of what a failed check saw. */
 let current = null;
+/** OPENBOARD_E2E_ONLY runs only the checks whose names match it, for a quick look at one feature. */
+const only = process.env.OPENBOARD_E2E_ONLY ? new RegExp(process.env.OPENBOARD_E2E_ONLY, "i") : null;
 async function check(name, work) {
+  if (only && !only.test(name)) return;
   try {
     await work();
     pass(name);
@@ -45,6 +48,8 @@ const expect = (condition, message) => {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // `windowsHide`: debug builds are console programs, and their console would open on the main screen.
 // `stdio: "pipe"` keeps an expected refusal's message out of the report; it is in the thrown error.
+// Connector secrets go to a file of the run's own, never the system's password store.
+process.env.OPENBOARD_SECRETS = "file";
 const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
 
@@ -92,6 +97,8 @@ async function launch(name, env) {
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await page.waitForLoadState("domcontentloaded");
+  // A check that waits longer says so: one failure that leaves a dialog open must not cost minutes.
+  page.setDefaultTimeout(8000);
   current = page;
   return {
     page,
@@ -145,7 +152,9 @@ async function shoot(page, name) {
     for (let tries = 0; !openedLines().includes(line) && tries < 50; tries++) await sleep(100);
     expect(openedLines().includes(line), `opened: ${openedLines().join(" | ")}`);
   };
-  const { page, stop } = await launch("main", { OPENBOARD_STORE: store, OPENBOARD_TEST_FILE: exchange, OPENBOARD_TEST_OPEN: opened });
+  // The file or folder a connector's dialogs answer.
+  const picked = join(out, "main", "picked.txt");
+  const { page, stop } = await launch("main", { OPENBOARD_TEST_PICK: picked, OPENBOARD_STORE: store, OPENBOARD_TEST_FILE: exchange, OPENBOARD_TEST_OPEN: opened });
   // The app creates the store; the command fills it while the app runs, which also checks live reload.
   for (let attempt = 0; attempt < 40 && !existsSync(store); attempt++) await sleep(250);
   run(["--store", store, "import", join(root, "samples/sample-data.json")]);
@@ -1050,6 +1059,229 @@ async function shoot(page, name) {
     await page.getByRole("radio", { name: "Board" }).click();
     await page.keyboard.press("Escape");
     await page.locator(".lane").first().waitFor();
+  });
+
+  // A connector that uses most of what a manifest can ask for (CONNECTORS.md).
+  const probe = join(out, "main", "probe-source");
+  mkdirSync(probe, { recursive: true });
+  const probeManifest = {
+    id: "probe",
+    name: "Probe",
+    version: "1.0.0",
+    author: "E2E",
+    run: { windows: "probe.cmd" },
+    mode: "schedule",
+    every: "5m",
+    permissions: ["read", "write-tasks", "links"],
+    check: true,
+    settings: [
+      { key: "title", label: "Title", type: "text", required: true, help: "What the new work item is called." },
+      { key: "token", label: "Token", type: "secret", required: true },
+      { key: "count", label: "Count", type: "number", max: 9 },
+      { key: "repo", label: "Repo", type: "choice", options_from: "repos" },
+      { key: "folder", label: "Folder", type: "folder" },
+      { key: "loud", label: "Loud", type: "toggle" },
+      { key: "map", label: "Statuses", type: "mapping", options_from: "statuses" },
+    ],
+    project_settings: [{ key: "lane", label: "New items go to", type: "lane" }],
+    actions: [
+      { id: "import", label: "Import File…", input: "file" },
+      { id: "send", label: "Send", hidden: true },
+    ],
+    contract: 1,
+  };
+  writeFileSync(join(probe, "connector.json"), JSON.stringify(probeManifest));
+  writeFileSync(join(probe, "probe.cmd"), `@"${process.execPath}" "%~dp0probe.mjs" %*\r\n`);
+  writeFileSync(
+    join(probe, "probe.mjs"),
+    `import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const { settings, projects } = JSON.parse(readFileSync(0, "utf8"));
+const say = (line) => console.log(JSON.stringify(line));
+const board = (...args) => JSON.parse(execFileSync(process.env.OPENBOARD, args, { encoding: "utf8" }));
+const [call, name, input] = process.argv.slice(2);
+if (call === "check") say(settings.token === "s3cret" ? { ok: true, message: "Signed in" } : { ok: false, message: "Bad token" });
+else if (call === "options") say({ options: [{ value: "o/r", label: "o/r (public)" }] });
+else if (call === "action") say({ status: name === "send" ? "Sent" : "Imported " + input });
+else if (settings.title === "slow") {
+  say({ status: "Working slowly", progress: 0.5 });
+  setTimeout(() => {}, 60000);
+} else {
+  const lane = projects[0]?.settings.lane ?? "todo";
+  const task = board("add", "OB", settings.title, "--status", lane);
+  board("connect", task.id, "probe", "o/r#24", "--url", "https://example.com/o/r/24");
+  console.error("token is " + settings.token);
+  say({ question: { title: "Send it?", message: "The other side has older items.", choices: [{ action: "send", label: "Send", destructive: true }] } });
+  say({ status: "Added " + task.id });
+}
+`,
+  );
+  const dialog = page.getByRole("dialog", { name: "Connectors" });
+  const row = dialog.getByRole("listitem", { name: "Probe" });
+  const openConnectors = async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("connectors");
+    await page.getByText("Connectors", { exact: true }).first().click();
+    await dialog.waitFor();
+  };
+  const probeNow = () => ob(store, "connector", "show", "probe");
+  const until = async (what, test) => {
+    for (let tries = 0; tries < 100; tries++) {
+      if (test()) return;
+      await sleep(100);
+    }
+    throw new Error(`never: ${what}; ${JSON.stringify(probeNow())}`);
+  };
+
+  await check("a connector shows what it asks for, then is added", async () => {
+    await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
+    await openConnectors();
+    await dialog.getByText("Add one from its folder").waitFor();
+    writeFileSync(picked, probe);
+    await dialog.getByRole("button", { name: "Add connector…" }).click();
+    const ask = page.getByRole("dialog", { name: "Add Probe?" });
+    await ask.getByText("Create and change work items").waitFor();
+    await shoot(page, "connector-add");
+    // Esc goes back to the list, and nothing was added.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor();
+    expect(ob(store, "connector", "list").length === 0, "added before it was agreed to");
+    await dialog.getByRole("button", { name: "Add connector…" }).click();
+    await ask.getByRole("button", { name: "Add connector" }).click();
+    await row.getByLabel("Title").waitFor();
+  });
+
+  await check("connector settings save, and refusals show", async () => {
+    expect(await row.getByRole("button", { name: "Run now" }).isDisabled(), "runs without its required settings");
+    await row.getByLabel("Title").fill("From the probe");
+    await row.getByLabel("Token").fill("s3cret");
+    await row.getByRole("button", { name: "Save" }).click();
+    await row.getByText("Saved", { exact: true }).waitFor();
+    await row.getByLabel("Count").fill("12");
+    await row.getByLabel("Count").press("Enter");
+    await row.getByRole("alert").waitFor();
+    await row.getByLabel("Count").fill("4");
+    await row.getByLabel("Count").press("Enter");
+    await row.getByRole("alert").waitFor({ state: "detached" });
+    await row.getByRole("button", { name: "Load choices" }).click();
+    await row.getByRole("button", { name: "Reload choices" }).waitFor();
+    await row.getByLabel("Repo").selectOption({ label: "o/r (public)" });
+    writeFileSync(picked, join(out, "main"));
+    await row.getByRole("button", { name: "Choose Folder" }).click();
+    await row.getByLabel("Loud").check();
+    await row.getByLabel("Statuses: from").fill("Open");
+    await row.getByLabel("Statuses: to").fill("To Do");
+    await row.getByRole("button", { name: "Add", exact: true }).click();
+    await row.getByRole("button", { name: "Remove Open" }).waitFor();
+    await row.getByRole("button", { name: "Validate" }).click();
+    await row.getByText("Signed in").waitFor();
+    const saved = JSON.parse(readFileSync(join(out, "main", "Connectors", "probe", ".openboard", "settings.json"), "utf8"));
+    const { title, count, repo, folder, loud, map } = saved.settings;
+    expect(title === "From the probe" && count === 4 && repo === "o/r" && folder === join(out, "main") && loud === true && map.Open === "To Do", JSON.stringify(saved));
+    expect(!JSON.stringify(saved).includes("s3cret"), "the secret is in the settings file");
+    await shoot(page, "connectors");
+  });
+
+  await check("a connector's schedule takes a cron line and refuses nonsense", async () => {
+    await row.getByLabel("How often").selectOption("custom");
+    await row.getByLabel("Schedule").fill("often");
+    await row.getByLabel("Schedule").press("Enter");
+    await row.getByRole("alert").waitFor();
+    await row.getByLabel("Schedule").fill("0 9 * * 1-5");
+    // Closing with the caret in the field still saves it.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await until("the cron line saved", () => JSON.stringify(probeNow()).includes("0 9 * * 1-5"));
+  });
+
+  await check("a project turns a connector on and sets its lane", async () => {
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    const settings = page.getByRole("dialog", { name: "Project settings" });
+    await settings.getByLabel("Use Probe for this project").check();
+    await settings.getByLabel("New items go to").selectOption("In Progress");
+    await settings.getByText("Probe itself is off").scrollIntoViewIfNeeded();
+    await shoot(page, "project-connectors");
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+  });
+
+  await check("a run asks its question over the window, and Decide later keeps it", async () => {
+    await openConnectors();
+    if (!(await row.getByLabel("Title").isVisible())) await row.getByRole("button", { name: /^.?.?Probe/ }).click();
+    await row.getByLabel("Turn on Probe").check();
+    await row.getByRole("button", { name: "Run now" }).click();
+    await until("the run ended", () => probeNow().last_run?.status?.startsWith("Added OB-"));
+    await dialog.getByRole("button", { name: "Done" }).click();
+    const question = page.getByRole("dialog", { name: "Send it?" });
+    await question.waitFor({ timeout: 5000 });
+    expect(await page.locator(".sidebar").evaluate((each) => each.scrollWidth <= each.clientWidth), "the sidebar scrolls sideways");
+    const look = await page.getByText("Connectors need a look").boundingBox();
+    expect(look.y + look.height <= (await page.evaluate(() => window.innerHeight)), "the connectors button is below the window's edge");
+    await shoot(page, "connector-question");
+    await question.getByRole("button", { name: "Decide later" }).click();
+    await sleep(2500);
+    expect(!(await question.isVisible()), "asked again after Decide later");
+    await page.getByRole("button", { name: "Connectors need a look" }).click();
+    await row.getByRole("button", { name: "Send", exact: true }).click();
+    await row.getByText("Send it?").first().waitFor({ state: "detached" });
+    expect(probeNow().last_run.status === "Sent", JSON.stringify(probeNow().last_run));
+  });
+
+  await check("a connector's item shows its outside link", async () => {
+    await page.keyboard.press("Escape");
+    const task = ob(store, "search", "From the probe").tasks?.[0] ?? ob(store, "tasks", "OB").find((each) => each.title === "From the probe");
+    expect(task?.lane === "In Progress", `the item: ${JSON.stringify(task)}`);
+    await page.locator(".card", { hasText: "From the probe" }).click();
+    await page.getByRole("button", { name: "Probe: o/r#24" }).click();
+    await waitOpened("url https://example.com/o/r/24");
+    await shoot(page, "outside-link");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("a running connector shows its progress and stops", async () => {
+    await openConnectors();
+    if (!(await row.getByLabel("Title").isVisible())) await row.getByRole("button", { name: /^.?.?Probe/ }).click();
+    await row.getByLabel("Title").fill("slow");
+    await row.getByLabel("Title").press("Enter");
+    await until("the title saved", () => JSON.stringify(probeNow()).includes('"slow"'));
+    await dialog.getByRole("button", { name: "Run all" }).click();
+    await row.getByText("Working slowly").waitFor();
+    await shoot(page, "connector-running");
+    await row.getByRole("button", { name: "Stop" }).click();
+    await row.getByText("Stopped.").first().waitFor({ timeout: 8000 });
+  });
+
+  await check("a connector's action takes a file, and its log masks the secret", async () => {
+    writeFileSync(picked, exchange);
+    await row.getByRole("button", { name: "Import File…" }).click();
+    await row.getByRole("status").getByText(`Imported ${exchange}`).waitFor();
+    await row.getByRole("button", { name: "More for Probe" }).click();
+    const menuBox = await row.getByRole("menu").boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    expect(menuBox.y >= dialogBox.y && menuBox.y + menuBox.height <= dialogBox.y + dialogBox.height, "the dialog cuts the menu off");
+    await shoot(page, "connector-menu");
+    await row.getByRole("menuitem", { name: "Show log" }).click();
+    const log = page.getByRole("dialog", { name: "Probe log" });
+    await log.getByText("token is ••••").waitFor();
+    expect(!(await log.innerText()).includes("s3cret"), "the log shows the secret");
+    await shoot(page, "connector-log");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("a connector is reset, then removed", async () => {
+    await row.getByRole("button", { name: "More for Probe" }).click();
+    await row.getByRole("menuitem", { name: "Reset…" }).click();
+    await page.getByRole("dialog", { name: "Reset Probe?" }).getByRole("button", { name: "Reset" }).click();
+    await row.getByText("Not saved").or(row.getByPlaceholder("Not saved")).first().waitFor();
+    expect((await row.getByLabel("Title").inputValue()) === "", "the title stayed");
+    await row.getByRole("button", { name: "More for Probe" }).click();
+    await row.getByRole("menuitem", { name: "Remove…" }).click();
+    await page.getByRole("dialog", { name: "Remove Probe?" }).getByRole("button", { name: "Remove" }).click();
+    await dialog.getByText("Add one from its folder").waitFor();
+    expect(ob(store, "connector", "list").length === 0, "still installed");
+    await dialog.getByRole("button", { name: "Done" }).click();
   });
 
   await check("export a project to a file", async () => {

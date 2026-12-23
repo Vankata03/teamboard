@@ -175,3 +175,114 @@ export interface CommandStatus {
   /** The same for Claude Code inside WSL; null outside Windows. */
   mcp_wsl: string | null;
 }
+
+// Connectors, as the core's hub answers (`core/src/connector/app.rs`).
+
+export interface ConnectorField {
+  key: string;
+  label: string;
+  /** `text`, `secret`, `url`, `number`, `toggle`, `choice`, `list`, `folder`, `file`, `duration`, `project`, `lane`, `label`, `module` or `mapping`. */
+  kind: string;
+  help: string;
+  link: string;
+  placeholder: string;
+  default_json: string | null;
+  required: boolean;
+  options: string[];
+  /** The name of a list the connector looks up (`options`), or empty. */
+  options_from: string;
+}
+
+export interface ConnectorValue {
+  key: string;
+  /** The saved value as JSON text; never a secret's. */
+  value_json: string | null;
+  secret_saved: boolean;
+}
+
+export interface ConnectorAction {
+  id: string;
+  label: string;
+  input: "" | "file" | "folder";
+}
+
+export interface ConnectorPermission {
+  name: string;
+  means: string;
+  is_new: boolean;
+}
+
+export interface ConnectorQuestion {
+  title: string;
+  message: string;
+  choices: { action: string; label: string; destructive: boolean }[];
+}
+
+export interface ConnectorInfo {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  homepage: string;
+  mode: "schedule" | "always" | "on-change" | "manual";
+  /** How often it runs here, and the fastest its manifest allows (`schedule` only). */
+  every: string;
+  fastest: string;
+  fastest_seconds: number;
+  next_run: number | null;
+  enabled: boolean;
+  permissions: ConnectorPermission[];
+  check: boolean;
+  on_remove: boolean;
+  settings: ConnectorField[];
+  project_settings: ConnectorField[];
+  values: ConnectorValue[];
+  actions: ConnectorAction[];
+  /** Labels of required settings still empty. */
+  missing: string[];
+  /** Ids of the projects it's on for. */
+  projects: string[];
+  last_run: { ended_at: number; status: string; error: string; setting: string } | null;
+  running: boolean;
+  live_status: string;
+  progress: number | null;
+  /** Why it needs a look, or empty. */
+  attention: string;
+  question: ConnectorQuestion | null;
+  folder: string;
+}
+
+export interface ConnectorProject {
+  enabled: boolean;
+  values: ConnectorValue[];
+}
+
+/** What adding a folder would do. */
+export interface ConnectorProposal {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  homepage: string;
+  installed_version: string | null;
+  permissions: ConnectorPermission[];
+}
+
+export interface ConnectorAnswer {
+  ok: boolean;
+  message: string;
+  setting: string;
+}
+
+export interface ConnectorOption {
+  value: string;
+  label: string;
+}
+
+/** An item outside OpenBoard a connector tied a work item to. */
+export interface OutsideLink {
+  id: string;
+  connector: string;
+  outside_id: string;
+  url: string;
+}

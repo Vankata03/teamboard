@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { CommandStatus, ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -79,6 +79,8 @@ export interface Backend {
   /** `target` is a work item id for `blocks` and `relates`, a URL or path for `evidence`. */
   createItemLink(sourceId: string, kind: LinkKind, target: string): Promise<ItemLink>;
   deleteItemLink(id: string): Promise<void>;
+  /** The items outside OpenBoard that connectors tied it to. */
+  outsideLinks(taskId: string): Promise<OutsideLink[]>;
   /** Items in the project an unfinished item blocks. */
   blockedTaskIds(projectId: string): Promise<string[]>;
 }
@@ -115,6 +117,37 @@ export interface CommandLine {
   setInstalled(on: boolean): Promise<void>;
 }
 
+/**
+ * Connectors: programs on this computer that tie the open workspace to something else
+ * (`CONNECTORS.md`). The desktop app runs them; the browser client has none.
+ */
+export interface Connectors {
+  /** Starts them when no other process runs them. `generation` moves when anything about them changed. */
+  poll(): Promise<{ runs: boolean; generation: number }>;
+  list(): Promise<ConnectorInfo[]>;
+  /** One as a project has it. */
+  project(id: string, projectId: string): Promise<ConnectorProject>;
+  /** What adding the connector in `folder` would do, to show before asking. */
+  inspect(folder: string): Promise<ConnectorProposal>;
+  add(folder: string): Promise<ConnectorInfo>;
+  /** Removes or resets it; the answer is what went wrong tidying up outside, or empty. */
+  remove(id: string): Promise<string>;
+  reset(id: string): Promise<string>;
+  /** `valueJson` null clears the setting. */
+  setValue(id: string, key: string, valueJson: string | null, projectId: string | null): Promise<void>;
+  setEnabled(id: string, enabled: boolean, projectId: string | null): Promise<void>;
+  /** A duration or a cron line; null goes back to its own pace. */
+  setEvery(id: string, every: string | null): Promise<void>;
+  runNow(id: string): Promise<void>;
+  stopRun(id: string): Promise<void>;
+  check(id: string): Promise<ConnectorAnswer>;
+  options(id: string, name: string): Promise<ConnectorOption[]>;
+  runAction(id: string, action: string, input: string | null): Promise<ConnectorAnswer>;
+  log(id: string): Promise<string>;
+  /** Asks for a file or folder; null when cancelled. */
+  pickPath(folder: boolean, current: string | null): Promise<string | null>;
+}
+
 /** True for links the app opens in the browser or mail program; anything else is a path. */
 export function isWebLink(text: string): boolean {
   return /^(https?:\/\/|mailto:)\S/i.test(text.trim());
@@ -138,11 +171,15 @@ async function command<T>(name: string, args: Record<string, unknown>): Promise<
   }
 }
 
+async function bridge<T>(name: "store_call" | "connector_call", method: string, args: Record<string, unknown>): Promise<T> {
+  const answer = await command<Answer>(name, { method, args });
+  if ("error" in answer) throw new StoreError(answer.error.kind, answer.error.message);
+  return answer.ok as T;
+}
+
 export class TauriBackend implements Backend {
-  private async call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-    const answer = await command<Answer>("store_call", { method, args });
-    if ("error" in answer) throw new StoreError(answer.error.kind, answer.error.message);
-    return answer.ok as T;
+  private call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    return bridge<T>("store_call", method, args);
   }
 
   dataVersion() {
@@ -301,6 +338,9 @@ export class TauriBackend implements Backend {
   async deleteItemLink(id: string) {
     await this.call("delete_item_link", { id });
   }
+  outsideLinks(taskId: string) {
+    return this.call<OutsideLink[]>("outside_links", { task_id: taskId, connector: null });
+  }
   blockedTaskIds(projectId: string) {
     return this.call<string[]>("blocked_task_ids", { project_id: projectId });
   }
@@ -333,6 +373,64 @@ export class TauriWorkspaces implements Workspaces {
   }
   open(id: string) {
     return command<Workspace>("workspace_open", { id });
+  }
+}
+
+export class TauriConnectors implements Connectors {
+  private call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    return bridge<T>("connector_call", method, args);
+  }
+
+  poll() {
+    return this.call<{ runs: boolean; generation: number }>("poll");
+  }
+  list() {
+    return this.call<ConnectorInfo[]>("list");
+  }
+  project(id: string, projectId: string) {
+    return this.call<ConnectorProject>("project", { id, project_id: projectId });
+  }
+  inspect(folder: string) {
+    return this.call<ConnectorProposal>("inspect", { folder });
+  }
+  add(folder: string) {
+    return this.call<ConnectorInfo>("add", { folder });
+  }
+  remove(id: string) {
+    return this.call<string>("remove", { id });
+  }
+  reset(id: string) {
+    return this.call<string>("reset", { id });
+  }
+  setValue(id: string, key: string, valueJson: string | null, projectId: string | null) {
+    return this.call<void>("set_value", { id, key, value_json: valueJson, project_id: projectId });
+  }
+  setEnabled(id: string, enabled: boolean, projectId: string | null) {
+    return this.call<void>("set_enabled", { id, enabled, project_id: projectId });
+  }
+  setEvery(id: string, every: string | null) {
+    return this.call<void>("set_every", { id, every });
+  }
+  runNow(id: string) {
+    return this.call<void>("run_now", { id });
+  }
+  stopRun(id: string) {
+    return this.call<void>("stop_run", { id });
+  }
+  check(id: string) {
+    return this.call<ConnectorAnswer>("check", { id });
+  }
+  options(id: string, name: string) {
+    return this.call<ConnectorOption[]>("options", { id, name });
+  }
+  runAction(id: string, action: string, input: string | null) {
+    return this.call<ConnectorAnswer>("run_action", { id, action, input });
+  }
+  log(id: string) {
+    return this.call<string>("log", { id });
+  }
+  pickPath(folder: boolean, current: string | null) {
+    return command<string | null>("pick_path", { folder, current });
   }
 }
 

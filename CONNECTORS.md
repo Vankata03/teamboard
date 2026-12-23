@@ -210,7 +210,9 @@ openboard connector add FOLDER --yes    # copies it into the connectors folder
 ```
 
 Connectors live beside the store: `~/Library/Application Support/OpenBoard/Connectors/` on a Mac,
-`~/.local/share/OpenBoard/connectors/` on Linux, `%APPDATA%\OpenBoard\Connectors\` on Windows. Adding
+`~/.local/share/OpenBoard/connectors/` on Linux, `%APPDATA%\OpenBoard\Connectors\` on Windows. A
+workspace added in the app has a folder of its own, so its connectors, settings and secrets are
+separate. Adding
 a folder whose id is already there updates it: settings and secrets stay, and new permissions are
 asked for. On a Mac the quarantine flag is cleared after you confirm; sign and notarize what you
 ship. Links inside the folder, and a program outside it, are refused.

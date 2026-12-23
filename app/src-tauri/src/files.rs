@@ -37,6 +37,21 @@ pub fn open_path(app: &AppHandle) -> Option<PathBuf> {
         .and_then(|path| path.into_path().ok())
 }
 
+/// The file or folder the user chose, or `None` when they cancelled; the dialog opens at `current`.
+/// `OPENBOARD_TEST_PICK` names a text file holding the path to answer instead.
+pub fn pick_path(app: &AppHandle, folder: bool, current: Option<&Path>) -> Option<PathBuf> {
+    if let Some(answer) = std::env::var_os("OPENBOARD_TEST_PICK").filter(|value| !value.is_empty()) {
+        return std::fs::read_to_string(answer).ok().map(|path| PathBuf::from(path.trim()));
+    }
+    let mut dialog = app.dialog().file();
+    let start = current.and_then(|path| if folder { Some(path) } else { path.parent() });
+    if let Some(start) = start.filter(|path| path.is_dir()) {
+        dialog = dialog.set_directory(start);
+    }
+    let picked = if folder { dialog.blocking_pick_folder() } else { dialog.blocking_pick_file() };
+    picked.and_then(|path| path.into_path().ok())
+}
+
 fn test_file() -> Option<PathBuf> {
     std::env::var_os("OPENBOARD_TEST_FILE").filter(|value| !value.is_empty()).map(PathBuf::from)
 }

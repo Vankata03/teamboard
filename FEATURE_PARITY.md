@@ -32,16 +32,16 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 65 | 33 | 23 | 121 |
+| Tauri | 73 | 32 | 16 | 121 |
 
 Headline gaps:
 
-- **macOS** is the most complete GUI (only one with connector management, commit details,
-  read-only outside-link chips), but like Linux it has **no internal task links in the
+- **macOS** is the most complete native GUI (the only one of the three with connector management,
+  commit details, read-only outside-link chips), but like Linux it has **no internal task links in the
   GUI** — Windows has them fully, and the core/UniFFI bridge exposes them unused.
 - **Windows** matches macOS on everyday features but is capped by its bridge and wrapper:
   `core/src/ffi.rs` has no `project_repository`, `set_project_repository`,
-  `commit_details`, or `resolve_commit`, and no connector hub (that is UniFFI-only); the
+  `commit_details`, or `resolve_commit`, and no connector hub (only UniFFI and the Tauri app reach it); the
   C# wrapper (`ProjectStore.cs`) skips 10 more dispatched methods (including
   `save_project_settings`, the only FFI path that can set a repository) — so no connectors
   UI, no outside links, no commit/repository UI, no history restore in the GUI.
@@ -93,7 +93,7 @@ Headline gaps:
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
 | Kanban board with backlog-first column toggle | ✅ lanes 240–300pt, shrink to 240 before scrolling | ✅ width clamped 240–380 | ✅ 304px columns | ✅ backlog first; Display menu shows or hides it |
-| Board cards: type/id/title/property chips | ✅ priority, ≤2 labels or "N labels", module, due, agent | ✅ same (priority as an icon in the ID row) + blocked chip (board only) | ◐ every label as its own chip (no ≤2 / "N labels" cap); labels and module only on the current project's board; no blocked chip | ◐ type, priority, ≤2 labels or "N labels", module, due (overdue in red), agent; no blocked chip |
+| Board cards: type/id/title/property chips | ✅ priority, ≤2 labels or "N labels", module, due, agent | ✅ same (priority as an icon in the ID row) + blocked chip (board only) | ◐ every label as its own chip (no ≤2 / "N labels" cap); labels and module only on the current project's board; no blocked chip | ✅ type, priority, ≤2 labels or "N labels", module, due (overdue in red), agent, blocked chip |
 | Card density Comfortable/Compact | ✅ | ✅ | ✅ | ✅ Display menu |
 | Click card selects; click title again renames inline | ✅ board; in List, double-click the title renames | ◐ board only; in List, double-click opens the edit sheet | ◐ click selects; no inline rename (panel title only) | ❌ |
 | Drag card between lanes / reorder in lane | ✅ live lifted overlay, glides into slot | ✅ ghost card, 185ms landing glide | ◐ GTK system drag, snapshot icon, hovered column tinted; no insertion indicator or reflow | ✅ dnd-kit; checked by the end-to-end run (`app/tests/e2e.mjs`) |
@@ -114,7 +114,7 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Inspector panel with Details/History tabs | ✅ 330pt right-side panel, Board tab (Kanban or List) | ✅ 356px column, Board tab (Kanban or List) | ✅ 360px column beside the page | ◐ Details and History tabs; no full edit sheet |
+| Inspector panel with Details/History tabs | ✅ 330pt right-side panel, Board tab (Kanban or List) | ✅ 356px column, Board tab (Kanban or List) | ✅ 360px column beside the page | ✅ Details and History tabs beside the page |
 | Expand panel to full edit sheet (⌘O) | ✅ | ✅ Ctrl+O | ❌ no expand sheet anywhere | ✅ Expand button, Ctrl+O |
 | Title/notes autosave with dirty indicator | ✅ 2s pause, Return, blur, or ✓ | ✅ 2s pause, ✓ buttons, Return, blur | ◐ Return or focus-leave only (title, notes, due); no ✓, no timer | ◐ 2 s pause, Return, leaving the field; no dirty indicator |
 | Status/Type/Priority/Module editing in panel | ✅ status moves task to top of lane | ✅ status moves task to top of lane | ✅ status moves task to end of lane | ✅ status moves task to top of lane |
@@ -164,7 +164,7 @@ Headline gaps:
 |---|---|---|---|---|
 | Cross-project search: projects, tasks, modules | ✅ core-ranked; 40 tasks, ≤8 projects, ≤8 modules | ✅ core-ranked; 40 tasks, ≤8 projects, ≤8 modules | ◐ core `search`; 12 tasks, ≤8 projects, ≤8 modules; list doesn't scroll | ✅ projects, work items, modules (core search) |
 | Settings reachable from palette | ✅ opens pane, scrolls, highlights row | ✅ opens pane and highlights the card | ❌ settings are not searchable | ◐ a Settings command opens the dialog; single settings aren't searchable |
-| Palette command breadth | ✅ ~28 command builders (navigation, project, tab, layout, swimlanes, task actions, connectors), expanded per project/lane; no import/export | ✅ same set minus connector and Swimlanes commands (25 builders); no import/export | ◐ 9 hardcoded commands (new item/project, home, Kanban, List, sidebar, settings, export, import), matched by title substring, no keywords | ◐ 19 commands |
+| Palette command breadth | ✅ ~28 command builders (navigation, project, tab, layout, swimlanes, task actions, connectors), expanded per project/lane; no import/export | ✅ same set minus connector and Swimlanes commands (25 builders); no import/export | ◐ 9 hardcoded commands (new item/project, home, Kanban, List, sidebar, settings, export, import), matched by title substring, no keywords | ◐ 23 commands; no swimlanes, and task actions only to release an item |
 | Labels as search results | ❌ (label names are match fields, not results) | ❌ | ❌ | ❌ |
 | Empty-query project switcher | ✅ all projects + 2 new commands | ✅ all projects + 2 new commands | ❌ only the 9 commands; results appear on typing, above the commands | ✅ empty query lists the projects |
 
@@ -174,7 +174,7 @@ Headline gaps:
 |---|---|---|---|---|
 | Internal links blocks/relates/evidence in GUI | ✅ Add Link sheet (⌘L), Links section, badges, open target, http evidence, remove | ✅ Add Link dialog (Ctrl+L), badges, open target, launch http evidence, remove | ❌ CLI (`link`/`unlink`) | ✅ Links section in the panel: add (blocks, blocked by, relates, evidence) with targets searched in any project, remove; a click opens the item in its project, web evidence in the browser, a path in its folder; ⌘L / Ctrl+L opens Add link for the selected item |
 | Blocked chip on board (unfinished blocker) | ✅ board cards only | ✅ board cards only | ❌ | ✅ board cards only |
-| Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ❌ |
+| Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ◐ read-only links; click opens the URL (disabled without one); no copy ID/URL |
 | Outside links create/disconnect in GUI | ❌ CLI/connector only | ❌ CLI only | ❌ CLI only | ❌ |
 | Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ◐ panel and sheet field resolve a prefix; chip copies the full hash; unlink; commit date always shown (no Show/Hide) |
 | Commit details (full `git show`, open on GitHub/GitNav) | ✅ local sheet + external destinations (setting), Open Commit ⌥⌘O | ❌ | ❌ | ❌ |
@@ -215,18 +215,18 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Connector management GUI (install, fields, secrets, permissions, schedule, test, actions, log, run/stop, reset) | ✅ Settings › Connectors, full manifest-field rendering | ❌ CLI (`bin\openboard.exe connector …`) | ❌ CLI (`openboard connector …`) | ❌ |
-| Per-project connector enable + settings | ✅ in Project Settings | ❌ CLI (`connector enable/set … --project`) | ❌ CLI (`connector enable/set … --project`) | ❌ |
-| Scheduler runs while the app is open | ✅ in-process hub, 1s generation poll | ❌ run `connector serve` separately | ❌ run `connector serve` separately | ❌ |
-| Attention indicator outside Settings | ✅ puzzle button appears in the bottom bar while a connector needs attention | ❌ | ❌ | ❌ |
-| Run All Connectors from menu/palette | ✅ ⌥⌘R | ❌ CLI (`connector run ID` each, or `connector serve`) | ❌ CLI (`connector run ID` each, or `connector serve`) | ❌ |
-| Connector questions (e.g. S3 Sync's Send or Discard after rejoining) | ✅ dialog over the window with Decide Later, and on the connector's row | ❌ CLI (`connector run ID` prints it; `--action` answers) | ❌ CLI (`connector run ID` prints it; `--action` answers) | ❌ |
+| Connector management GUI (install, fields, secrets, permissions, schedule, test, actions, log, run/stop, reset) | ✅ Settings › Connectors, full manifest-field rendering | ❌ CLI (`bin\openboard.exe connector …`) | ❌ CLI (`openboard connector …`) | ✅ Connectors dialog (Settings, menu bar, ⌘K): every manifest field type, secrets, permissions, schedule, test, actions, log, run/stop, reset, remove; checked by the end-to-end run on Windows only |
+| Per-project connector enable + settings | ✅ in Project Settings | ❌ CLI (`connector enable/set … --project`) | ❌ CLI (`connector enable/set … --project`) | ✅ in Project Settings, saved as you change them |
+| Scheduler runs while the app is open | ✅ in-process hub, 1s generation poll | ❌ run `connector serve` separately | ❌ run `connector serve` separately | ✅ in-process hub, polled every second; it stops when the app quits or the workspace changes |
+| Attention indicator outside Settings | ✅ puzzle button appears in the bottom bar while a connector needs attention | ❌ | ❌ | ✅ "Connectors need a look" button at the bottom of the sidebar (hidden with it) |
+| Run All Connectors from menu/palette | ✅ ⌥⌘R | ❌ CLI (`connector run ID` each, or `connector serve`) | ❌ CLI (`connector run ID` each, or `connector serve`) | ✅ menu bar and palette, ⌥⌘R / Ctrl+Alt+Shift+R |
+| Connector questions (e.g. S3 Sync's Send or Discard after rejoining) | ✅ dialog over the window with Decide Later, and on the connector's row | ❌ CLI (`connector run ID` prints it; `--action` answers) | ❌ CLI (`connector run ID` prints it; `--action` answers) | ✅ dialog over the window with Decide later, and on the connector's row |
 
 ## 12. Keyboard, menus, platform & agent entry points
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon, Open Commit, Run All Connectors, Show Connectors; checked on Windows only |
+| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon and Open Commit; checked on Windows only |
 | Keyboard Shortcuts help | ❌ | ✅ Ctrl+/ dialog renders the command table | ❌ | ✅ Ctrl+/ (⌘/) dialog |
 | Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ◐ menu items and keys come from one table, so they can't drift; 3 menu items have none (Show Backups, Archived Work Items, Delete Project); Delete Work Item is the Delete key; context-menu actions show only Mark done's |
 | Live reload when CLI/agent writes externally | ✅ 1s `data_version` poll; skips during a drag, inline rename, or New Project form; panel merges edits | ✅ same poll, same skips; panel protects unsaved text | ◐ 1s poll, never pauses; each reload rebuilds page and sidebar, dropping half-typed inline entries, open popovers, and a drag in flight | ✅ polls `data_version` once a second |
@@ -274,7 +274,7 @@ binary on all three platforms, and the GUIs above simply don't expose them.
     `save_project_settings`, `suggest_project_key`, `rename_project`, repository and commit.
 - **FFI gaps:** the dispatch lacks `project_repository`, `set_project_repository`,
   `commit_details`, and `resolve_commit`, and the connector hub (`connector/app.rs`) is
-  UniFFI-only. Windows could set a repository through `save_project_settings` and set or
+  outside the C ABI (UniFFI and the Tauri app reach it). Windows could set a repository through `save_project_settings` and set or
   clear a commit id through `update_task` (C# `TaskItem` lacks the field; an omitted
   `commit_id` keeps the stored one, so Windows edits never drop a commit), but reading the
   repository path, commit details, and connectors need an ABI addition.

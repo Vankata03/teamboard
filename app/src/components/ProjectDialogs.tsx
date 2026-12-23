@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Module } from "../backend/types";
 import { backend, useModel } from "../model";
+import { ProjectConnectors } from "./ProjectConnectors";
 import { Modal } from "./Dialogs";
 
 const COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
@@ -96,6 +97,7 @@ export function ProjectSettingsDialog() {
         <input value={repository} placeholder="C:\path\to\working\tree" onChange={(event) => setRepository(event.target.value)} />
         <small>A local working tree, so commit IDs on work items resolve. Kept on this computer only.</small>
       </label>
+      <ProjectConnectors projectId={project.id} />
       {error && <div className="error">{error}</div>}
       <div className="dialog-buttons">
         <button className="button" onClick={() => present(null)}>

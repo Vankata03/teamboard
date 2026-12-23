@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface MenuItem {
   label: string;
@@ -55,8 +55,20 @@ function MenuItems({ items, close }: { items: (MenuItem | null)[]; close(): void
 /** A button that opens a list of actions. */
 export function Menu({ label, title, items }: { label: string; title: string; items: (MenuItem | null)[] }) {
   const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
+
+  // Opens upward when the window, or the dialog it is in (which scrolls), would cut it off.
+  useLayoutEffect(() => {
+    if (!open || !root.current || !list.current) return;
+    const dialog = root.current.closest(".dialog")?.getBoundingClientRect();
+    const button = root.current.getBoundingClientRect();
+    const height = list.current.offsetHeight + 8;
+    const below = (dialog?.bottom ?? window.innerHeight) - button.bottom;
+    setUp(below < height && button.top - (dialog?.top ?? 0) >= height);
+  }, [open]);
 
   return (
     <div className="menu" ref={root}>
@@ -64,7 +76,7 @@ export function Menu({ label, title, items }: { label: string; title: string; it
         {label}
       </button>
       {open && (
-        <div className="menu-list" role="menu">
+        <div ref={list} className={`menu-list${up ? " up" : ""}`} role="menu">
           <MenuItems items={items} close={() => setOpen(false)} />
         </div>
       )}

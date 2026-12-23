@@ -70,14 +70,15 @@ impl Registry {
     }
 
     /// Adds a new local workspace and returns its id. Its store is the default store while that's
-    /// still free, otherwise a file of its own under `Workspaces/`, named after the id.
+    /// still free, otherwise a file in a folder of its own, `Workspaces/<id>/`: connectors and
+    /// backups live beside the store, and two workspaces must not share either.
     pub fn add_local(&mut self, folder: &Path, default_store: &Path, name: &str) -> String {
         let id = new_id();
         let taken = self.workspaces.iter().any(|workspace| workspace.path == default_store);
         let path = if !taken && !default_store.exists() {
             default_store.to_path_buf()
         } else {
-            folder.join("Workspaces").join(format!("{id}.sqlite"))
+            folder.join("Workspaces").join(&id).join("OpenBoard.sqlite")
         };
         self.push(id.clone(), name, path);
         id
@@ -140,7 +141,10 @@ mod tests {
         let first = registry.add_local(&dir, &store, "Personal");
         assert_eq!(registry.get(&first).unwrap().path, store);
         let second = registry.add_local(&dir, &store, "Side");
-        assert_eq!(registry.get(&second).unwrap().path, dir.join("Workspaces").join(format!("{second}.sqlite")));
+        assert_eq!(registry.get(&second).unwrap().path, dir.join("Workspaces").join(&second).join("OpenBoard.sqlite"));
+        let third = registry.add_local(&dir, &store, "Other");
+        let folder = |id: &str| registry.get(id).unwrap().path.parent().unwrap().to_path_buf();
+        assert_ne!(folder(&second), folder(&third), "each has its own connectors and backups");
     }
 
     #[test]

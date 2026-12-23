@@ -5,6 +5,7 @@ import { NewTaskSheet } from "./components/NewTaskSheet";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
 import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { ConnectorQuestionDialog, ConnectorsDialog } from "./components/ConnectorsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { SidebarSections } from "./components/SidebarSections";
@@ -57,6 +58,7 @@ export default function App() {
 
   const project = home ? undefined : projects.find((p) => p.id === projectId);
   const selected = tasks.find((task) => task.id === selectedId);
+  const attention = model.connectors.filter((connector) => connector.attention && !connector.running);
   const current = workspaces.workspaces.find((w) => w.id === workspaces.current);
   const shown = visibleTasks(tasks, lanes, filters, display);
   const boardLanes = display.backlog ? lanes : lanes.filter((lane) => lane.status !== "backlog");
@@ -106,6 +108,11 @@ export default function App() {
           <button className="button small" title={`Hide the sidebar (${MOD}S)`} onClick={model.toggleSidebar}>
             Hide
           </button>
+          {attention.length > 0 && (
+            <button className="button small connector-attention" title={attention.map((each) => `${each.name}: ${each.attention}`).join("\n")} onClick={() => model.present({ kind: "connectors" })}>
+              Connectors need a look
+            </button>
+          )}
         </div>
       </nav>
       {!sidebarHidden && <SidebarHandle />}
@@ -201,6 +208,8 @@ export default function App() {
       {presentation?.kind === "manageProjects" && <ManageProjectsDialog />}
       {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
       {presentation?.kind === "settings" && <SettingsDialog />}
+      {presentation?.kind === "connectors" && <ConnectorsDialog id={presentation.id} />}
+      {presentation?.kind === "connectorQuestion" && <ConnectorQuestionDialog key={presentation.id} id={presentation.id} />}
       {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
       {presentation?.kind === "editTask" && tasks.some((task) => task.id === presentation.taskId) && (
         <NewTaskSheet key={presentation.taskId} task={tasks.find((task) => task.id === presentation.taskId)} />

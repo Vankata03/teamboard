@@ -22,6 +22,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::connector::app::ConnectorHub;
 use crate::error::CoreError;
 use crate::model::{
     AgentSession, Cycle, LinkKind, Module, NewProject, PinKind, Project, SwimlaneMove, TaskItem, TaskLabel, TaskStatus,
@@ -138,7 +139,18 @@ pub extern "C" fn ob_guide() -> *mut c_char {
 
 /// Runs `method` on `store`: the same answer [`ob_store_call`] returns, as a value.
 pub fn call(store: &Arc<ProjectStore>, method: &str, arguments: &Value) -> Value {
-    match dispatch(store, method, arguments) {
+    answer(dispatch(store, method, arguments))
+}
+
+/// Runs `method` on the open store's connectors, answering like [`call`]. Setting values cross as
+/// JSON text (`value_json`). `check`, `options`, `run_action`, `remove` and `reset` wait for the
+/// connector's program: call them off the main thread.
+pub fn connector_call(hub: &ConnectorHub, method: &str, arguments: &Value) -> Value {
+    answer(connector_dispatch(hub, method, arguments))
+}
+
+fn answer(result: Result<Result<Value, CoreError>, String>) -> Value {
+    match result {
         Ok(Ok(value)) => json!({ "ok": value }),
         Ok(Err(error)) => {
             let kind = match &error {
@@ -286,6 +298,35 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
     })
 }
 
+fn connector_dispatch(hub: &ConnectorHub, method: &str, args: &Value) -> Result<Result<Value, CoreError>, String> {
+    let a = Args(args);
+    Ok(match method {
+        // Also starts them when no other process runs them (or the one that did has ended).
+        "poll" => Ok(json!({ "runs": hub.start(), "generation": hub.generation() })),
+        "list" => to_json(hub.list()),
+        "project" => to_json(hub.project(a.get("id")?, a.get("project_id")?)),
+        "inspect" => to_json(hub.inspect(a.get("folder")?)),
+        "add" => to_json(hub.add(a.get("folder")?)),
+        "remove" => to_json(hub.remove(a.get("id")?)),
+        "reset" => to_json(hub.reset(a.get("id")?)),
+        "set_value" => {
+            to_json(hub.set_value(a.get("id")?, a.get("key")?, a.optional("value_json")?, a.optional("project_id")?))
+        }
+        "set_enabled" => to_json(hub.set_enabled(a.get("id")?, a.get("enabled")?, a.optional("project_id")?)),
+        "set_every" => to_json(hub.set_every(a.get("id")?, a.optional("every")?)),
+        "run_now" => to_json(hub.run_now(a.get("id")?)),
+        "stop_run" => {
+            hub.stop_run(a.get("id")?);
+            Ok(Value::Null)
+        }
+        "check" => to_json(hub.check(a.get("id")?)),
+        "options" => to_json(hub.options(a.get("id")?, a.get("name")?)),
+        "run_action" => to_json(hub.run_action(a.get("id")?, a.get("action")?, a.optional("input")?)),
+        "log" => to_json(hub.log(a.get("id")?)),
+        _ => return Err(format!("Unknown connector method '{method}'.")),
+    })
+}
+
 struct Args<'a>(&'a Value);
 
 impl Args<'_> {
@@ -353,6 +394,75 @@ mod tests {
     fn ok(answer: Value) -> Value {
         assert!(answer.get("error").is_none(), "unexpected error: {answer}");
         answer["ok"].clone()
+    }
+
+    #[test]
+    fn connectors_are_added_set_up_and_run_with_json() {
+        let dir = std::env::temp_dir().join(format!("openboard-bridge-{}", uuid::Uuid::new_v4()));
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        // A program per platform: it says how it was called, and `action wait` runs until stopped.
+        let manifest = json!({
+            "id": "echo", "name": "Echo", "version": "1.0.0",
+            "run": { "macos": "run.sh", "linux": "run.sh", "windows": "run.cmd" },
+            "mode": "manual", "permissions": ["read"], "check": true, "contract": 1,
+            "settings": [{ "key": "size", "label": "Size", "type": "number", "required": true, "max": 9 }],
+            "project_settings": [{ "key": "lane", "label": "Lane", "type": "lane" }]
+        });
+        std::fs::write(source.join("connector.json"), manifest.to_string()).unwrap();
+        std::fs::write(
+            source.join("run.cmd"),
+            "@echo off\r\nif %1==check (echo {\"ok\": true, \"message\": \"Hello\"}& exit /b 0)\r\necho {\"status\": \"Ran\"}\r\n",
+        )
+        .unwrap();
+        let script = source.join("run.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\ncase $1 in check) echo '{\"ok\": true, \"message\": \"Hello\"}' ;; *) echo '{\"status\": \"Ran\"}' ;; esac\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let path = dir.join("store.sqlite").to_string_lossy().into_owned();
+        let store = ProjectStore::open(path.clone()).unwrap();
+        let project = store.create_project("Web".into()).unwrap();
+        let hub = ConnectorHub::new(store, path);
+        let ask = |method: &str, args: Value| connector_call(&hub, method, &args);
+
+        assert_eq!(ok(ask("list", Value::Null)), json!([]));
+        let found = ok(ask("inspect", json!({ "folder": source })));
+        assert_eq!((&found["name"], &found["installed_version"]), (&json!("Echo"), &Value::Null));
+        assert_eq!(ok(ask("add", json!({ "folder": source })))["missing"], json!(["Size"]));
+        assert_eq!(ask("run_now", json!({ "id": "echo" }))["error"]["kind"], "invalid_input");
+        let size = |text: &str| ask("set_value", json!({ "id": "echo", "key": "size", "value_json": text }));
+        assert_eq!(size("12")["error"]["kind"], "invalid_input");
+        ok(size("3"));
+        ok(ask("set_enabled", json!({ "id": "echo", "enabled": true, "project_id": project.id })));
+        assert_eq!(ok(ask("project", json!({ "id": "echo", "project_id": project.id })))["enabled"], true);
+        assert_eq!(ok(ask("check", json!({ "id": "echo" }))), json!({ "ok": true, "message": "Hello", "setting": "" }));
+
+        let before = ok(ask("poll", Value::Null));
+        assert_eq!(before["runs"], true);
+        ok(ask("run_now", json!({ "id": "echo" })));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let ran = loop {
+            let info = ok(ask("list", Value::Null))[0].clone();
+            if info["last_run"]["status"] == "Ran" && info["running"] == false {
+                break info;
+            }
+            assert!(std::time::Instant::now() < deadline, "the run never ended: {info}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(ran["values"][0]["value_json"], "3.0");
+        assert!(ok(ask("poll", Value::Null))["generation"].as_u64() > before["generation"].as_u64());
+        assert!(ok(ask("log", json!({ "id": "echo" }))).as_str().unwrap().contains("--- exit 0 ---"));
+        assert_eq!(ok(ask("remove", json!({ "id": "echo" }))), "");
+        assert_eq!(ok(ask("list", Value::Null)), json!([]));
+        assert_eq!(ask("nope", Value::Null)["error"]["kind"], "bad_call");
+        hub.stop();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

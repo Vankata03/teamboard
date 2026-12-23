@@ -142,7 +142,9 @@ impl Connectors {
         log.line(&format!("--- {} {} ({}) ---", format_time(crate::db::now_millis()), call.name(), manifest.version));
 
         let started_at = crate::db::now_millis();
-        let spawned = Command::new(&program)
+        let mut command = Command::new(&program);
+        hide_console(&mut command);
+        let spawned = command
             .args(call.words())
             .current_dir(&installed.folder)
             .env("OPENBOARD", &setting.helper)
@@ -215,7 +217,7 @@ impl Connectors {
                     stopped = Some("Took too long and was stopped.");
                 }
                 if stopped.is_some() {
-                    let _ = child.kill();
+                    kill(&mut child);
                 }
             }
             if exited_at.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
@@ -278,6 +280,33 @@ impl Connectors {
         // Start at a whole line.
         Ok(if from > 0 { tail.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or(tail) } else { tail })
     }
+}
+
+/// A console program started by an app with no console would open a window of its own on every run.
+fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+/// Stops the program. On Windows, with what it started: a connector is often a `.cmd` file that
+/// starts an interpreter, and ending only the `.cmd` would leave that running.
+fn kill(child: &mut std::process::Child) {
+    if cfg!(windows) {
+        let mut tree = Command::new("taskkill");
+        hide_console(&mut tree);
+        let _ = tree
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 fn read_message(message: &Value, outcome: &mut Outcome) {
@@ -393,6 +422,38 @@ mod command_tests {
         std::fs::write(&helper, "").unwrap();
         assert_eq!(command_beside(&app), Some(helper));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::connector::tests::fixture;
+
+    #[test]
+    fn stopping_a_cmd_connector_ends_what_it_started() {
+        let manifest = serde_json::json!({
+            "id": "slow", "name": "Slow", "version": "1.0.0", "run": { "windows": "bin/run" },
+            "mode": "manual", "permissions": ["read"], "contract": 1
+        });
+        let (source, connectors) = fixture(manifest, "");
+        // The interpreter would write `late.txt` four seconds in; stopped after one, it never does.
+        std::fs::remove_file(source.join("bin/run")).unwrap();
+        std::fs::write(
+            source.join("bin/run.cmd"),
+            "@echo off\r\npowershell -NoProfile -Command \"Start-Sleep 4; Set-Content '%~dp0late.txt' x\"\r\n",
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(source.join("connector.json")).unwrap().replace("bin/run", "bin/run.cmd");
+        std::fs::write(source.join("connector.json"), text).unwrap();
+        let installed = connectors.add(&source).unwrap();
+        let setting = Setting { helper: PathBuf::new(), store_path: String::new(), projects: Vec::new() };
+        let outcome =
+            connectors.call("slow", &Call::Run, &setting, Some(Duration::from_secs(1)), None, |_| {}).unwrap();
+        assert_eq!(outcome.error, "Took too long and was stopped.");
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!installed.folder.join("bin/late.txt").exists(), "the interpreter outlived its run");
+        let _ = std::fs::remove_dir_all(source.parent().unwrap());
     }
 }
 

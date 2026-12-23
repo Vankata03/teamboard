@@ -133,6 +133,8 @@ pub struct Proposal {
     pub new_permissions: Vec<Permission>,
 }
 
+const FOLDER: &str = if cfg!(any(target_os = "macos", windows)) { "Connectors" } else { "connectors" };
+
 #[derive(Clone)]
 pub struct Connectors {
     root: PathBuf,
@@ -151,15 +153,18 @@ impl Connectors {
         if let Some(root) = std::env::var_os("OPENBOARD_CONNECTORS").filter(|value| !value.is_empty()) {
             return Connectors::at(PathBuf::from(root));
         }
-        let name = if cfg!(any(target_os = "macos", windows)) { "Connectors" } else { "connectors" };
         if is_in_memory(store_path) {
             // No file for a connector to open, so no folder of its own either: never the working one.
             return Connectors::at(
-                std::env::temp_dir().join(format!("openboard-in-memory-{}", std::process::id())).join(name),
+                std::env::temp_dir().join(format!("openboard-in-memory-{}", std::process::id())).join(FOLDER),
             );
         }
-        let parent = Path::new(store_path).parent().map(Path::to_path_buf).unwrap_or_default();
-        Connectors::at(parent.join(name))
+        Connectors::at(Connectors::folder_beside(Path::new(store_path)))
+    }
+
+    /// The connectors folder that goes with a store file.
+    pub fn folder_beside(store: &Path) -> PathBuf {
+        store.parent().map(Path::to_path_buf).unwrap_or_default().join(FOLDER)
     }
 
     pub fn root(&self) -> &Path {

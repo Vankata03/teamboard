@@ -778,6 +778,11 @@ select {
   flex-direction: column;
 }
 
+.menu-list.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -843,6 +848,8 @@ select {
 
 .dialog {
   width: min(420px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -1624,12 +1631,7 @@ select {
   margin: 0;
   font-size: 12px;
   color: var(--text-2);
-  word-break: break-all;
-}
-
-.sidebar-footer {
-  margin-top: auto;
-  padding-top: 8px;
+  overflow-wrap: anywhere;
 }
 
 .links-header .button {
@@ -1651,8 +1653,16 @@ select {
   background: color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
+/* Stays in sight over a long sidebar: it says when a connector needs a look. */
 .sidebar-footer {
+  position: sticky;
+  bottom: -14px;
+  z-index: 1;
+  margin: auto -10px -14px;
+  padding: 8px 10px 14px;
+  backdrop-filter: blur(16px);
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -2348,4 +2358,179 @@ kbd {
 .theme-mode:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Connectors */
+
+.connector-list,
+.connector-permissions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-permissions {
+  list-style: disc;
+  padding-left: 18px;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.connector {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text);
+}
+
+.connector small {
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.connector-header,
+.connector-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.connector-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.connector-name {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-weight: 500;
+}
+
+.connector-name small {
+  font-weight: 400;
+}
+
+.connector-header progress {
+  width: 60px;
+}
+
+.connector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.connector-inline > input,
+.connector-inline > select,
+.connector-inline > span:not([aria-hidden]) {
+  flex: 1;
+  min-width: 0;
+}
+
+.connector-inline > .button {
+  flex: none;
+}
+
+.connector-saved {
+  font-size: 13px;
+}
+
+.connector-mapping {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.connector-link {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.connector .connector-attention,
+.button.connector-attention {
+  color: #b35900;
+}
+
+.connector-ok,
+.connector-error,
+.connector small.connector-error {
+  margin: 0;
+  font-size: 13px;
+  color: #c0373c;
+  overflow-wrap: anywhere;
+}
+
+.connector-ok {
+  color: #2b7a4b;
+}
+
+:root[data-theme="dark"] .connector .connector-attention,
+:root[data-theme="dark"] .button.connector-attention {
+  color: #ffb055;
+}
+
+:root[data-theme="dark"] .connector-error,
+:root[data-theme="dark"] .connector small.connector-error {
+  color: #ff8a8e;
+}
+
+:root[data-theme="dark"] .connector-ok {
+  color: #6fcf97;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .connector .connector-attention,
+  :root:not([data-theme="light"]) .button.connector-attention {
+    color: #ffb055;
+  }
+
+  :root:not([data-theme="light"]) .connector-error,
+  :root:not([data-theme="light"]) .connector small.connector-error {
+    color: #ff8a8e;
+  }
+
+  :root:not([data-theme="light"]) .connector-ok {
+    color: #6fcf97;
+  }
+}
+
+.connector-question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-log {
+  margin: 0;
+  height: 50vh;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  font: 12px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
