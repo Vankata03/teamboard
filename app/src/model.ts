@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
-import { ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { CommitDetails, ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
@@ -66,6 +66,8 @@ export type Presentation =
   /** What a connector's run asked. */
   | { kind: "connectorQuestion"; id: string }
   | { kind: "shortcuts" }
+  /** A commit read from the project's repository. */
+  | { kind: "commit"; commit: CommitDetails }
   /** The New Work Item sheet, starting in a lane when one is given. */
   | { kind: "newTask"; laneId?: string }
   /** The same sheet, editing a work item (⌘O / Ctrl+O, or the panel's Expand). */
@@ -186,6 +188,8 @@ export interface State {
   markDone(id: string): Promise<void>;
   /** A web or mail link opens in its program; anything else is taken as a path and shown in its folder. */
   openExternal(target: string): Promise<void>;
+  /** Shows a work item's commit where Settings says: here, on GitHub, or in GitNav. */
+  openCommit(task: Task): Promise<void>;
   showDataFile(): Promise<void>;
   showBackups(): Promise<void>;
 
@@ -709,6 +713,21 @@ export const useModel = create<State>((set, get) => {
     },
 
     openExternal: (target) => attempt(() => (isWebLink(target) ? shell.openUrl(target.trim()) : shell.revealPath(target))).then(() => undefined),
+    openCommit: async (task) => {
+      await attempt(async () => {
+        if (!task.commit_id) return;
+        const commit = await backend.commitDetails(task.project_id, task.commit_id);
+        const destination = get().settings.commitDestination;
+        if (destination === "gitnav") await shell.openGitNav(commit.repository, commit.id);
+        else if (destination === "github") {
+          if (!commit.github_url) throw new Error("This repository has no GitHub origin. Choose OpenBoard in Settings to view the local commit.");
+          await shell.openUrl(commit.github_url);
+        } else if (!get().presentation) {
+          // Something opened while Git was reading stays.
+          set({ presentation: { kind: "commit", commit } });
+        }
+      });
+    },
     showDataFile: () => attempt(() => shell.showDataFile()).then(() => undefined),
     showBackups: () => attempt(() => shell.showBackups()).then(() => undefined),
 

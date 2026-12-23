@@ -5,8 +5,8 @@
 //! its folder instead.
 //!
 //! `OPENBOARD_TEST_OPEN` names a file that receives one line per request (`url <link>`,
-//! `reveal <path>` or `folder <path>`) in place of the browser or file manager, so end-to-end runs can check what
-//! would open without a window appearing.
+//! `reveal <path>`, `folder <path>` or `gitnav <link>`) in place of the browser, file manager or GitNav, so
+//! end-to-end runs can check what would open without a window appearing.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,33 @@ pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
         return record(&log, "url", url);
     }
     app.opener().open_url(url, None::<&str>).map_err(|error| format!("Couldn't open {url}: {error}"))
+}
+
+/// Opens a commit in GitNav, a Git viewer for macOS, through its `gitnav://commit` link.
+pub fn open_gitnav(repository: &str, id: &str) -> Result<(), String> {
+    let url = gitnav_link(repository, id)?;
+    if let Some(log) = test_log() {
+        return record(&log, "gitnav", &url);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // `open` fails when no app takes the link; the opener plugin wouldn't say so.
+        let opened =
+            std::process::Command::new("/usr/bin/open").arg(&url).output().map_err(|error| error.to_string())?;
+        if opened.status.success() {
+            return Ok(());
+        }
+        Err("Install a GitNav version with commit-link support, or choose OpenBoard in Settings.".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("GitNav runs on macOS only. Choose OpenBoard or GitHub in Settings.".into())
+}
+
+fn gitnav_link(repository: &str, id: &str) -> Result<String, String> {
+    let url = tauri::Url::parse_with_params("gitnav://commit", [("repository", repository), ("id", id)])
+        .map_err(|error| error.to_string())?;
+    // A form writes a space as `+`, which a plain URL query reads as a plus sign.
+    Ok(url.as_str().replace('+', "%20"))
 }
 
 /// Shows a file or folder selected in the system file manager.
@@ -68,7 +95,13 @@ fn record(log: &Path, kind: &str, target: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_web_link;
+    use super::{gitnav_link, is_web_link};
+
+    #[test]
+    fn a_gitnav_link_carries_the_repository_and_commit() {
+        let link = gitnav_link("/Users/me/My code/a+b&c", "abc1234").unwrap();
+        assert_eq!(link, "gitnav://commit?repository=%2FUsers%2Fme%2FMy%20code%2Fa%2Bb%26c&id=abc1234");
+    }
 
     #[test]
     fn only_web_and_mail_links_open() {

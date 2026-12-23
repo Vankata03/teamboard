@@ -32,7 +32,7 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 73 | 32 | 16 | 121 |
+| Tauri | 74 | 32 | 15 | 121 |
 
 Headline gaps:
 
@@ -40,8 +40,7 @@ Headline gaps:
   commit details, read-only outside-link chips), but like Linux it has **no internal task links in the
   GUI** — Windows has them fully, and the core/UniFFI bridge exposes them unused.
 - **Windows** matches macOS on everyday features but is capped by its bridge and wrapper:
-  `core/src/ffi.rs` has no `project_repository`, `set_project_repository`,
-  `commit_details`, or `resolve_commit`, and no connector hub (only UniFFI and the Tauri app reach it); the
+  `core/src/ffi.rs` has no `set_project_repository` or `resolve_commit`, and no connector hub (only UniFFI and the Tauri app reach it); the
   C# wrapper (`ProjectStore.cs`) skips 10 more dispatched methods (including
   `save_project_settings`, the only FFI path that can set a repository) — so no connectors
   UI, no outside links, no commit/repository UI, no history restore in the GUI.
@@ -177,7 +176,7 @@ Headline gaps:
 | Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ◐ read-only links; click opens the URL (disabled without one); no copy ID/URL |
 | Outside links create/disconnect in GUI | ❌ CLI/connector only | ❌ CLI only | ❌ CLI only | ❌ |
 | Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ◐ panel and sheet field resolve a prefix; chip copies the full hash; unlink; commit date always shown (no Show/Hide) |
-| Commit details (full `git show`, open on GitHub/GitNav) | ✅ local sheet + external destinations (setting), Open Commit ⌥⌘O | ❌ | ❌ | ❌ |
+| Commit details (full `git show`, open on GitHub/GitNav) | ✅ local sheet + external destinations (setting), Open Commit ⌥⌘O | ❌ | ❌ | ✅ local dialog; Settings › Open commits in: OpenBoard, GitHub, or GitNav (offered on macOS only, not yet run there); Open Commit ⌥⌘O / Ctrl+Alt+O, or click the commit date; checked end to end on Windows |
 | History tab per task | ✅ actor + sync outcome (applied/older/refused) | ✅ actor + relative time | ◐ field, values, timestamp; no actor, no outcome | ✅ |
 | Restore a single history change in GUI | ◐ task changes (`t<seq>`) only; no project-level (`e<seq>`) | ❌ no `Seq` in C# model, no wrapper, no button | ❌ CLI (`restore-change`) | ◐ task changes (`t<seq>`) only; checked end to end |
 | Archive/restore task + archived-items view | ✅ sheet per project | ✅ dialog per project | ✅ page per project (rows cannot be opened) | ✅ archive from the panel, Archived work items view with Restore |
@@ -226,7 +225,7 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon and Open Commit; checked on Windows only |
+| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon; checked on Windows only |
 | Keyboard Shortcuts help | ❌ | ✅ Ctrl+/ dialog renders the command table | ❌ | ✅ Ctrl+/ (⌘/) dialog |
 | Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ◐ menu items and keys come from one table, so they can't drift; 3 menu items have none (Show Backups, Archived Work Items, Delete Project); Delete Work Item is the Delete key; context-menu actions show only Mark done's |
 | Live reload when CLI/agent writes externally | ✅ 1s `data_version` poll; skips during a drag, inline rename, or New Project form; panel merges edits | ✅ same poll, same skips; panel protects unsaved text | ◐ 1s poll, never pauses; each reload rebuilds page and sidebar, dropping half-typed inline entries, open popovers, and a drag in flight | ✅ polls `data_version` once a second |
@@ -272,12 +271,11 @@ binary on all three platforms, and the GUIs above simply don't expose them.
   - Linux: item links (incl. `blocked_task_ids`), outside links and connector state, cycles,
     `create_project`, `update_task_from`, `restore_change`,
     `save_project_settings`, `suggest_project_key`, `rename_project`, repository and commit.
-- **FFI gaps:** the dispatch lacks `project_repository`, `set_project_repository`,
-  `commit_details`, and `resolve_commit`, and the connector hub (`connector/app.rs`) is
+- **FFI gaps:** the dispatch lacks `set_project_repository` and `resolve_commit`, and the connector hub (`connector/app.rs`) is
   outside the C ABI (UniFFI and the Tauri app reach it). Windows could set a repository through `save_project_settings` and set or
   clear a commit id through `update_task` (C# `TaskItem` lacks the field; an omitted
-  `commit_id` keeps the stored one, so Windows edits never drop a commit), but reading the
-  repository path, commit details, and connectors need an ABI addition.
+  `commit_id` keeps the stored one, so Windows edits never drop a commit), but its
+  wrapper has no call for the repository path or commit details, and connectors need an ABI addition.
 
 ## Appendix B — Corrections to `windows/PARITY.md` (verified against source)
 

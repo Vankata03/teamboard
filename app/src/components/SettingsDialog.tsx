@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CommandStatus } from "../backend/types";
 import { commandLine, useModel } from "../model";
-import { ACCENTS, Appearance, ThemeTint } from "../settings";
+import { ACCENTS, Appearance, CommitDestination, ThemeTint } from "../settings";
 import { Modal } from "./Dialogs";
 import { IS_MAC } from "../platform";
 
@@ -133,6 +133,14 @@ export function SettingsDialog() {
         <label className="choice">
           <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />
           Ask before deleting a work item
+        </label>
+        <label className="field">
+          <span>Open commits in</span>
+          <select value={settings.commitDestination} onChange={(event) => setSettings({ ...settings, commitDestination: event.target.value as CommitDestination })}>
+            <option value="openboard">OpenBoard</option>
+            <option value="github">GitHub</option>
+            {IS_MAC && <option value="gitnav">GitNav</option>}
+          </select>
         </label>
       </section>
       <AgentsSection />

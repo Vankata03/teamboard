@@ -283,7 +283,7 @@ impl Connectors {
 }
 
 /// A console program started by an app with no console would open a window of its own on every run.
-fn hide_console(command: &mut Command) {
+pub(crate) fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

@@ -16,6 +16,7 @@ fn run(path: &str, args: &[&str]) -> Result<String, CoreError> {
             command.env_remove(key);
         }
     }
+    crate::connector::runner::hide_console(&mut command);
     let output = command
         .args(["--no-pager", "--no-replace-objects", "-c", "log.showSignature=false", "-C", path])
         .args(args)
@@ -115,7 +116,7 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, uniffi::Record)]
 pub struct CommitDetails {
     pub id: String,
     pub repository: String,

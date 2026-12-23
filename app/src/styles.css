@@ -2071,8 +2071,32 @@ kbd {
 }
 
 .commit-date {
+  font: inherit;
   font-size: 12px;
   color: var(--text-2);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.commit-date:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.commit-text {
+  margin: 0;
+  padding: 12px;
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  user-select: text;
 }
 
 .commit-input {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
 import { today } from "./display";
 import { MOD } from "./platform";
+import { commandShortcut } from "./commands";
 import { Links } from "./components/Links";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
 import { backend, useModel } from "./model";
@@ -270,8 +271,8 @@ function History({ task, version }: { task: Task; version: number | null }) {
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` : text);
 
 /**
- * The item's commit: seven characters and Git's commit time, a click copies the full hash, ✕
- * unlinks it. Without one, a field takes a hash or prefix, resolved in the project's repository.
+ * The item's commit: seven characters (a click copies the full hash), Git's commit time (a
+ * click opens the commit), and ✕ to unlink it. Without one, a field takes a hash or prefix, resolved in the project's repository.
  */
 function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | null): void }) {
   const [typed, setTyped] = useState("");
@@ -293,7 +294,9 @@ function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | n
           >
             {copied ? "Copied" : commit.slice(0, 7)}
           </button>
-          {task.commit_date && <time className="commit-date">{new Date(task.commit_date).toLocaleString()}</time>}
+          <button className="commit-date" title={`Open commit (${commandShortcut("open-commit")})`} aria-label="Open commit" onClick={() => useModel.getState().openCommit(task)}>
+            {task.commit_date ? <time dateTime={task.commit_date}>{new Date(task.commit_date).toLocaleString()}</time> : "Open commit"}
+          </button>
           <button className="link-remove" aria-label="Unlink the commit" onClick={() => onChange(null)}>
             ✕
           </button>

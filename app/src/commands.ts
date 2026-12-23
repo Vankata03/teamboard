@@ -170,6 +170,14 @@ export const COMMANDS: Command[] = [
   { id: "open-task", label: "Open…", help: "Open the work item in the full sheet", keys: [{ mod: true, code: "KeyO" }], enabled: free, run: (s) => s.present({ kind: "editTask", taskId: s.selectedId! }) },
   { id: "rename-task", label: "Rename…", help: "Rename the work item", keys: [{ mod: true, shift: true, code: "KeyR" }], enabled: free, run: (s) => s.renameTask(selected(s)!) },
   {
+    id: "open-commit",
+    label: "Open Commit",
+    help: "Open the work item's commit",
+    keys: [{ mod: true, alt: true, code: "KeyO" }],
+    enabled: (s) => free(s) && Boolean(selected(s)?.commit_id),
+    run: (s) => s.openCommit(selected(s)!),
+  },
+  {
     id: "copy-commit",
     label: "Copy Full Commit ID",
     keys: [{ mod: true, alt: true, code: "KeyC" }],
@@ -251,7 +259,7 @@ function menus(): { title: string; items: Entry[] }[] {
     ...edit,
     { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", go, null, swimlanes, "sidebar"] },
     { title: "Project", items: ["project-settings", "edit-theme", "rename-project", null, "new-lane", "new-module", null, "export-project", "archived-items", "manage-projects", null, "archive-project", "delete-project"] },
-    { title: "Work Item", items: ["open-task", "rename-task", "add-link", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
+    { title: "Work Item", items: ["open-task", "rename-task", "add-link", null, "open-commit", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
     { title: "Window", items: [{ native: "minimize" }, { native: "maximize" }, ...(IS_MAC ? [null, { native: "fullscreen" }] : [])] },
     { title: "Help", items: ["shortcuts", ...(IS_MAC ? [] : [null, { native: "about" }])] },
   ];

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -54,6 +54,8 @@ export interface Backend {
   deleteProject(id: string): Promise<void>;
   /** The linked Git working tree, or null. */
   projectRepository(projectId: string): Promise<string | null>;
+  /** Reads a commit from the project's linked repository; refused when none is linked or it isn't there. */
+  commitDetails(projectId: string, id: string): Promise<CommitDetails>;
   /** Saves name, key, notes and the repository together; nothing is saved when any is refused. */
   saveProjectSettings(project: Project, labels: Label[], repository: string | null): Promise<Project>;
 
@@ -103,6 +105,8 @@ export interface DataFiles {
  */
 export interface Shell {
   openUrl(url: string): Promise<void>;
+  /** Opens a commit in GitNav (macOS only). */
+  openGitNav(repository: string, id: string): Promise<void>;
   revealPath(path: string): Promise<void>;
   /** Shows the open workspace's data file in the file manager. */
   showDataFile(): Promise<void>;
@@ -280,6 +284,9 @@ export class TauriBackend implements Backend {
   projectRepository(projectId: string) {
     return this.call<string | null>("project_repository", { project_id: projectId });
   }
+  commitDetails(projectId: string, id: string) {
+    return this.call<CommitDetails>("commit_details", { project_id: projectId, id });
+  }
   saveProjectSettings(project: Project, labels: Label[], repository: string | null) {
     return this.call<Project>("save_project_settings", { project, labels, new_label_name: "", new_label_color: "", repository });
   }
@@ -446,6 +453,9 @@ export class TauriCommandLine implements CommandLine {
 export class TauriShell implements Shell {
   async openUrl(url: string) {
     await command("open_url", { url });
+  }
+  async openGitNav(repository: string, id: string) {
+    await command("open_gitnav", { repository, id });
   }
   async revealPath(path: string) {
     await command("reveal_path", { path });

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Board, laneMenuItems } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
+import { CommitDialog } from "./components/CommitDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
 import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
@@ -225,6 +226,7 @@ export default function App() {
         />
       )}
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
+      {presentation?.kind === "commit" && <CommitDialog commit={presentation.commit} />}
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
       {presentation?.kind === "newProject" && <NewProjectDialog />}
       {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}

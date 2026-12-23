@@ -101,6 +101,17 @@ export interface Task {
   [field: string]: unknown;
 }
 
+/** One commit of a project's linked repository, as `git show --stat` prints it. */
+export interface CommitDetails {
+  /** The full hash. */
+  id: string;
+  /** The local working tree. */
+  repository: string;
+  text: string;
+  /** Its page on GitHub, when the repository's origin is there. */
+  github_url: string | null;
+}
+
 export interface Label {
   id: string;
   project_id: string;

@@ -231,6 +231,12 @@ async fn open_url(handle: tauri::AppHandle, url: String) -> Result<(), String> {
     open::open_url(&handle, &url)
 }
 
+/// Opens a commit of a local repository in GitNav (macOS).
+#[tauri::command]
+async fn open_gitnav(repository: String, id: String) -> Result<(), String> {
+    open::open_gitnav(&repository, &id)
+}
+
 /// Shows a file or folder in the system file manager. Never opens it with a program.
 #[tauri::command]
 async fn reveal_path(handle: tauri::AppHandle, path: String) -> Result<(), String> {
@@ -312,6 +318,7 @@ pub fn run() {
             backup_now,
             backup_if_due,
             open_url,
+            open_gitnav,
             reveal_path,
             show_data_file,
             show_backups,

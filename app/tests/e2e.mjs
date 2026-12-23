@@ -606,6 +606,36 @@ async function shoot(page, name) {
     await shoot(page, "commit");
   });
 
+  await check("Open Commit shows the commit here, or on GitHub when Settings say so", async () => {
+    const git = (...args) => execFileSync("git", args, { cwd: join(out, "main", "repo"), encoding: "utf8", windowsHide: true, stdio: "pipe" }).trim();
+    const hash = git("rev-parse", "HEAD");
+    const dialog = page.getByRole("dialog", { name: `Commit ${hash.slice(0, 7)}` });
+    await page.locator(".panel").getByRole("button", { name: "Open commit" }).click();
+    await dialog.locator(".commit-text", { hasText: "first" }).waitFor({ timeout: 5000 });
+    expect((await dialog.locator(".commit-text").innerText()).includes("e2e@example.invalid"), "no author in the details");
+    await shoot(page, "commit-details");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+Alt+O");
+    await dialog.waitFor({ timeout: 5000 });
+    await dialog.getByRole("button", { name: "Done" }).click();
+
+    const destination = async (value) => {
+      await page.keyboard.press("Control+,");
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByLabel("Open commits in").selectOption(value);
+      await settings.getByRole("button", { name: "Done" }).click();
+    };
+    await destination("github");
+    await page.keyboard.press("Control+Alt+O");
+    await page.getByRole("alert").filter({ hasText: "no GitHub origin" }).waitFor({ timeout: 5000 });
+    git("remote", "add", "origin", "git@github.com:example/project.git");
+    await page.keyboard.press("Control+Alt+O");
+    await waitOpened(`url https://github.com/example/project/commit/${hash}`);
+    await page.getByRole("alert").waitFor({ state: "detached" });
+    await destination("openboard");
+  });
+
   await check("a Blocked by link shows the Blocked chip", async () => {
     await page.locator(".card", { hasText: "OB-10" }).click();
     await page.getByRole("button", { name: "Add link" }).click();
@@ -927,7 +957,9 @@ async function shoot(page, name) {
     await menuUntil((item) => item["tab-board"]?.checked && !item.home.checked && !item["open-task"].enabled, "board, nothing selected");
     await menuUntil((item) => item["sidebar"].text === "Hide Sidebar" && item["go-project-1"].text === ob(store, "projects")[0].name, "sidebar and projects");
     await page.locator(".card", { hasText: "OB-10" }).click();
-    await menuUntil((item) => item["open-task"].enabled && item["mark-done"].enabled && item["delete-task"].enabled, "a selected item");
+    await menuUntil((item) => item["open-task"].enabled && item["mark-done"].enabled && item["delete-task"].enabled && !item["open-commit"].enabled, "a selected item");
+    await page.locator(".card", { hasText: "OB-12" }).click();
+    await menuUntil((item) => item["open-commit"].enabled && item["copy-commit"].enabled, "an item with a commit");
     await page.keyboard.press("Escape");
   });
 

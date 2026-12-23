@@ -5,6 +5,9 @@ export type Appearance = "system" | "light" | "dark";
 /** Where the open project's theme tints the window. */
 export type ThemeTint = "window" | "sidebar" | "off";
 
+/** Where Open Commit shows a commit. GitNav runs on macOS only, so only there it's offered. */
+export type CommitDestination = "openboard" | "github" | "gitnav";
+
 export interface Settings {
   appearance: Appearance;
   /** A color token; the default is the app's indigo. */
@@ -17,9 +20,10 @@ export interface Settings {
   automaticBackups: boolean;
   /** Where the project theme tints: sidebar and window, the sidebar only, or nowhere. */
   themeTint: ThemeTint;
+  commitDestination: CommitDestination;
 }
 
-export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window" };
+export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window", commitDestination: "openboard" };
 
 export const ACCENTS: { token: string; light: string; dark: string }[] = [
   { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },

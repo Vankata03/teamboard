@@ -184,6 +184,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
             a.get("repository")?,
         )),
         "project_repository" => to_json(store.project_repository(a.get("project_id")?)),
+        "commit_details" => to_json(store.commit_details(a.get("project_id")?, a.get("id")?)),
         "move_project" => to_json(store.move_project(a.get("id")?, a.get("index")?)),
         "set_project_archived" => to_json(store.set_project_archived(a.get("id")?, a.get("archived")?)),
         "delete_project" => to_json(store.delete_project(a.get("id")?)),
@@ -505,6 +506,22 @@ mod tests {
         let linked = ok(call(&store, "project_repository", &json!({ "project_id": project.id })));
         std::fs::remove_dir_all(&path).unwrap();
         assert!(linked.as_str().is_some_and(|linked| !linked.is_empty()));
+    }
+
+    #[test]
+    fn commit_details_reads_a_commit_of_the_linked_working_tree() {
+        let store = store();
+        let project = store.create_project("Repo".into()).unwrap();
+        let (path, id) = crate::git::test_repository();
+        let args = json!({ "project_id": project.id, "id": &id[..7] });
+        assert_eq!(call(&store, "commit_details", &args)["error"]["kind"], "invalid_input");
+        store.set_project_repository(project.id.clone(), Some(path.clone())).unwrap();
+        let shown = ok(call(&store, "commit_details", &args));
+        std::fs::remove_dir_all(&path).unwrap();
+        assert_eq!(shown["id"], json!(id));
+        assert!(shown["text"].as_str().is_some_and(|text| text.contains("Fixture")));
+        assert!(shown["repository"].as_str().is_some_and(|repository| !repository.is_empty()));
+        assert_eq!(shown["github_url"], Value::Null);
     }
 
     #[test]
