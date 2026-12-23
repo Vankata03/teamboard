@@ -353,15 +353,47 @@ pub fn format_time(millis: i64) -> String {
 }
 
 /// The `openboard` command a connector calls back: this executable when it is the command, or the
-/// command beside the app (`Contents/Helpers/openboard`) when the app itself is running.
+/// command shipped with the app when the app itself is running.
 pub fn helper_path() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openboard"));
-    let name = if cfg!(windows) { "openboard.exe" } else { "openboard" };
-    if exe.file_name().is_some_and(|file| file == name) {
+    if exe.file_name().is_some_and(|file| file == COMMAND_FILE) {
         return exe;
     }
-    let beside_app = exe.parent().and_then(Path::parent).map(|contents| contents.join("Helpers").join(name));
-    beside_app.filter(|path| path.exists()).unwrap_or(exe)
+    command_beside(&exe).unwrap_or(exe)
+}
+
+const COMMAND_FILE: &str = if cfg!(windows) { "openboard.exe" } else { "openboard" };
+
+/// The command shipped with the app at `app`: in the native Mac app's `Contents/Helpers`, or in the
+/// app's own folder, where the Tauri bundles put it.
+pub fn command_beside(app: &Path) -> Option<PathBuf> {
+    let folder = app.parent()?;
+    let helpers = folder.parent().map(|contents| contents.join("Helpers").join(COMMAND_FILE));
+    helpers.into_iter().chain([folder.join(COMMAND_FILE)]).find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{COMMAND_FILE, command_beside};
+
+    #[test]
+    fn the_command_is_found_beside_the_app() {
+        let dir = std::env::temp_dir().join(format!("openboard-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = dir.join("Contents/MacOS/openboard-desktop");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        assert_eq!(command_beside(&app), None);
+        let sibling = app.with_file_name(COMMAND_FILE);
+        std::fs::write(&sibling, "").unwrap();
+        assert_eq!(command_beside(&app), Some(sibling));
+        // The native Mac app's link wins: beside it, the name can match the app itself on a disk
+        // that ignores case.
+        let helper = dir.join("Contents/Helpers").join(COMMAND_FILE);
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, "").unwrap();
+        assert_eq!(command_beside(&app), Some(helper));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]

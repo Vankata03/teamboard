@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommandStatus, ImportSummary, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -106,6 +106,13 @@ export interface Shell {
   showDataFile(): Promise<void>;
   /** Opens the open workspace's Backups folder. */
   showBackups(): Promise<void>;
+}
+
+/** The `openboard` command shipped with the desktop app, which agents and terminals run. */
+export interface CommandLine {
+  status(): Promise<CommandStatus>;
+  /** Puts the command on the user's PATH, or takes it off. */
+  setInstalled(on: boolean): Promise<void>;
 }
 
 /** True for links the app opens in the browser or mail program; anything else is a path. */
@@ -326,6 +333,15 @@ export class TauriWorkspaces implements Workspaces {
   }
   open(id: string) {
     return command<Workspace>("workspace_open", { id });
+  }
+}
+
+export class TauriCommandLine implements CommandLine {
+  status() {
+    return command<CommandStatus>("command_status", {});
+  }
+  async setInstalled(on: boolean) {
+    await command("command_set_installed", { on });
   }
 }
 

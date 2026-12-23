@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { Backend, DataFiles, isWebLink, Shell, TauriBackend, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
+import { Backend, CommandLine, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
 import { Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
@@ -205,6 +205,7 @@ function pendingFields(now: Task, sent: Task): Partial<Task> {
 export const workspaces: Workspaces = new TauriWorkspaces();
 export const dataFiles: DataFiles = new TauriDataFiles();
 export const shell: Shell = new TauriShell();
+export const commandLine: CommandLine = new TauriCommandLine();
 
 const remembered = {
   project: (): string | null => read("project"),

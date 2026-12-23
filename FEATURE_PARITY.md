@@ -32,7 +32,7 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 62 | 33 | 26 | 121 |
+| Tauri | 65 | 33 | 23 | 121 |
 
 Headline gaps:
 
@@ -230,10 +230,10 @@ Headline gaps:
 | Keyboard Shortcuts help | ❌ | ✅ Ctrl+/ dialog renders the command table | ❌ | ✅ Ctrl+/ (⌘/) dialog |
 | Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ◐ menu items and keys come from one table, so they can't drift; 3 menu items have none (Show Backups, Archived Work Items, Delete Project); Delete Work Item is the Delete key; context-menu actions show only Mark done's |
 | Live reload when CLI/agent writes externally | ✅ 1s `data_version` poll; skips during a drag, inline rename, or New Project form; panel merges edits | ✅ same poll, same skips; panel protects unsaved text | ◐ 1s poll, never pauses; each reload rebuilds page and sidebar, dropping half-typed inline entries, open popovers, and a drag in flight | ✅ polls `data_version` once a second |
-| CLI available from shipped install | ✅ app binary itself, via `Contents/Helpers/openboard` symlink | ◐ separate `bin\openboard.exe`; GUI ignores its own argv | ✅ same binary: any argument runs the CLI | ❌ |
-| MCP server (`openboard mcp`) | ✅ same binary | ✅ `bin\openboard.exe mcp`; Settings buttons copy Windows + WSL commands | ✅ same binary | ❌ |
-| Sync feed `changes` / `apply` / `batch` | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ |
-| Install `openboard` on PATH from inside the app | ❌ `mac/build.sh` links `~/.local/bin/openboard` on local builds; DMG installs get none | ✅ Settings toggle edits user PATH | ❌ `install.sh` copies it to `~/.local/bin` (PATH not edited) | ❌ |
+| CLI available from shipped install | ✅ app binary itself, via `Contents/Helpers/openboard` symlink | ◐ separate `bin\openboard.exe`; GUI ignores its own argv | ✅ same binary: any argument runs the CLI | ✅ separate `openboard` beside the app, in every package `pnpm bundle` builds (in `/usr/bin` from the .deb and .rpm) |
+| MCP server (`openboard mcp`) | ✅ same binary | ✅ `bin\openboard.exe mcp`; Settings buttons copy Windows + WSL commands | ✅ same binary | ✅ same command; Settings › Agents copies the Claude Code line for the open workspace, and one for WSL on Windows |
+| Sync feed `changes` / `apply` / `batch` | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI |
+| Install `openboard` on PATH from inside the app | ❌ `mac/build.sh` links `~/.local/bin/openboard` on local builds; DMG installs get none | ✅ Settings toggle edits user PATH | ❌ `install.sh` copies it to `~/.local/bin` (PATH not edited) | ✅ Settings › Agents: edits the user PATH on Windows, links `~/.local/bin/openboard` on macOS and Linux; already on PATH from a Linux package; not from an AppImage |
 
 ## Appendix A — Core capabilities with no (or CLI-only) GUI surface
 

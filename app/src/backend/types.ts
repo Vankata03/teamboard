@@ -161,3 +161,17 @@ export class StoreError extends Error {
     super(message);
   }
 }
+
+/** The `openboard` command shipped with the app (`app/src-tauri/src/command.rs`). */
+export interface CommandStatus {
+  /** Its path, or null when this copy of the app has none to share; `detail` says why. */
+  executable: string | null;
+  /** New terminals find it. */
+  installed: boolean;
+  can_change: boolean;
+  detail: string;
+  /** The line that connects Claude Code to the open workspace. */
+  mcp: string | null;
+  /** The same for Claude Code inside WSL; null outside Windows. */
+  mcp_wsl: string | null;
+}

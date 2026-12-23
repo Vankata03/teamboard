@@ -50,6 +50,9 @@ const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
 
 // OPENBOARD_E2E_PORT moves the debugging ports, so two runs (two worktrees) can go at once.
 let port = Number(process.env.OPENBOARD_E2E_PORT) || 9300;
+/** The registry key (under HKCU) that stands in for the user's environment. */
+const pathKey = `Software\\OpenBoardE2E-${process.pid}`;
+const reg = (...args) => execFileSync("reg", args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 /** Starts the app with `env` and returns the page and a way to stop it. */
 async function launch(name, env) {
   const debug = port++;
@@ -66,6 +69,8 @@ async function launch(name, env) {
       // A web view profile of the run's own: one shared with another running copy of the app
       // (another worktree's run) refuses to start with other browser arguments.
       WEBVIEW2_USER_DATA_FOLDER: join(data, "webview"),
+      // Settings edits this registry key in place of the user's PATH.
+      OPENBOARD_TEST_PATH_KEY: pathKey,
       ...env,
     },
     stdio: "ignore",
@@ -649,6 +654,32 @@ async function shoot(page, name) {
     await waitOpened(`reveal ${store}`);
     await waitOpened(`folder ${join(out, "main", "Backups")}`);
     await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
+  });
+
+  await check("Settings put the openboard command on PATH and give its MCP command", async () => {
+    const before = "%USERPROFILE%\\bin;C:\\Tools";
+    reg("add", `HKCU\\${pathKey}`, "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", before, "/f");
+    const stored = () => /Path\s+(REG_\w+)\s+(.*)/.exec(reg("query", `HKCU\\${pathKey}`, "/v", "Path")).slice(1, 3).join(" ").trim();
+    try {
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Control+,");
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      const toggle = settings.getByRole("checkbox", { name: "Use the openboard command in terminals" });
+      await toggle.waitFor();
+      expect(!(await toggle.isChecked()), "on before it was turned on");
+      await toggle.click();
+      await settings.getByRole("checkbox", { name: "Use the openboard command in terminals", checked: true }).waitFor({ timeout: 3000 });
+      expect(stored() === `REG_EXPAND_SZ ${before};${join(root, "target\\debug")}`, `PATH is ${stored()}`);
+      await toggle.click();
+      await settings.getByRole("checkbox", { name: "Use the openboard command in terminals", checked: false }).waitFor({ timeout: 3000 });
+      expect(stored() === `REG_EXPAND_SZ ${before}`, `PATH is ${stored()} after turning it off`);
+      const line = `claude mcp add openboard -- "${cli}" --store "${store}" mcp`;
+      await settings.getByText(line).waitFor({ timeout: 2000 });
+      await settings.getByRole("button", { name: "Copy for WSL" }).waitFor();
+      await settings.getByRole("button", { name: "Done" }).click();
+    } finally {
+      reg("delete", `HKCU\\${pathKey}`, "/f");
+    }
   });
 
   await check("Settings switch the appearance and accent", async () => {

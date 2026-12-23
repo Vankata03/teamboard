@@ -1,4 +1,6 @@
-import { useModel } from "../model";
+import { useEffect, useState } from "react";
+import { CommandStatus } from "../backend/types";
+import { commandLine, useModel } from "../model";
 import { ACCENTS, Appearance, ThemeTint } from "../settings";
 import { Modal } from "./Dialogs";
 import { IS_MAC } from "../platform";
@@ -10,6 +12,73 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
 ];
+
+/** The `openboard` command: on PATH or not, and the lines that connect an MCP client. */
+function AgentsSection() {
+  const [status, setStatus] = useState<CommandStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState("");
+
+  const attempt = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+    setBusy(false);
+  };
+  useEffect(() => {
+    void attempt(async () => setStatus(await commandLine.status()));
+  }, []);
+  const install = (on: boolean) =>
+    attempt(async () => {
+      await commandLine.setInstalled(on);
+      setStatus(await commandLine.status());
+    });
+  const copy = (name: string, text: string) =>
+    attempt(async () => {
+      await navigator.clipboard.writeText(text);
+      setCopied(name);
+    });
+
+  return (
+    <section className="settings-section">
+      <h3>Agents</h3>
+      {status?.executable && (
+        <label className="choice">
+          <input type="checkbox" checked={status.installed} disabled={busy || !status.can_change} onChange={() => install(!status.installed)} />
+          Use the openboard command in terminals
+        </label>
+      )}
+      {status && <p className="settings-path">{status.detail}</p>}
+      {status?.mcp && (
+        <>
+          <p className="settings-path">
+            Connect Claude Code to this workspace: <code>{status.mcp}</code>
+          </p>
+          <div className="preset-row">
+            <button className="button" onClick={() => copy("mcp", status.mcp!)}>
+              {copied === "mcp" ? "Copied" : "Copy MCP command"}
+            </button>
+            {status.mcp_wsl && (
+              <button className="button" title="For Claude Code running inside WSL" onClick={() => copy("wsl", status.mcp_wsl!)}>
+                {copied === "wsl" ? "Copied for WSL" : "Copy for WSL"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {error && (
+        <p className="settings-path" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
 
 /** App settings, kept on this computer, plus the open workspace's data file, export and import. */
 export function SettingsDialog() {
@@ -66,6 +135,7 @@ export function SettingsDialog() {
           Ask before deleting a work item
         </label>
       </section>
+      <AgentsSection />
       <section className="settings-section">
         <h3>Data</h3>
         {workspace && (

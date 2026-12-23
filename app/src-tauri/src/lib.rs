@@ -4,8 +4,11 @@
 //! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
 //! `import_file` move data through files the user picks (`files.rs`); `open_url`, `reveal_path`,
 //! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`
-//! draws the menu bar the front end describes (`menu.rs`).
+//! draws the menu bar the front end describes (`menu.rs`); `command_status` and
+//! `command_set_installed` find the `openboard` command shipped with the app and put it on the
+//! user's PATH (`command.rs`).
 
+mod command;
 mod files;
 mod menu;
 mod open;
@@ -207,6 +210,22 @@ async fn show_backups(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(
     open::open_folder(&handle, &folder)
 }
 
+/// The `openboard` command shipped with the app, and the lines that connect an MCP client to the
+/// open workspace.
+#[tauri::command]
+async fn command_status(app: State<'_, App>) -> Result<command::CommandStatus, String> {
+    let store = app.current().ok().map(|(workspace, _)| workspace.path).filter(|path| *path != app.default_store);
+    tauri::async_runtime::spawn_blocking(move || command::status(store.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Puts the shipped command on the user's PATH, or takes it off.
+#[tauri::command]
+async fn command_set_installed(on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || command::set_installed(on)).await.map_err(|error| error.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let default_store = openboard_core::cli::default_store_path();
@@ -251,6 +270,8 @@ pub fn run() {
             reveal_path,
             show_data_file,
             show_backups,
+            command_status,
+            command_set_installed,
             menu::set_menu,
             menu::menu_items,
             menu::menu_click
