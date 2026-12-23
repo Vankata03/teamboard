@@ -34,6 +34,7 @@ export interface SettingEntry {
 
 const SETTINGS: SettingEntry[] = [
   { id: "openAt", pane: "general", title: "Open at launch", keywords: "start startup home last project" },
+  { id: "newTaskPosition", pane: "general", title: "Add new work items to the", keywords: "task position order top bottom lane" },
   { id: "commitDestination", pane: "general", title: "Open commits in", keywords: `git repository openboard github viewer${IS_MAC ? " gitnav" : ""}` },
   { id: "confirmDelete", pane: "general", title: "Ask before deleting a work item", keywords: "confirm delete warning alert task" },
   { id: "appearance", pane: "appearance", title: "Theme", keywords: "appearance mode dark light night system" },

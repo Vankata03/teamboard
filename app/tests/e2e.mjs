@@ -512,6 +512,107 @@ async function shoot(page, name) {
     expect(made.every((task) => task.priority === "high" && task.labels.includes("Design")), JSON.stringify(made));
   });
 
+  await check("a click on the selected card's title renames it in place", async () => {
+    await page.keyboard.press("Escape");
+    const title = () => ob(store, "show", "OB-9").title;
+    const was = title();
+    const card = page.locator(".card", { hasText: "OB-9" });
+    const field = card.getByLabel("Rename");
+    await card.locator(".card-title").click();
+    await card.and(page.locator(".selected")).waitFor();
+    expect((await field.count()) === 0, "the first click already renames");
+    await card.locator(".card-title").click();
+    // Spaces type: they don't pick the card up, as they do on the card itself.
+    await field.fill("");
+    await page.keyboard.type("Named on the card");
+    await shoot(page, "rename-card");
+    await page.keyboard.press("Enter");
+    await card.locator(".card-title", { hasText: "Named on the card" }).waitFor();
+    for (let tries = 0; title() !== "Named on the card" && tries < 30; tries++) await sleep(100);
+    expect(title() === "Named on the card", `title is ${title()}`);
+
+    await card.locator(".card-title").click();
+    await field.fill("Dropped");
+    await page.keyboard.press("Escape");
+    await field.waitFor({ state: "detached" });
+    expect((await card.count()) === 1 && title() === "Named on the card", "Escape saved, or closed the item");
+
+    // Leaving saves; and a click straight into the panel's title doesn't bring the old one back.
+    await card.locator(".card-title").click();
+    await field.fill(was);
+    await page.locator(".panel-title").click();
+    for (let tries = 0; title() !== was && tries < 30; tries++) await sleep(100);
+    await page.waitForFunction((was) => document.querySelector(".panel-title").value === was, was);
+    await page.locator(".panel .copy-id").focus();
+    await sleep(600);
+    expect(title() === was, `after leaving the panel's title: ${title()}`);
+    await page.keyboard.press("Escape");
+  });
+
+  await check("a lane's field adds work items one after another, at the end Settings says", async () => {
+    const lane = page.locator(".lane", { has: page.locator(".lane-name", { hasText: /^To Do$/ }) });
+    const field = lane.getByRole("textbox", { name: "New work item in To Do" });
+    const stored = () => ob(store, "tasks", "OB", "--status", "todo").filter((task) => task.lane === "To Do").map((task) => task.title);
+    const until = async (test) => {
+      for (let tries = 0; !test(stored()) && tries < 40; tries++) await sleep(100);
+      expect(test(stored()), `To Do holds ${stored().join(" | ")}`);
+    };
+    const before = stored().length;
+    await lane.getByRole("button", { name: "+ New work item" }).click();
+    await field.waitFor();
+    // No waiting in between: they land in the order they were typed.
+    for (const title of ["Lane one", "Lane two", "Lane three"]) {
+      await page.keyboard.type(title);
+      await page.keyboard.press("Enter");
+    }
+    await until((titles) => titles.length === before + 3);
+    expect(stored().slice(-3).join() === "Lane one,Lane two,Lane three", `To Do holds ${stored().join(" | ")}`);
+    await lane.locator(".card", { hasText: "Lane three" }).waitFor();
+    expect(await field.evaluate((element) => element === document.activeElement), "the field lost the caret");
+    await shoot(page, "lane-field");
+    await page.keyboard.press("Escape");
+    await field.waitFor({ state: "detached" });
+
+    const place = async (value) => {
+      const settings = await openSettings("General");
+      await settings.getByLabel("Add new work items to the").selectOption(value);
+      await settings.getByRole("button", { name: "Done" }).click();
+    };
+    await place("top");
+    await lane.getByRole("button", { name: "New work item in To Do", exact: true }).click();
+    await field.fill("Lane top");
+    await page.keyboard.press("Enter");
+    await until((titles) => titles[0] === "Lane top");
+    // Left empty, it closes.
+    await page.getByRole("button", { name: "Display" }).focus();
+    await field.waitFor({ state: "detached" });
+    await place("bottom");
+    for (const task of ob(store, "tasks", "OB").filter((task) => task.title.startsWith("Lane "))) run(["--store", store, "delete", task.id, "--yes"]);
+    await lane.locator(".card", { hasText: "Lane top" }).waitFor({ state: "detached" });
+  });
+
+  await check("a double-click on a title in List renames it", async () => {
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.getByRole("radio", { name: "List" }).click();
+    await page.keyboard.press("Escape");
+    const row = page.locator(".list-row", { hasText: "OB-9" });
+    const was = ob(store, "show", "OB-9").title;
+    for (const title of ["Named in the list", was]) {
+      await row.locator(".list-title").dblclick();
+      await row.getByLabel("Rename").fill("");
+      await page.keyboard.type(title);
+      await page.keyboard.press("Enter");
+      await row.locator(".list-title", { hasText: title }).waitFor();
+      for (let tries = 0; ob(store, "show", "OB-9").title !== title && tries < 30; tries++) await sleep(100);
+      expect(ob(store, "show", "OB-9").title === title, `title is ${ob(store, "show", "OB-9").title}`);
+    }
+    await shoot(page, "list");
+    await page.getByRole("button", { name: "Display" }).click();
+    await page.getByRole("radio", { name: "Board" }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+  });
+
   await check("delete a work item after confirming", async () => {
     await page.locator(".card", { hasText: "E2E sheet two" }).click();
     const id = (await page.locator(".panel .copy-id").innerText({ timeout: 5000 })).trim();
@@ -697,7 +798,8 @@ async function shoot(page, name) {
     const lanes = ob(store, "projects").find((p) => p.key === "OB").lanes.map((lane) => lane.name);
     const lane = () => ob(store, "show", "OB-10").lane;
     const start = lane();
-    await page.locator(".card", { hasText: "OB-10" }).click();
+    // Not on the title: it may be selected already, and that click would rename it.
+    await page.locator(".card", { hasText: "OB-10" }).locator(".card-id").click();
     await page.keyboard.press("Control+BracketRight");
     for (let tries = 0; lane() === start && tries < 30; tries++) await sleep(100);
     expect(lane() === lanes[lanes.indexOf(start) + 1], `after Ctrl+] OB-10 is in ${lane()}`);
@@ -711,7 +813,8 @@ async function shoot(page, name) {
   });
 
   await check("Ctrl+L opens the selected item's Add link form", async () => {
-    await page.locator(".card", { hasText: "OB-10" }).click();
+    // Not on the title: it may be selected already, and that click would rename it.
+    await page.locator(".card", { hasText: "OB-10" }).locator(".card-id").click();
     await page.keyboard.press("Control+L");
     const form = page.locator(".panel .link-form");
     await form.waitFor({ timeout: 3000 });

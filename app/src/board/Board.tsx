@@ -17,6 +17,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { Label, Lane, Module, Project, SwimlaneMove, Task, TaskStatus } from "../backend/types";
 import { Menu, MenuItem } from "../components/Menu";
 import { TaskChips } from "../components/TaskChips";
+import { NewTaskField, TitleField } from "../components/TitleField";
 import { Display, Group, groupKeyOf, groupsOf, swimlaneMove } from "../display";
 import { useModel } from "../model";
 
@@ -71,6 +72,10 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   const by = display.swimlanes;
   const groups = useMemo(() => groupsOf(by, modules, labels), [by, modules, labels]);
   const groupOf = (task: Task) => groupKeyOf(task, by, labels);
+  const newOnTop = useModel((state) => state.settings.newTaskPosition === "top");
+  /** The card whose title is being edited, and the lane whose new-item field is open. */
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [addingIn, setAddingIn] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [dragging, setDragging] = useState<{ id: string; columns: Columns } | null>(null);
   const columns = dragging?.columns ?? columnsOf(groups, lanes, tasks, groupOf);
@@ -121,14 +126,34 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   };
 
   const active = dragging ? byId.get(dragging.id) : undefined;
-  const header = (lane: Lane, count: number) => <LaneHeader lane={lane} count={count} />;
+  const header = (lane: Lane, count: number) => <LaneHeader lane={lane} count={count} onAdd={by === "none" ? () => setAddingIn(lane.id) : undefined} />;
   const cell = (group: string, lane: Lane) => {
     const ids = columns[cellKey(group, lane.id)] ?? [];
+    // A swimlane's cells have no field: its new items go through the sheet, from the lane's "+".
+    const adding = by === "none" && addingIn === lane.id;
+    const field = adding ? <NewTaskField key="new" lane={lane} onClose={() => setAddingIn((open) => (open === lane.id ? null : open))} /> : null;
+    const footer = by === "none" && !adding && (
+      <button className="new-task-button" onClick={() => setAddingIn(lane.id)}>
+        + New work item
+      </button>
+    );
     return (
-      <Cell key={cellKey(group, lane.id)} id={cellKey(group, lane.id)} ids={ids} filtered={filtered} label={lane.name}>
+      <Cell key={cellKey(group, lane.id)} id={cellKey(group, lane.id)} ids={ids} filtered={filtered} label={lane.name} before={newOnTop && field} after={(!newOnTop && field) || footer} adding={adding}>
         {ids.map((id) => {
           const task = byId.get(id);
-          return task ? <Card key={id} task={task} projectKey={project.key} selected={id === selectedId} onSelect={onSelect} onMenu={onMenu} chips={chips(task)} /> : null;
+          return task ? (
+            <Card
+              key={id}
+              task={task}
+              projectKey={project.key}
+              selected={id === selectedId}
+              renaming={id === renaming}
+              onRename={(on) => setRenaming(on ? id : null)}
+              onSelect={onSelect}
+              onMenu={onMenu}
+              chips={chips(task)}
+            />
+          ) : null;
         })}
       </Cell>
     );
@@ -179,7 +204,7 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   );
 }
 
-function LaneHeader({ lane, count }: { lane: Lane; count: number }) {
+function LaneHeader({ lane, count, onAdd }: { lane: Lane; count: number; onAdd?(): void }) {
   const present = useModel((state) => state.present);
   return (
     <header
@@ -192,20 +217,34 @@ function LaneHeader({ lane, count }: { lane: Lane; count: number }) {
       <span className={`state state-${lane.status}`} />
       <span className="lane-name">{lane.name}</span>
       <span className="lane-count">{count}</span>
-      <NewInLane lane={lane} />
+      <NewInLane lane={lane} onAdd={onAdd} />
       <LaneMenu lane={lane} />
     </header>
   );
 }
 
+interface CellProps {
+  id: string;
+  ids: string[];
+  filtered: boolean;
+  label: string;
+  /** The new-item field or its button, above or below the cards. */
+  before: React.ReactNode;
+  after: React.ReactNode;
+  adding: boolean;
+  children: React.ReactNode;
+}
+
 /** One lane in one swimlane: where cards sort and land. */
-function Cell({ id, ids, filtered, label, children }: { id: string; ids: string[]; filtered: boolean; label: string; children: React.ReactNode }) {
+function Cell({ id, ids, filtered, label, before, after, adding, children }: CellProps) {
   const { setNodeRef } = useDroppable({ id });
   return (
     <SortableContext id={id} items={ids} strategy={verticalListSortingStrategy}>
       <div ref={setNodeRef} className="lane-items" data-lane={label}>
+        {before}
         {children}
-        {ids.length === 0 && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
+        {ids.length === 0 && !adding && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
+        {after}
       </div>
     </SortableContext>
   );
@@ -215,12 +254,15 @@ interface CardProps {
   task: Task;
   projectKey: string;
   selected: boolean;
+  renaming: boolean;
+  onRename(on: boolean): void;
   onSelect(task: Task): void;
   onMenu(task: Task, x: number, y: number): void;
   chips: React.ReactNode;
 }
 
-function Card({ task, projectKey, selected, onSelect, onMenu, chips }: CardProps) {
+/** A click selects the card; a click on the title of the selected card edits it in place. */
+function Card({ task, projectKey, selected, renaming, onRename, onSelect, onMenu, chips }: CardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
   return (
     <div
@@ -230,35 +272,40 @@ function Card({ task, projectKey, selected, onSelect, onMenu, chips }: CardProps
       {...listeners}
       // Enter and Space start a keyboard drag; with ⌘/Ctrl held they are the window's shortcuts.
       onKeyDown={(event) => {
-        if (!event.metaKey && !event.ctrlKey) listeners?.onKeyDown?.(event);
+        // From the card itself only: in its title field they type.
+        if (!event.metaKey && !event.ctrlKey && event.target === event.currentTarget) listeners?.onKeyDown?.(event);
       }}
-      onClick={() => onSelect(task)}
+      onClick={(event) => {
+        if (selected && (event.target as HTMLElement).closest(".card-title")) onRename(true);
+        else onSelect(task);
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         onMenu(task, event.clientX, event.clientY);
       }}
     >
-      <CardBody task={task} projectKey={projectKey} selected={selected} chips={chips} />
+      <CardBody task={task} projectKey={projectKey} selected={selected} chips={chips} titleField={renaming && <TitleField task={task} onClose={() => onRename(false)} />} />
     </div>
   );
 }
 
-function CardBody({ task, projectKey, selected, lifted, chips }: { task: Task; projectKey: string; selected?: boolean; lifted?: boolean; chips: React.ReactNode }) {
+function CardBody({ task, projectKey, selected, lifted, chips, titleField }: { task: Task; projectKey: string; selected?: boolean; lifted?: boolean; chips: React.ReactNode; titleField?: React.ReactNode }) {
   return (
     <article className={`card${selected ? " selected" : ""}${lifted ? " lifted" : ""}`}>
       <div className="card-id">
         {projectKey}-{task.number}
       </div>
-      <div className="card-title">{task.title}</div>
+      {titleField || <div className="card-title">{task.title}</div>}
       <div className="card-meta">{chips}</div>
     </article>
   );
 }
 
-function NewInLane({ lane }: { lane: Lane }) {
+/** Opens the lane's new-item field, or the sheet where the board has none (swimlanes). */
+function NewInLane({ lane, onAdd }: { lane: Lane; onAdd?(): void }) {
   const createTask = useModel((state) => state.createTask);
   return (
-    <button className="button icon small lane-add" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={() => createTask(lane.id)}>
+    <button className="button icon small lane-add" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={onAdd ?? (() => createTask(lane.id))}>
       +
     </button>
   );

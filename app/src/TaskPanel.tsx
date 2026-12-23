@@ -31,8 +31,15 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
   const latest = useRef({ title, notes, task });
   latest.current = { title, notes, task };
 
-  // Another connection changed the text while this field wasn't being edited: show the new text.
-  useEffect(() => setTitle((current) => (document.activeElement?.classList.contains("panel-title") ? current : task.title)), [task.title]);
+  // The text changed elsewhere (another connection, the title field on the card): show the new text,
+  // unless this field holds an edit of its own. An unedited field with the caret in it takes the new
+  // text too, or leaving it would save the old title back.
+  const shownTitle = useRef(task.title);
+  useEffect(() => {
+    const before = shownTitle.current;
+    shownTitle.current = task.title;
+    setTitle((current) => (current !== before && document.activeElement?.classList.contains("panel-title") ? current : task.title));
+  }, [task.title]);
   useEffect(() => setNotes((current) => (document.activeElement?.closest(".markdown-editor") ? current : task.notes)), [task.notes]);
 
   const saveText = useCallback(() => {

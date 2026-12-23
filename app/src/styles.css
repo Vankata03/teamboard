@@ -301,6 +301,61 @@ button {
   gap: 6px;
 }
 
+/* A title edited in place (TitleField.tsx): the title's own text, with a line under it. */
+.title-field {
+  display: block;
+  width: 100%;
+  margin: 2px 0 6px;
+  padding: 0;
+  max-height: 6em;
+  border: 0;
+  border-radius: 0;
+  box-shadow: 0 1px 0 var(--accent);
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.list-row .title-field {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.new-task-card {
+  flex: none;
+  scroll-margin: 12px;
+  border-color: var(--accent);
+}
+
+.new-task-card .title-field {
+  margin: 0;
+  box-shadow: none;
+}
+
+.new-task-button {
+  flex: none;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.new-task-button:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
 .chip {
   font-size: 11px;
   border: 1px solid var(--border);

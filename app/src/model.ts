@@ -158,6 +158,8 @@ export interface State {
   setSettings(settings: Settings): void;
   /** Creates a work item from the sheet; false when the store refused it. */
   createTaskFrom(draft: TaskDraft): Promise<boolean>;
+  /** Creates a work item from a lane's field, title only; false when the store refused it. */
+  addTask(laneId: string, title: string): Promise<boolean>;
   exportData(projectId: string | null): Promise<void>;
   importData(): Promise<void>;
   finishImport(path: string, mode: "merge" | "replace"): Promise<void>;
@@ -506,7 +508,7 @@ export const useModel = create<State>((set, get) => {
 
     createTaskFrom: async (draft) => {
       const created = await attempt(async () => {
-        const task = await backend.createTask(draft.laneId, draft.title, true);
+        const task = await backend.createTask(draft.laneId, draft.title, get().settings.newTaskPosition === "top");
         await backend.updateTask({
           ...task,
           notes: draft.notes,
@@ -517,6 +519,18 @@ export const useModel = create<State>((set, get) => {
           commit_id: draft.commitId,
         });
         if (draft.labelIds.length) await backend.setTaskLabels(task.id, draft.labelIds);
+        return task;
+      });
+      await get().reload();
+      return created !== undefined;
+    },
+
+    addTask: async (laneId, title) => {
+      const module = get().filters.module;
+      const created = await attempt(async () => {
+        const task = await backend.createTask(laneId, title, get().settings.newTaskPosition === "top");
+        // An item made while the board shows one module belongs to it.
+        if (module && module !== "none") await backend.updateTask({ ...task, module_id: module });
         return task;
       });
       await get().reload();

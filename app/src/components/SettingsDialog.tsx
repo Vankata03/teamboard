@@ -100,6 +100,15 @@ function GeneralPane() {
           </select>
         </label>
       </SettingRow>
+      <SettingRow id="newTaskPosition">
+        <label className="field">
+          <span>Add new work items to the</span>
+          <select value={settings.newTaskPosition} onChange={(event) => setSettings({ ...settings, newTaskPosition: event.target.value as "top" | "bottom" })}>
+            <option value="top">Top of the lane</option>
+            <option value="bottom">Bottom of the lane</option>
+          </select>
+        </label>
+      </SettingRow>
       <SettingRow id="commitDestination">
         <label className="field">
           <span>Open commits in</span>

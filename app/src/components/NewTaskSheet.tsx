@@ -10,7 +10,7 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
 const title = (word: string) => word[0].toUpperCase() + word.slice(1);
 
 /**
- * The work item sheet. New: every field at once, created at the top of its lane; "Create more"
+ * The work item sheet. New: every field at once, created at the end of its lane that Settings says; "Create more"
  * keeps it open, with the same lane and properties, for the next item. With `task` it edits that
  * item instead, saved together on Save.
  */

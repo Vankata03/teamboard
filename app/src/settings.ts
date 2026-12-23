@@ -21,9 +21,11 @@ export interface Settings {
   /** Where the project theme tints: sidebar and window, the sidebar only, or nowhere. */
   themeTint: ThemeTint;
   commitDestination: CommitDestination;
+  /** Where a new work item lands in its lane. */
+  newTaskPosition: "top" | "bottom";
 }
 
-export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window", commitDestination: "openboard" };
+export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window", commitDestination: "openboard", newTaskPosition: "bottom" };
 
 export const ACCENTS: { token: string; light: string; dark: string }[] = [
   { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },
