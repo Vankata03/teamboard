@@ -729,6 +729,15 @@ async function shoot(page, name) {
     await dialog.waitFor({ timeout: 5000 });
     await dialog.getByRole("button", { name: "Done" }).click();
 
+    // Hide Commit Date leaves the words, which still open it.
+    const date = page.locator(".panel .commit-date");
+    expect((await date.locator("time").count()) === 1, "no commit date to hide");
+    await page.keyboard.press("Control+Alt+D");
+    await date.locator("time").waitFor({ state: "detached" });
+    expect((await date.innerText()) === "Open commit", `it says ${await date.innerText()}`);
+    await page.keyboard.press("Control+Alt+D");
+    await date.locator("time").waitFor();
+
     const destination = async (value) => {
       const settings = await openSettings("General");
       await settings.getByLabel("Open commits in").selectOption(value);
@@ -1265,6 +1274,50 @@ async function shoot(page, name) {
     await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   });
 
+  await check("the open project is renamed in the page header", async () => {
+    const name = () => ob(store, "projects").find((p) => p.key === "OB").name;
+    const until = async (wanted) => {
+      for (let tries = 0; name() !== wanted && tries < 30; tries++) await sleep(100);
+      expect(name() === wanted, `the project is called ${name()}, not ${wanted}`);
+      await page.getByRole("heading", { name: wanted, exact: true }).waitFor();
+    };
+    const field = page.getByRole("textbox", { name: "Project name" });
+    await page.getByRole("heading", { name: "OpenBoard App" }).dblclick();
+    await field.fill("Named in the header");
+    await shoot(page, "rename-project");
+    await page.keyboard.press("Enter");
+    await until("Named in the header");
+    await page.keyboard.press("Control+Alt+R");
+    await field.fill("Dropped");
+    await page.keyboard.press("Escape");
+    await until("Named in the header");
+    // From the project menu, and leaving the field saves.
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Rename project…" }).click();
+    await field.fill("OpenBoard App");
+    await page.getByRole("button", { name: "Display" }).focus();
+    await until("OpenBoard App");
+  });
+
+  await check("Change Icon sets a project's icon and clears it", async () => {
+    const icon = () => ob(store, "export", "--project", "OB").projects[0].icon;
+    const was = icon();
+    const mark = page.locator(".sidebar-row", { hasText: "OpenBoard App" }).locator(".project-mark");
+    const dialog = page.getByRole("dialog", { name: "Icon of OpenBoard App" });
+    await page.keyboard.press("Control+Alt+I");
+    await dialog.waitFor();
+    await shoot(page, "change-icon");
+    await dialog.getByRole("radio", { name: "🎯" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await mark.getByText("🎯").waitFor();
+    expect(icon() === "🎯", `icon is ${icon()}, was ${was}`);
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Change icon…" }).click();
+    await dialog.getByRole("radio", { name: "No icon" }).click();
+    await mark.locator(".swatch").waitFor();
+    expect(icon() === "", `icon is ${icon()}`);
+  });
+
   await check("the project menu from a sidebar row and a Home tile", async () => {
     // Another project than the open one (OpenBoard App): its menu opens it first.
     await page.getByRole("heading", { name: "OpenBoard App" }).waitFor();
@@ -1273,7 +1326,7 @@ async function shoot(page, name) {
     await menu.waitFor();
     await shoot(page, "project-menu-sidebar");
     const items = await menu.getByRole("menuitem").allInnerTexts();
-    for (const item of ["Open", "Rename project…", "Project settings…", "New lane…", "Export project…", "Manage projects…", "Delete project…"]) {
+    for (const item of ["Open", "Rename project…", "Change icon…", "Project settings…", "New lane…", "Export project…", "Manage projects…", "Delete project…"]) {
       expect(items.some((text) => text.includes(item)), `no ${item} in ${items}`);
     }
     await menu.getByRole("menuitem", { name: "Project settings…" }).click();

@@ -4,8 +4,9 @@ import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
 import { CommitDialog } from "./components/CommitDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
+import { ProjectTitle } from "./components/ProjectTitle";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
-import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectSettingsDialog } from "./components/ProjectDialogs";
+import { ManageProjectsDialog, ModuleDialog, projectIcon, ProjectIconDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { ConnectorQuestionDialog, ConnectorsDialog } from "./components/ConnectorsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -124,7 +125,7 @@ export default function App() {
               Sidebar
             </button>
           )}
-          {!home && <h1>{project?.name ?? current?.name}</h1>}
+          {!home && (project ? <ProjectTitle project={project} /> : <h1>{current?.name}</h1>)}
           {project && (
             <div className="toolbar">
               <div className="tabs" role="tablist">
@@ -228,6 +229,7 @@ export default function App() {
       {presentation?.kind === "importChoice" && <ImportChoiceDialog path={presentation.path} />}
       {presentation?.kind === "commit" && <CommitDialog commit={presentation.commit} />}
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
+      {presentation?.kind === "projectIcon" && <ProjectIconDialog projectId={presentation.projectId} />}
       {presentation?.kind === "newProject" && <NewProjectDialog />}
       {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}

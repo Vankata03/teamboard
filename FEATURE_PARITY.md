@@ -32,7 +32,7 @@ symbol decides it, so "❌ GUI · ✅ CLI" counts as ❌).
 | macOS | 96 | 11 | 13 | 120 |
 | Windows | 77 | 25 | 18 | 120 |
 | Linux | 28 | 49 | 43 | 120 |
-| Tauri | 77 | 30 | 14 | 121 |
+| Tauri | 79 | 28 | 14 | 121 |
 
 Headline gaps:
 
@@ -76,8 +76,8 @@ Headline gaps:
 |---|---|---|---|---|
 | Create project | ✅ draft page slid in past last project | ✅ draft page slid in past last project | ◐ modal form | ◐ New project form (sidebar +, ⌘K, Home): name and key, created with `create_project_from` and opened; modal, no icon or theme at creation |
 | Suggested/derived project key while typing | ✅ live suggestion + "Tasks show as KEY-1" preview | ◐ suggestion placeholder + live hint; key box takes 10 chars, core refuses over 5 on Create | ◐ no live suggestion; empty key derived by core at create; field capped at 5 chars | ✅ live suggestion from the core (`suggest_project_key`) as the key's placeholder, editable key, "Work items show as KEY-1" hint |
-| Rename project inline | ✅ double-click title, ⌃⌘R, menu | ◐ sidebar header only (not page header) | ◐ project form only | ◐ rename dialog from the project menu, not inline |
-| One project menu everywhere | ◐ identical from title, sidebar, dots, list, menu bar; Home tiles have none | ✅ same from sidebar header, dots, Home tiles, list (page header has none) | ◐ shorter menu (no Rename, New Module, Manage Projects; adds Move left/right); page-header ⋯ and dot right-click only; Home tiles have none | ✅ same items (`projectMenuItems`) from the page header ⋯, sidebar row and Home tile right-click; no Change Icon or Edit Theme items yet |
+| Rename project inline | ✅ double-click title, ⌃⌘R, menu | ◐ sidebar header only (not page header) | ◐ project form only | ✅ double-click the page title, Ctrl+Alt+R (⌃⌘R on macOS), menu; another project than the open one is renamed in a dialog; checked end to end |
+| One project menu everywhere | ◐ identical from title, sidebar, dots, list, menu bar; Home tiles have none | ✅ same from sidebar header, dots, Home tiles, list (page header has none) | ◐ shorter menu (no Rename, New Module, Manage Projects; adds Move left/right); page-header ⋯ and dot right-click only; Home tiles have none | ✅ same items (`projectMenuItems`) from the page header ⋯, sidebar row and Home tile right-click, Change Icon and Edit Theme included |
 | Manage projects (list, reorder, archive/restore, delete) | ✅ sheet, drag reorder | ◐ ↑↓ reorder, no drag | ◐ no manage page; restore only inside Settings | ◐ dialog: ↑↓ reorder (sidebar follows), open, restore, delete; no drag |
 | Archive / restore project | ✅ | ✅ | ◐ restore via Settings list only | ✅ archive with confirmation; restore in Manage projects |
 | Delete project with confirmation | ✅ cascading-delete warning | ✅ | ✅ | ✅ |
@@ -175,7 +175,7 @@ Headline gaps:
 | Blocked chip on board (unfinished blocker) | ✅ board cards only | ✅ board cards only | ❌ | ✅ board cards only |
 | Outside (connector) links shown on a task | ✅ read-only chips; click opens URL (disabled without one), copy ID/URL | ❌ | ❌ CLI (`connections`) | ◐ read-only links; click opens the URL (disabled without one); no copy ID/URL |
 | Outside links create/disconnect in GUI | ❌ CLI/connector only | ❌ CLI only | ❌ CLI only | ❌ |
-| Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ◐ panel and sheet field resolve a prefix; chip copies the full hash; unlink; commit date always shown (no Show/Hide) |
+| Commit ID set/view/unlink in GUI | ✅ field with resolve, unlink, copy full hash; Show/Hide Commit Date ⌥⌘D | ❌ C# model drops the fields; stored commits silently preserved | ❌ GUI; values preserved untouched through edits / CLI | ✅ panel and sheet field resolve a prefix; chip copies the full hash; unlink; Show/Hide Commit Date ⌥⌘D / Ctrl+Alt+D, also in Settings › General |
 | Commit details (full `git show`, open on GitHub/GitNav) | ✅ local sheet + external destinations (setting), Open Commit ⌥⌘O | ❌ | ❌ | ✅ local dialog; Settings › Open commits in: OpenBoard, GitHub, or GitNav (offered on macOS only, not yet run there); Open Commit ⌥⌘O / Ctrl+Alt+O, or click the commit date; checked end to end on Windows |
 | History tab per task | ✅ actor + sync outcome (applied/older/refused) | ✅ actor + relative time | ◐ field, values, timestamp; no actor, no outcome | ✅ |
 | Restore a single history change in GUI | ◐ task changes (`t<seq>`) only; no project-level (`e<seq>`) | ❌ no `Seq` in C# model, no wrapper, no button | ❌ CLI (`restore-change`) | ◐ task changes (`t<seq>`) only; checked end to end |
@@ -225,7 +225,7 @@ Headline gaps:
 
 | Feature | macOS | Windows | Linux | Tauri |
 |---|---|---|---|---|
-| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing Change Icon; checked on Windows only |
+| Menu bar with the full command set | ✅ App/Edit/File/Project/View/Task menus | ✅ title-bar File/View/Project/Task/Help (no Swimlanes item: Display menu only) | ❌ no menu bar; popovers, context menus, tooltips only | ◐ native menu bar drawn from one command table (File/View/Project/Work Item/Window/Help; macOS adds the app menu and Edit), items enabled, checked and retitled from the app's state, Go to Project and Swimlanes submenus; missing All Projects… (no project list) and Show Page Frame (no such setting); checked on Windows only |
 | Keyboard Shortcuts help | ❌ | ✅ Ctrl+/ dialog renders the command table | ❌ | ✅ Ctrl+/ (⌘/) dialog |
 | Shortcut on every menu/context action | ◐ 4 menu items have none (Archived Work Items, Delete Project, Archive Task, Delete Task); context-menu actions have none | ◐ 7 menu commands have none (Exit, Archived Work Items, Delete Project, Archive Task, Delete Task, Agents guide, About); context-menu actions have none | ◐ limited global set (Ctrl+0, Ctrl+,, Ctrl+Shift+I/E, Esc, …; no tab, lane-create, or module shortcuts) | ◐ menu items and keys come from one table, so they can't drift; 3 menu items have none (Show Backups, Archived Work Items, Delete Project); Delete Work Item is the Delete key; context-menu actions show only Mark done's |
 | Live reload when CLI/agent writes externally | ✅ 1s `data_version` poll; skips during a drag, inline rename, or New Project form; panel merges edits | ✅ same poll, same skips; panel protects unsaved text | ◐ 1s poll, never pauses; each reload rebuilds page and sidebar, dropping half-typed inline entries, open popovers, and a drag in flight | ✅ polls `data_version` once a second |

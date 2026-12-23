@@ -279,9 +279,10 @@ const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` 
 
 /**
  * The item's commit: seven characters (a click copies the full hash), Git's commit time (a
- * click opens the commit), and ✕ to unlink it. Without one, a field takes a hash or prefix, resolved in the project's repository.
+ * click opens the commit; Hide Commit Date leaves only the words), and ✕ to unlink it. Without one, a field takes a hash or prefix, resolved in the project's repository.
  */
 function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | null): void }) {
+  const showDate = useModel((state) => state.settings.showCommitDate);
   const [typed, setTyped] = useState("");
   const [copied, setCopied] = useState(false);
   if (task.commit_id) {
@@ -302,7 +303,7 @@ function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | n
             {copied ? "Copied" : commit.slice(0, 7)}
           </button>
           <button className="commit-date" title={`Open commit (${commandShortcut("open-commit")})`} aria-label="Open commit" onClick={() => useModel.getState().openCommit(task)}>
-            {task.commit_date ? <time dateTime={task.commit_date}>{new Date(task.commit_date).toLocaleString()}</time> : "Open commit"}
+            {showDate && task.commit_date ? <time dateTime={task.commit_date}>{new Date(task.commit_date).toLocaleString()}</time> : "Open commit"}
           </button>
           <button className="link-remove" aria-label="Unlink the commit" onClick={() => onChange(null)}>
             ✕

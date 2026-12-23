@@ -81,6 +81,8 @@ export type Presentation =
   /** Merge or Replace for the export file at `path`. */
   | { kind: "importChoice"; path: string }
   | { kind: "message"; title: string; message: string }
+  /** The icon picker of a project. */
+  | { kind: "projectIcon"; projectId: string }
   /** The New Project form: name and key. */
   | { kind: "newProject" }
   /** A project's right-click menu (sidebar row, Home tile). */
@@ -112,6 +114,8 @@ export interface State {
   /** The open project's archived work items, loaded while the Archived view shows. */
   archived: Task[];
   selectedId: string | null;
+  /** The project whose name is being edited in the page header. */
+  renamingProjectId: string | null;
   /** Items an unfinished item blocks, in the open project. */
   blocked: string[];
   settings: Settings;
@@ -202,8 +206,12 @@ export interface State {
   createProject(name: string, key: string): Promise<boolean>;
   /** Moves an active project `by` places in the sidebar order. */
   moveProject(id: string, by: -1 | 1): Promise<void>;
-  /** The open project unless another is given. */
+  /** Edits the open project's name in the page header, or asks for the name of another one. */
   renameProject(project?: Project): void;
+  /** Ends the edit in the page header; an empty name changes nothing. */
+  finishRenamingProject(name: string): Promise<void>;
+  /** Sets a project's icon, an emoji; empty for none. */
+  setProjectIcon(id: string, icon: string): Promise<void>;
   archiveProject(project?: Project): void;
   restoreProject(id: string): Promise<void>;
   deleteProject(project: Project): void;
@@ -324,6 +332,7 @@ export const useModel = create<State>((set, get) => {
     lastBackup: null,
     archived: [],
     selectedId: null,
+    renamingProjectId: null,
     blocked: [],
     settings: (() => {
       const settings = loadSettings();
@@ -392,13 +401,13 @@ export const useModel = create<State>((set, get) => {
     openProject: async (id) => {
       write("project", id);
       write("place", "project");
-      set({ projectId: id, home: false, selectedId: null, filters: NO_FILTERS });
+      set({ projectId: id, home: false, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
       await get().reload();
     },
 
     goHome: async () => {
       write("place", "home");
-      set({ home: true, selectedId: null });
+      set({ home: true, selectedId: null, renamingProjectId: null });
       await get().reload();
     },
 
@@ -768,6 +777,7 @@ export const useModel = create<State>((set, get) => {
     renameProject: (chosen) => {
       const project = chosen ?? get().projects.find((p) => p.id === get().projectId);
       if (!project) return;
+      if (!get().home && project.id === get().projectId) return set({ renamingProjectId: project.id, presentation: null });
       set({
         presentation: {
           kind: "prompt",
@@ -777,6 +787,25 @@ export const useModel = create<State>((set, get) => {
           action: "Rename",
           submit: (name) => attempt(() => backend.renameProject(project.id, name)).then(() => get().reload()),
         },
+      });
+    },
+
+    finishRenamingProject: async (name) => {
+      const id = get().renamingProjectId;
+      set({ renamingProjectId: null });
+      if (!id || !name) return;
+      await attempt(async () => {
+        await backend.renameProject(id, name);
+        await get().reload();
+      });
+    },
+
+    setProjectIcon: async (id, icon) => {
+      await attempt(async () => {
+        // The newest copy: saving a project saves every field of it.
+        const project = (await backend.projects()).find((each) => each.id === id);
+        if (project && project.icon !== icon) await backend.updateProject({ ...project, icon });
+        await get().reload();
       });
     },
 

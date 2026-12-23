@@ -119,6 +119,12 @@ function GeneralPane() {
           </select>
         </label>
       </SettingRow>
+      <SettingRow id="showCommitDate">
+        <label className="choice">
+          <input type="checkbox" checked={settings.showCommitDate} onChange={() => setSettings({ ...settings, showCommitDate: !settings.showCommitDate })} />
+          Show commit dates
+        </label>
+      </SettingRow>
       <SettingRow id="confirmDelete">
         <label className="choice">
           <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />

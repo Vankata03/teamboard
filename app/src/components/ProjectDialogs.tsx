@@ -15,6 +15,43 @@ export function projectIcon(icon: string): string {
   return /^[\x00-\x7F]*$/.test(icon) ? "" : icon;
 }
 
+/** The icons to pick from, and none. `icon` is the current one, null when it's one this app can't draw. */
+function IconGrid({ icon, onPick }: { icon: string | null; onPick(icon: string): void }) {
+  return (
+    <div className="emoji-grid" role="radiogroup" aria-label="Icon">
+      {EMOJI.map((each) => (
+        <button key={each} role="radio" aria-checked={icon === each} className={`emoji${icon === each ? " current" : ""}`} onClick={() => onPick(each)}>
+          {each}
+        </button>
+      ))}
+      <button role="radio" aria-checked={icon === ""} className={`emoji none${icon === "" ? " current" : ""}`} onClick={() => onPick("")}>
+        No icon
+      </button>
+    </div>
+  );
+}
+
+/** Change Icon: a click on an icon saves it and closes. */
+export function ProjectIconDialog({ projectId }: { projectId: string }) {
+  const { projects, setProjectIcon, present } = useModel();
+  const project = projects.find((p) => p.id === projectId);
+  if (!project) return null;
+  const pick = (icon: string) => {
+    present(null);
+    setProjectIcon(project.id, icon);
+  };
+  return (
+    <Modal title={`Icon of ${project.name}`}>
+      <IconGrid icon={project.icon && !projectIcon(project.icon) ? null : project.icon} onPick={pick} />
+      <div className="dialog-buttons">
+        <button className="button" autoFocus onClick={() => present(null)}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 /** Name, key, notes and the linked Git working tree of the open project, saved together. */
 export function ProjectSettingsDialog() {
   const { projects, projectId, saveProjectSettings, present, error } = useModel();
@@ -55,16 +92,7 @@ export function ProjectSettingsDialog() {
       </label>
       <div className="field">
         <span>Icon</span>
-        <div className="emoji-grid" role="radiogroup" aria-label="Icon">
-          {EMOJI.map((each) => (
-            <button key={each} role="radio" aria-checked={icon === each} className={`emoji${icon === each ? " current" : ""}`} onClick={() => setIcon(each)}>
-              {each}
-            </button>
-          ))}
-          <button role="radio" aria-checked={icon === ""} className={`emoji none${icon === "" ? " current" : ""}`} onClick={() => setIcon("")}>
-            No icon
-          </button>
-        </div>
+        <IconGrid icon={icon} onPick={setIcon} />
       </div>
       <div className="field">
         <span>Color</span>

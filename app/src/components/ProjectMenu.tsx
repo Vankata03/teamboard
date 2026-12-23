@@ -18,6 +18,7 @@ export function projectMenuItems(project: Project): (MenuItem | null)[] {
   return [
     ...(open ? [] : [{ label: "Open", run: () => model.openProject(project.id) }]),
     { label: "Rename project…", run: () => model.renameProject(project) },
+    { label: "Change icon…", run: () => model.present({ kind: "projectIcon", projectId: project.id }) },
     { label: "Project settings…", run: then(() => useModel.getState().present({ kind: "projectSettings" })) },
     { label: "Edit theme…", run: then(() => useModel.getState().present({ kind: "themeEditor" })) },
     null,

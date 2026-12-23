@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SearchResults } from "../backend/types";
 import { backend, useModel } from "../model";
 import { IS_MAC, MOD } from "../platform";
+import { commandShortcut } from "../commands";
 import { matchingSettings, PANES, settingLocation } from "../settingsCatalog";
 
 interface Row {
@@ -50,6 +51,7 @@ export function SearchPalette() {
 
   const rows = useMemo<Row[]>(() => {
     const words = query.trim().toLowerCase();
+    const open = model.home ? undefined : model.projects.find((project) => project.id === model.projectId);
     const commands: Row[] = [
       { key: "c-new", group: "Commands", title: "New work item", detail: `${MOD}N`, run: () => (close(), model.createTask()) },
       { key: "c-project", group: "Commands", title: "New project", run: () => model.newProject() },
@@ -65,6 +67,13 @@ export function SearchPalette() {
       { key: "c-modules", group: "Commands", title: "Show modules", run: () => (close(), model.setView("modules")) },
       { key: "c-labels", group: "Commands", title: "Show labels", run: () => (close(), model.setView("labels")) },
       { key: "c-theme", group: "Commands", title: "Edit theme", detail: `${IS_MAC ? "⇧⌘" : "Ctrl+Shift+"}T`, run: () => model.present({ kind: "themeEditor" }) },
+      ...(open
+        ? [
+            { key: "c-icon", group: "Commands", title: `Change icon of ${open.name}`, detail: commandShortcut("change-icon") ?? undefined, run: () => model.present({ kind: "projectIcon", projectId: open.id }) },
+            { key: "c-rename-project", group: "Commands", title: `Rename ${open.name}`, detail: commandShortcut("rename-project") ?? undefined, run: () => (close(), model.renameProject(open)) },
+          ]
+        : []),
+      { key: "c-commit-date", group: "Commands", title: `${model.settings.showCommitDate ? "Hide" : "Show"} commit dates`, detail: commandShortcut("commit-date") ?? undefined, run: () => (close(), model.setSettings({ ...model.settings, showCommitDate: !model.settings.showCommitDate })) },
       { key: "c-settings", group: "Commands", title: "Settings", detail: `${MOD},`, run: () => model.present({ kind: "settings" }) },
       { key: "c-connectors", group: "Commands", title: "Connectors", run: () => model.present({ kind: "connectors" }) },
       ...(model.connectors.length ? [{ key: "c-run-connectors", group: "Commands", title: "Run all connectors", detail: IS_MAC ? "⌥⌘R" : "Ctrl+Alt+Shift+R", run: () => (close(), model.runAllConnectors()) }] : []),

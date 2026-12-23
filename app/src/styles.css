@@ -178,6 +178,22 @@ button {
   margin: 0;
 }
 
+/* The project's name edited in place: the heading's own text, with a line under it. */
+.project-title-field {
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  box-shadow: 0 1px 0 var(--accent);
+}
+
 .button {
   border: 1px solid var(--border);
   background: var(--surface-2);
