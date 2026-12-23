@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SearchResults } from "../backend/types";
 import { backend, useModel } from "../model";
 import { IS_MAC, MOD } from "../platform";
+import { matchingSettings, PANES, settingLocation } from "../settingsCatalog";
 
 interface Row {
   key: string;
@@ -13,7 +14,7 @@ interface Row {
 
 /**
  * ⌘K (Ctrl+K): search every project's work items, projects and modules, and run commands.
- * Every word must match somewhere; the core ranks the results (`core/src/search.rs`).
+ * Settings are found too, and open at their row. Every word must match somewhere; the core ranks the results (`core/src/search.rs`).
  */
 export function SearchPalette() {
   const model = useModel();
@@ -74,6 +75,19 @@ export function SearchPalette() {
       { key: "c-workspace", group: "Commands", title: "Add workspace", run: () => model.present({ kind: "addWorkspace" }) },
       ...releaseRows(),
     ].filter((row) => !words || words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)));
+    // Each pane and each setting, a connector's own included; only once something is typed.
+    const settings: Row[] = [
+      ...PANES.map(({ pane, label }) => ({ key: `s-pane-${pane}`, group: "Settings", title: `${label} settings`, run: () => model.present({ kind: "settings", pane }) })).filter(
+        (row) => words && words.split(/\s+/).every((word) => row.title.toLowerCase().includes(word)),
+      ),
+      ...matchingSettings(query, model.connectors).map((entry) => ({
+        key: `s-${entry.id}`,
+        group: "Settings",
+        title: entry.title,
+        detail: settingLocation(entry),
+        run: () => model.present(entry.connector ? { kind: "connectors", id: entry.connector } : { kind: "settings", reveal: entry.id }),
+      })),
+    ];
     if (!results) {
       // An empty query lists the projects, to switch quickly.
       const projects = model.projects.map((project) => ({
@@ -83,7 +97,7 @@ export function SearchPalette() {
         detail: project.key,
         run: () => (close(), model.openProject(project.id)),
       }));
-      return words ? commands : [...projects, ...commands];
+      return words ? [...commands, ...settings] : [...projects, ...commands];
     }
     return [
       ...results.tasks.map((task) => ({
@@ -112,10 +126,11 @@ export function SearchPalette() {
         run: () => (close(), model.openProject(module.project_id)),
       })),
       ...commands,
+      ...settings,
     ];
     // `close` and `keyOf` read the model passed in; the rows only change with these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, query, model.projects, model.projectId, model.tasks, model.selectedId]);
+  }, [results, query, model.projects, model.projectId, model.tasks, model.selectedId, model.connectors]);
 
   useEffect(() => setActive(0), [rows.length, query]);
 

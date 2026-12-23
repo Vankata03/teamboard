@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Confirm, Prompt, useModel } from "../model";
 
 /** A modal over the window: Escape or a click outside closes it, or runs `onClose` (a step going back). */
-export function Modal({ title, wide, onClose, children }: { title: string; wide?: boolean; onClose?(): void; children: React.ReactNode }) {
+export function Modal({ title, wide, className, onClose, children }: { title: string; wide?: boolean; className?: string; onClose?(): void; children: React.ReactNode }) {
   const close = onClose ?? (() => useModel.getState().present(null));
   return (
     <div className="backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()} onKeyDown={(event) => {
@@ -11,7 +11,7 @@ export function Modal({ title, wide, onClose, children }: { title: string; wide?
         event.stopPropagation();
         close();
       }}>
-      <div className={`dialog${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`dialog${wide ? " wide" : ""}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {children}
       </div>

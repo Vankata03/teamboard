@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CommandStatus } from "../backend/types";
 import { commandLine, useModel } from "../model";
 import { ACCENTS, Appearance, CommitDestination, ThemeTint } from "../settings";
+import { lastPane, matchingSettings, PANES, paneLabel, rememberPane, settingById, SettingEntry, SettingsPane } from "../settingsCatalog";
+import { DisplayChoices } from "./BoardControls";
+import { summary } from "./connectorText";
 import { Modal } from "./Dialogs";
-import { IS_MAC } from "../platform";
+import { IS_MAC, isMod } from "../platform";
+import { RevealedSetting, SettingRow } from "./SettingRow";
 
 const FILE_MANAGER = IS_MAC ? "Finder" : navigator.userAgent.includes("Windows") ? "File Explorer" : "the file manager";
 
@@ -14,7 +18,7 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
 ];
 
 /** The `openboard` command: on PATH or not, and the lines that connect an MCP client. */
-function AgentsSection() {
+function AgentsPane() {
   const [status, setStatus] = useState<CommandStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -45,17 +49,20 @@ function AgentsSection() {
     });
 
   return (
-    <section className="settings-section">
-      <h3>Agents</h3>
-      {status?.executable && (
-        <label className="choice">
-          <input type="checkbox" checked={status.installed} disabled={busy || !status.can_change} onChange={() => install(!status.installed)} />
-          Use the openboard command in terminals
-        </label>
+    <>
+      {status && (
+        <SettingRow id="command">
+          {status.executable && (
+            <label className="choice">
+              <input type="checkbox" checked={status.installed} disabled={busy || !status.can_change} onChange={() => install(!status.installed)} />
+              Use the openboard command in terminals
+            </label>
+          )}
+          <p className="settings-path">{status.detail}</p>
+        </SettingRow>
       )}
-      {status && <p className="settings-path">{status.detail}</p>}
       {status?.mcp && (
-        <>
+        <SettingRow id="mcp">
           <p className="settings-path">
             Connect Claude Code to this workspace: <code>{status.mcp}</code>
           </p>
@@ -69,57 +76,22 @@ function AgentsSection() {
               </button>
             )}
           </div>
-        </>
+        </SettingRow>
       )}
       {error && (
         <p className="settings-path" role="alert">
           {error}
         </p>
       )}
-    </section>
+    </>
   );
 }
 
-/** App settings, kept on this computer, plus the open workspace's data file, export and import. */
-export function SettingsDialog() {
-  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, showDataFile, showBackups, present } = useModel();
-  const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
+function GeneralPane() {
+  const { settings, setSettings } = useModel();
   return (
-    <Modal title="Settings" wide>
-      <section className="settings-section">
-        <h3>Appearance</h3>
-        <div className="segmented" role="radiogroup" aria-label="Appearance">
-          {APPEARANCES.map((each) => (
-            <button key={each.value} role="radio" aria-checked={settings.appearance === each.value} className={`tab${settings.appearance === each.value ? " current" : ""}`} onClick={() => setSettings({ ...settings, appearance: each.value })}>
-              {each.label}
-            </button>
-          ))}
-        </div>
-        <div className="accent-row" role="radiogroup" aria-label="Accent color">
-          {ACCENTS.map((accent) => (
-            <button
-              key={accent.token}
-              role="radio"
-              aria-checked={settings.accent === accent.token}
-              aria-label={accent.token[0].toUpperCase() + accent.token.slice(1)}
-              title={accent.token[0].toUpperCase() + accent.token.slice(1)}
-              className={`accent-dot${settings.accent === accent.token ? " current" : ""}`}
-              style={{ background: accent.light }}
-              onClick={() => setSettings({ ...settings, accent: accent.token })}
-            />
-          ))}
-        </div>
-        <label className="field">
-          <span>Project theme</span>
-          <select value={settings.themeTint} onChange={(event) => setSettings({ ...settings, themeTint: event.target.value as ThemeTint })}>
-            <option value="window">Sidebar and window</option>
-            <option value="sidebar">Sidebar only</option>
-            <option value="off">Off</option>
-          </select>
-        </label>
-      </section>
-      <section className="settings-section">
-        <h3>Start</h3>
+    <>
+      <SettingRow id="openAt">
         <label className="field">
           <span>Open at launch</span>
           <select value={settings.openAt} onChange={(event) => setSettings({ ...settings, openAt: event.target.value as "home" | "last" })}>
@@ -127,13 +99,8 @@ export function SettingsDialog() {
             <option value="home">Home</option>
           </select>
         </label>
-      </section>
-      <section className="settings-section">
-        <h3>Work items</h3>
-        <label className="choice">
-          <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />
-          Ask before deleting a work item
-        </label>
+      </SettingRow>
+      <SettingRow id="commitDestination">
         <label className="field">
           <span>Open commits in</span>
           <select value={settings.commitDestination} onChange={(event) => setSettings({ ...settings, commitDestination: event.target.value as CommitDestination })}>
@@ -142,43 +109,110 @@ export function SettingsDialog() {
             {IS_MAC && <option value="gitnav">GitNav</option>}
           </select>
         </label>
-      </section>
-      <AgentsSection />
-      <section className="settings-section">
-        <h3>Connectors</h3>
-        <p className="settings-path">Keep this workspace in step with other devices and services.</p>
-        <div className="preset-row">
-          <button className="button" onClick={() => present({ kind: "connectors" })}>
-            Manage connectors…
-          </button>
+      </SettingRow>
+      <SettingRow id="confirmDelete">
+        <label className="choice">
+          <input type="checkbox" checked={settings.confirmDelete} onChange={() => setSettings({ ...settings, confirmDelete: !settings.confirmDelete })} />
+          Ask before deleting a work item
+        </label>
+      </SettingRow>
+    </>
+  );
+}
+
+function AppearancePane() {
+  const { settings, setSettings } = useModel();
+  return (
+    <>
+      <SettingRow id="appearance">
+        <div className="field">
+          <span>Theme</span>
+          <div className="segmented" role="radiogroup" aria-label="Theme">
+            {APPEARANCES.map((each) => (
+              <button key={each.value} role="radio" aria-checked={settings.appearance === each.value} className={`tab${settings.appearance === each.value ? " current" : ""}`} onClick={() => setSettings({ ...settings, appearance: each.value })}>
+                {each.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </section>
-      <section className="settings-section">
-        <h3>Data</h3>
+      </SettingRow>
+      <SettingRow id="accent">
+        <div className="field">
+          <span>Accent color</span>
+          <div className="accent-row" role="radiogroup" aria-label="Accent color">
+            {ACCENTS.map((accent) => (
+              <button
+                key={accent.token}
+                role="radio"
+                aria-checked={settings.accent === accent.token}
+                aria-label={accent.token[0].toUpperCase() + accent.token.slice(1)}
+                title={accent.token[0].toUpperCase() + accent.token.slice(1)}
+                className={`accent-dot${settings.accent === accent.token ? " current" : ""}`}
+                style={{ background: accent.light }}
+                onClick={() => setSettings({ ...settings, accent: accent.token })}
+              />
+            ))}
+          </div>
+        </div>
+      </SettingRow>
+      <SettingRow id="themeTint">
+        <label className="field">
+          <span>Project theme</span>
+          <select value={settings.themeTint} onChange={(event) => setSettings({ ...settings, themeTint: event.target.value as ThemeTint })}>
+            <option value="window">Sidebar and window</option>
+            <option value="sidebar">Sidebar only</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      </SettingRow>
+    </>
+  );
+}
+
+/** The open workspace's data file, backups, export and import. */
+function DataPane() {
+  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, showDataFile, showBackups } = useModel();
+  const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
+  return (
+    <>
+      <SettingRow id="dataFile">
+        <h4>Data file</h4>
         {workspace && (
           <p className="settings-path">
             {workspace.name}: <code>{workspace.path}</code>
-          </p>
-        )}
-        <label className="choice">
-          <input type="checkbox" checked={settings.automaticBackups} onChange={() => setSettings({ ...settings, automaticBackups: !settings.automaticBackups })} />
-          Back up every day (the newest 14 are kept in Backups beside the data file)
-        </label>
-        {lastBackup && (
-          <p className="settings-path">
-            Last backup: <code>{lastBackup}</code>
           </p>
         )}
         <div className="preset-row">
           <button className="button" title={`Show the data file in ${FILE_MANAGER}`} onClick={showDataFile}>
             Show data file
           </button>
-          <button className="button" title={`Open the Backups folder in ${FILE_MANAGER}`} onClick={showBackups}>
-            Show backups
-          </button>
+        </div>
+      </SettingRow>
+      <SettingRow id="automaticBackups">
+        <label className="choice">
+          <input type="checkbox" checked={settings.automaticBackups} onChange={() => setSettings({ ...settings, automaticBackups: !settings.automaticBackups })} />
+          Back up every day (the newest 14 are kept in Backups beside the data file)
+        </label>
+      </SettingRow>
+      <SettingRow id="backups">
+        <h4>Backups</h4>
+        {lastBackup && (
+          <p className="settings-path">
+            Last backup: <code>{lastBackup}</code>
+          </p>
+        )}
+        <div className="preset-row">
           <button className="button" onClick={backupNow}>
             Back up now
           </button>
+          <button className="button" title={`Open the Backups folder in ${FILE_MANAGER}`} onClick={showBackups}>
+            Show backups
+          </button>
+        </div>
+      </SettingRow>
+      <SettingRow id="transfer">
+        <h4>Import and export</h4>
+        <div className="preset-row">
           <button className="button" onClick={() => exportData(null)}>
             Export all data…
           </button>
@@ -186,7 +220,124 @@ export function SettingsDialog() {
             Import…
           </button>
         </div>
-      </section>
+      </SettingRow>
+    </>
+  );
+}
+
+/** The installed connectors; each opens in the Connectors dialog, where they are set up. */
+function ConnectorsPane() {
+  const { connectors, present } = useModel();
+  return (
+    <>
+      <p className="settings-path">Keep this workspace in step with other devices and services.</p>
+      {connectors.map((connector) => (
+        <button key={connector.id} className="settings-connector" onClick={() => present({ kind: "connectors", id: connector.id })}>
+          <span>{connector.name}</span>
+          <small>{summary(connector)}</small>
+        </button>
+      ))}
+      <div className="preset-row">
+        <button className="button" onClick={() => present({ kind: "connectors" })}>
+          Manage connectors…
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * App settings, kept on this computer, and the open workspace's data: panes on the left under a
+ * search field (Ctrl+F, ⌘F), the chosen pane on the right. Typing lists the matching settings by
+ * pane; picking one, or Enter for the first, opens its pane and points out its row. Ctrl+K hands
+ * over a setting (`reveal`) or a pane the same way. Escape clears a search first, then closes.
+ */
+export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; reveal?: string }) {
+  const { connectors, present } = useModel();
+  const [pane, setPane] = useState<SettingsPane>(() => (reveal && settingById(reveal)?.pane) || asked || lastPane());
+  const [query, setQuery] = useState("");
+  const [revealed, setRevealed] = useState(reveal ? { id: reveal, at: 0 } : null);
+  const search = useRef<HTMLInputElement>(null);
+  const results = matchingSettings(query, connectors);
+
+  useEffect(() => rememberPane(pane), [pane]);
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = window.setTimeout(() => setRevealed(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [revealed]);
+
+  const show = (next: SettingsPane) => {
+    setPane(next);
+    setRevealed(null);
+  };
+  const pick = (entry: SettingEntry) => {
+    if (entry.connector) return present({ kind: "connectors", id: entry.connector });
+    setPane(entry.pane);
+    setRevealed((last) => ({ id: entry.id, at: (last?.at ?? 0) + 1 }));
+  };
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape" && query) {
+      event.stopPropagation();
+      setQuery("");
+      search.current?.focus();
+    } else if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      search.current?.select();
+    }
+  };
+
+  return (
+    <Modal title="Settings" className="settings-dialog">
+      {/* Takes the focus of a click beside a control, so the keys above keep working. */}
+      <div className="settings-body" tabIndex={-1} onKeyDown={onKeyDown}>
+        <nav className="settings-panes" aria-label="Settings panes">
+          <input
+            ref={search}
+            type="search"
+            className="settings-search"
+            placeholder="Search"
+            aria-label="Search settings"
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => event.key === "Enter" && results[0] && pick(results[0])}
+          />
+          <div className="settings-pane-list">
+            {!query.trim()
+              ? PANES.map((each) => (
+                  <button key={each.pane} className={`sidebar-row${pane === each.pane ? " current" : ""}`} aria-current={pane === each.pane ? "page" : undefined} onClick={() => show(each.pane)}>
+                    {each.label}
+                  </button>
+                ))
+              : PANES.filter((each) => results.some((entry) => entry.pane === each.pane)).map((each) => (
+                  <section key={each.pane} aria-label={each.label}>
+                    <div className="palette-group">{each.label}</div>
+                    {results
+                      .filter((entry) => entry.pane === each.pane)
+                      .map((entry) => (
+                        <button key={entry.id} className={`sidebar-row settings-result${revealed?.id === entry.id ? " current" : ""}`} onClick={() => pick(entry)}>
+                          {entry.title}
+                          {entry.section && <small>{entry.section}</small>}
+                        </button>
+                      ))}
+                  </section>
+                ))}
+            {query.trim() && results.length === 0 && <div className="empty">No settings match “{query}”.</div>}
+          </div>
+        </nav>
+        <section className="settings-pane" aria-label={paneLabel(pane)}>
+          <h3>{paneLabel(pane)}</h3>
+          <RevealedSetting.Provider value={revealed}>
+            {pane === "general" && <GeneralPane />}
+            {pane === "appearance" && <AppearancePane />}
+            {pane === "board" && <DisplayChoices swimlanes />}
+            {pane === "data" && <DataPane />}
+            {pane === "connectors" && <ConnectorsPane />}
+            {pane === "agents" && <AgentsPane />}
+          </RevealedSetting.Provider>
+        </section>
+      </div>
       <div className="dialog-buttons">
         <button className="button prominent" onClick={() => present(null)}>
           Done

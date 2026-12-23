@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
 import { CommitDetails, ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
+import type { SettingsPane } from "./settingsCatalog";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
 // App state, like the Mac app's AppModel: the loaded arrays are written only here, and every store
@@ -60,7 +61,8 @@ export type Presentation =
   | { kind: "manageProjects" }
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }
-  | { kind: "settings" }
+  /** Settings: the pane shown last, a given one, or the pane of the setting to point out. */
+  | { kind: "settings"; pane?: SettingsPane; reveal?: string }
   /** The connectors, with one of them open when its id is given. */
   | { kind: "connectors"; id?: string }
   /** What a connector's run asked. */

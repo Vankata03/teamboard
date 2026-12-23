@@ -1587,17 +1587,134 @@ select {
 
 /* Settings */
 
-.settings-section {
+.dialog.settings-dialog {
+  width: min(820px, 94vw);
+  height: min(620px, 90vh);
+  overflow: hidden;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 18px;
+  outline: none;
+}
+
+.settings-panes {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+  min-height: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
 }
 
-.settings-section h3 {
+.settings-search {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  min-width: 0;
+}
+
+.settings-pane-list,
+.settings-pane-list section {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-pane-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings-pane-list .sidebar-row {
+  flex: none;
+}
+
+/* `.dialog.settings-dialog` outranks the tinted window's sidebar rows, which are see-through. */
+.dialog.settings-dialog .settings-pane-list .sidebar-row:hover,
+.dialog.settings-dialog .settings-pane-list .sidebar-row.current {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.settings-result {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.settings-result small {
+  color: var(--text-3);
+}
+
+.settings-pane {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 8px 8px;
+}
+
+.settings-pane h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.settings-pane h4 {
   margin: 0;
   font-size: 13px;
+  font-weight: 500;
+}
+
+.settings-pane .field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 6px;
+  transition: background 0.4s, box-shadow 0.4s;
+}
+
+/* What search points out: the shadow stretches the highlight past the row's edges. */
+.setting-row.revealed {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent);
+  transition: none;
+}
+
+.settings-connector {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.settings-connector small {
   color: var(--text-2);
 }
 

@@ -216,6 +216,14 @@ async function shoot(page, name) {
   for (let attempt = 0; attempt < 40 && !existsSync(store); attempt++) await sleep(250);
   run(["--store", store, "import", join(root, "samples/sample-data.json")]);
 
+  /** Opens Settings at a pane and answers its dialog. */
+  const openSettings = async (pane) => {
+    await page.keyboard.press("Control+,");
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("navigation").getByRole("button", { name: pane, exact: true }).click();
+    return settings;
+  };
+
   await check("live reload shows imported data", async () => {
     await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click({ timeout: 10000 });
     await page.locator(".card", { hasText: "OB-7" }).waitFor();
@@ -621,8 +629,7 @@ async function shoot(page, name) {
     await dialog.getByRole("button", { name: "Done" }).click();
 
     const destination = async (value) => {
-      await page.keyboard.press("Control+,");
-      const settings = page.getByRole("dialog", { name: "Settings" });
+      const settings = await openSettings("General");
       await settings.getByLabel("Open commits in").selectOption(value);
       await settings.getByRole("button", { name: "Done" }).click();
     };
@@ -744,7 +751,7 @@ async function shoot(page, name) {
 
   await check("Settings show the data file and the backups folder", async () => {
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+,");
+    await openSettings("Data");
     await page.getByRole("button", { name: "Show data file" }).click();
     await page.getByRole("button", { name: "Show backups" }).click();
     await waitOpened(`reveal ${store}`);
@@ -758,8 +765,7 @@ async function shoot(page, name) {
     const stored = () => /Path\s+(REG_\w+)\s+(.*)/.exec(reg("query", `HKCU\\${pathKey}`, "/v", "Path")).slice(1, 3).join(" ").trim();
     try {
       await page.keyboard.press("Escape");
-      await page.keyboard.press("Control+,");
-      const settings = page.getByRole("dialog", { name: "Settings" });
+      const settings = await openSettings("Agents");
       const toggle = settings.getByRole("checkbox", { name: "Use the openboard command in terminals" });
       await toggle.waitFor();
       expect(!(await toggle.isChecked()), "on before it was turned on");
@@ -780,8 +786,16 @@ async function shoot(page, name) {
 
   await check("Settings switch the appearance and accent", async () => {
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = await openSettings("Appearance");
+    // The tinted window's own sidebar rows must not win here: their color all but vanishes on a dialog.
+    const [row, wanted] = await settings.evaluate((dialog) => {
+      const sample = dialog.appendChild(document.createElement("i"));
+      sample.style.background = "var(--surface-2)";
+      const colors = [dialog.querySelector("[aria-current=page]"), sample].map((element) => getComputedStyle(element).backgroundColor);
+      sample.remove();
+      return colors;
+    });
+    expect(row === wanted, `the open pane is ${row}, not ${wanted}`);
     await settings.getByRole("radio", { name: "Dark" }).click();
     await settings.getByRole("radio", { name: "Teal" }).click();
     expect((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "data-theme isn't dark");
@@ -791,6 +805,48 @@ async function shoot(page, name) {
     await settings.getByRole("radio", { name: "System" }).click();
     await settings.getByRole("radio", { name: "Indigo" }).click();
     await shoot(page, "settings");
+    await settings.getByRole("button", { name: "Done" }).click();
+  });
+
+  await check("Settings search finds a control, opens its pane and points it out", async () => {
+    await page.keyboard.press("Escape");
+    const settings = await openSettings("General");
+    const search = settings.getByLabel("Search settings");
+    await page.keyboard.press("Control+F");
+    // Every word starts a word of the title, the section or the synonyms; accents and case don't count.
+    await page.keyboard.type("CARD déad");
+    await settings.getByRole("button", { name: "Due date" }).waitFor();
+    await page.keyboard.press("Enter");
+    const pane = settings.getByRole("region", { name: "Board" });
+    await pane.locator('[data-setting="field-due"].revealed').waitFor({ timeout: 1500 });
+    await shoot(page, "settings-search");
+    await pane.locator(".revealed").waitFor({ state: "detached", timeout: 4000 });
+    await pane.getByLabel("Due date").uncheck();
+    expect((await page.locator(".card .due-chip, .card .chip.due").count()) === 0, "due dates still on the cards");
+    await pane.getByLabel("Due date").check();
+    await search.fill("nothing like it");
+    await settings.getByText("No settings match").waitFor();
+    // Escape clears the search, then closes; the pane is remembered.
+    await page.keyboard.press("Escape");
+    expect((await search.inputValue()) === "", "the search wasn't cleared");
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+,");
+    await pane.waitFor();
+    await page.keyboard.press("Escape");
+  });
+
+  await check("Ctrl+K finds a setting and opens it, and a pane", async () => {
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("daily backup");
+    await page.getByRole("option", { name: "Back up every day" }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("region", { name: "Data" }).locator('[data-setting="automaticBackups"].revealed').waitFor({ timeout: 1500 });
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("agents settings");
+    await page.getByRole("option", { name: "Agents settings" }).click();
+    await settings.getByRole("region", { name: "Agents" }).waitFor();
+    await shoot(page, "settings-agents");
     await settings.getByRole("button", { name: "Done" }).click();
   });
 
@@ -876,8 +932,7 @@ async function shoot(page, name) {
 
   await check("Settings choose where the project theme tints", async () => {
     const styles = () => page.evaluate(() => [document.querySelector(".window").style.background, document.querySelector(".page").style.background]);
-    await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = await openSettings("Appearance");
     const scope = settings.getByLabel("Project theme");
     await scope.selectOption("sidebar");
     let [window, wash] = await styles();
@@ -1000,7 +1055,7 @@ async function shoot(page, name) {
     const automatic = () => (existsSync(folder) ? readdirSync(folder).filter((name) => name.startsWith("OpenBoard ")) : []);
     expect(automatic().length === 1, `automatic backups: ${automatic()}`);
     await sleep(1100);
-    await page.keyboard.press("Control+,");
+    await openSettings("Data");
     await page.getByRole("button", { name: "Back up now" }).click();
     // "Last backup:" already shows the automatic one, so wait for the file instead.
     for (let tries = 0; automatic().length < 2 && tries < 50; tries++) await sleep(100);
@@ -1272,6 +1327,16 @@ else if (settings.title === "slow") {
     await shoot(page, "connectors");
   });
 
+  await check("Settings list the connector, and search opens its own settings", async () => {
+    await page.keyboard.press("Escape");
+    const settings = await openSettings("Connectors");
+    await settings.getByRole("button", { name: /^Probe/ }).waitFor();
+    await shoot(page, "settings-connectors");
+    await settings.getByLabel("Search settings").fill("probe repo");
+    await page.keyboard.press("Enter");
+    await row.getByLabel("Repo").waitFor();
+  });
+
   await check("a connector's schedule takes a cron line and refuses nonsense", async () => {
     await row.getByLabel("How often").selectOption("custom");
     await row.getByLabel("Schedule").fill("often");
@@ -1385,7 +1450,7 @@ else if (settings.title === "slow") {
 
   await check("import merges, then Replace All keeps a backup", async () => {
     const before = ob(store, "projects").length;
-    await page.keyboard.press("Control+,");
+    await openSettings("Data");
     await page.getByRole("button", { name: "Import…" }).click();
     await page.getByRole("dialog", { name: "Import" }).waitFor();
     await shoot(page, "import");
@@ -1393,7 +1458,7 @@ else if (settings.title === "slow") {
     await page.getByRole("dialog", { name: "Imported" }).waitFor({ timeout: 5000 });
     await page.getByRole("button", { name: "OK" }).click();
     expect(ob(store, "projects").length === before, "merging the same project changed the project count");
-    await page.keyboard.press("Control+,");
+    await openSettings("Data");
     await page.getByRole("button", { name: "Import…" }).click();
     await page.getByRole("button", { name: "Replace All" }).click();
     await page.getByRole("dialog", { name: "Imported" }).waitFor({ timeout: 5000 });

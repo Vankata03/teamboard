@@ -2,6 +2,7 @@ import { Priority, TaskKind } from "../backend/types";
 import { CARD_FIELDS, DoneWindow, Filters, filtering, NO_FILTERS } from "../display";
 import { useModel } from "../model";
 import { Popover } from "./Popover";
+import { SettingRow } from "./SettingRow";
 
 const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
 const PRIORITIES: Priority[] = ["urgent", "high", "medium", "low", "none"];
@@ -77,7 +78,67 @@ const WINDOWS: { value: DoneWindow; label: string }[] = [
   { value: "all", label: "All" },
 ];
 
-/** Card fields, the backlog column, density, and how far back Done lanes reach. */
+/** Swimlanes, card fields, the backlog column, density, and how far back Done lanes reach. */
+export function DisplayChoices({ swimlanes }: { swimlanes: boolean }) {
+  const { display, setDisplay } = useModel();
+  return (
+    <>
+      {swimlanes && (
+        <SettingRow id="swimlanes">
+          <label className="field">
+            <span>Swimlanes</span>
+            <select value={display.swimlanes} onChange={(event) => setDisplay({ ...display, swimlanes: event.target.value as typeof display.swimlanes })}>
+              <option value="none">None</option>
+              <option value="module">Module</option>
+              <option value="priority">Priority</option>
+              <option value="label">Label</option>
+            </select>
+          </label>
+        </SettingRow>
+      )}
+      <fieldset className="choice-group">
+        <legend>Card fields</legend>
+        {CARD_FIELDS.map(({ field, label }) => (
+          <SettingRow key={field} id={`field-${field}`}>
+            <label className="choice">
+              <input type="checkbox" checked={display.fields[field]} onChange={() => setDisplay({ ...display, fields: { ...display.fields, [field]: !display.fields[field] } })} />
+              {label}
+            </label>
+          </SettingRow>
+        ))}
+      </fieldset>
+      <SettingRow id="backlog">
+        <label className="choice">
+          <input type="checkbox" checked={display.backlog} onChange={() => setDisplay({ ...display, backlog: !display.backlog })} />
+          Show the backlog on the board
+        </label>
+      </SettingRow>
+      <SettingRow id="density">
+        <label className="field">
+          <span>Density</span>
+          <select value={display.density} onChange={(event) => setDisplay({ ...display, density: event.target.value as typeof display.density })}>
+            <option value="comfortable">Comfortable</option>
+            <option value="compact">Compact</option>
+          </select>
+        </label>
+      </SettingRow>
+      <SettingRow id="doneWindow">
+        <label className="field">
+          <span>Done lanes show</span>
+          <select value={display.doneWindow} onChange={(event) => setDisplay({ ...display, doneWindow: event.target.value as DoneWindow })}>
+            {WINDOWS.map((each) => (
+              <option key={each.value} value={each.value}>
+                {each.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </SettingRow>
+    </>
+  );
+}
+
+/** The layout, and the same choices as Settings › Board. */
 export function DisplayMenu() {
   const { display, setDisplay } = useModel();
   return (
@@ -89,47 +150,7 @@ export function DisplayMenu() {
           </button>
         ))}
       </div>
-      {display.layout === "board" && (
-        <label className="field">
-          <span>Swimlanes</span>
-          <select value={display.swimlanes} onChange={(event) => setDisplay({ ...display, swimlanes: event.target.value as typeof display.swimlanes })}>
-            <option value="none">None</option>
-            <option value="module">Module</option>
-            <option value="priority">Priority</option>
-            <option value="label">Label</option>
-          </select>
-        </label>
-      )}
-      <fieldset className="choice-group">
-        <legend>Card fields</legend>
-        {CARD_FIELDS.map(({ field, label }) => (
-          <label key={field} className="choice">
-            <input type="checkbox" checked={display.fields[field]} onChange={() => setDisplay({ ...display, fields: { ...display.fields, [field]: !display.fields[field] } })} />
-            {label}
-          </label>
-        ))}
-      </fieldset>
-      <label className="choice">
-        <input type="checkbox" checked={display.backlog} onChange={() => setDisplay({ ...display, backlog: !display.backlog })} />
-        Show the backlog on the board
-      </label>
-      <label className="field">
-        <span>Density</span>
-        <select value={display.density} onChange={(event) => setDisplay({ ...display, density: event.target.value as typeof display.density })}>
-          <option value="comfortable">Comfortable</option>
-          <option value="compact">Compact</option>
-        </select>
-      </label>
-      <label className="field">
-        <span>Done lanes show</span>
-        <select value={display.doneWindow} onChange={(event) => setDisplay({ ...display, doneWindow: event.target.value as DoneWindow })}>
-          {WINDOWS.map((each) => (
-            <option key={each.value} value={each.value}>
-              {each.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <DisplayChoices swimlanes={display.layout === "board"} />
     </Popover>
   );
 }

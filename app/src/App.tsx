@@ -208,7 +208,7 @@ export default function App() {
       {presentation?.kind === "themeEditor" && <ThemeEditor />}
       {presentation?.kind === "manageProjects" && <ManageProjectsDialog />}
       {presentation?.kind === "module" && <ModuleDialog module={presentation.module} />}
-      {presentation?.kind === "settings" && <SettingsDialog />}
+      {presentation?.kind === "settings" && <SettingsDialog pane={presentation.pane} reveal={presentation.reveal} />}
       {presentation?.kind === "connectors" && <ConnectorsDialog id={presentation.id} />}
       {presentation?.kind === "connectorQuestion" && <ConnectorQuestionDialog key={presentation.id} id={presentation.id} />}
       {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
