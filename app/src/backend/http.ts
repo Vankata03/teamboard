@@ -29,8 +29,19 @@ function openWorkspace(): string {
   return open.workspace;
 }
 
-/** Sends a request and checks how it went. The body is JSON, or a file that holds it. */
-async function send(method: string, path: string, body?: unknown): Promise<Response> {
+/** The store's methods that only read (the contract's "Needs viewer"). */
+const READS = new Set([
+  "projects", "labels", "lanes", "lane_receiving_tasks", "tasks", "task", "archived_tasks", "task_history", "item_links",
+  "blocked_task_ids", "outside_links", "search", "search_tasks", "cycles", "modules", "pins", "project_repository", "suggest_project_key",
+]);
+/** How often a read is sent again while the server is busy, before the user hears of it. */
+const PATIENCE = 3;
+
+/**
+ * Sends a request and checks how it went. The body is JSON, or a file that holds it. A read that finds
+ * the server busy waits as long as the server says and tries again; a change is the user's to repeat.
+ */
+async function send(method: string, path: string, body?: unknown, reads = method === "GET", tries = PATIENCE): Promise<Response> {
   let answer: Response;
   try {
     answer = await fetch(API + path, {
@@ -46,6 +57,12 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   const { error } = await answer.json().catch(() => ({ error: null }));
   // Not the server's own answer: a proxy in front of it speaks while it is down.
   if (!error?.kind) throw new StoreError("offline", NO_ANSWER);
+  if (error.kind === "rate_limited" && reads && tries > 0) {
+    // A little later than asked, and not all at the same moment.
+    const seconds = Number(answer.headers.get("Retry-After")) || 1;
+    await new Promise((later) => window.setTimeout(later, seconds * 1000 * (1 + Math.random() / 4)));
+    return send(method, path, body, reads, tries - 1);
+  }
   throw new StoreError(error.kind, error.message);
 }
 
@@ -69,15 +86,15 @@ async function signedIn<T>(work: Promise<T>): Promise<T> {
 const askSignedIn = <T>(method: string, path: string, body?: unknown) => signedIn(ask<T>(method, path, body));
 
 /** A request about the store: its answer says which revision the workspace has reached. */
-async function askStore<T>(workspaceId: string, path: string, body: unknown): Promise<T> {
-  const answer = await signedIn(send("POST", at(workspaceId) + path, body));
+async function askStore<T>(workspaceId: string, path: string, body: unknown, reads = false): Promise<T> {
+  const answer = await signedIn(send("POST", at(workspaceId) + path, body, reads));
   heard(workspaceId, Number(answer.headers.get("X-OpenBoard-Revision")) || 0);
   return answerOf<T>(answer);
 }
 
 export class HttpBackend extends BridgeBackend {
   protected async call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-    return askStore<T>(openWorkspace(), `/call/${method}`, args);
+    return askStore<T>(openWorkspace(), `/call/${method}`, args, READS.has(method));
   }
   async dataVersion() {
     return open.revision;
