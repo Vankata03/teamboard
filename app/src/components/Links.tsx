@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { isWebLink } from "../backend/backend";
 import { ItemLink, LinkKind, OutsideLink, Task } from "../backend/types";
 import { backend, useModel } from "../model";
+import { ContextMenu } from "./Menu";
 
 type Choice = "blocks" | "blocked-by" | "relates" | "evidence";
 
@@ -26,6 +27,8 @@ export function Links({ task }: { task: Task }) {
   const connectors = useModel((state) => state.connectors);
   // Items of other projects that links point at, fetched once each.
   const [elsewhere, setElsewhere] = useState<Record<string, Task | null>>({});
+  /** The outside link whose copy menu is open, and where. */
+  const [copying, setCopying] = useState<{ link: OutsideLink; x: number; y: number } | null>(null);
   const [adding, setAdding] = useState(false);
   const [choice, setChoice] = useState<Choice>("blocks");
   const [target, setTarget] = useState<Task | null>(null);
@@ -139,15 +142,57 @@ export function Links({ task }: { task: Task }) {
           const text = `${connectors.find((each) => each.id === link.connector)?.name ?? link.connector}: ${link.outside_id}`;
           return (
             <li key={link.id} className="link-row link-outside">
-              <button className="link-text" title={link.url ? `${text}\nOpen in the browser` : text} disabled={!isWebLink(link.url)} onClick={() => openExternal(link.url)}>
+              {/* Not `disabled` without an address: a disabled button takes no right-click. */}
+              <button
+                className="link-text"
+                title={link.url ? `${text}\nOpen in the browser` : text}
+                aria-disabled={!isWebLink(link.url)}
+                onClick={() => isWebLink(link.url) && openExternal(link.url)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setCopying({ link, x: event.clientX, y: event.clientY });
+                }}
+              >
                 {text}
+              </button>
+              <button
+                className="link-remove"
+                aria-haspopup="menu"
+                aria-label={`Copy ${link.outside_id}…`}
+                title="Copy the ID or link"
+                onClick={(event) => {
+                  const box = event.currentTarget.getBoundingClientRect();
+                  setCopying({ link, x: box.left, y: box.bottom + 4 });
+                }}
+              >
+                ⋯
               </button>
             </li>
           );
         })}
       </ul>
+      {copying && (
+        <ContextMenu
+          label={`${copying.link.outside_id} actions`}
+          items={[
+            { label: `Copy ${copying.link.outside_id}`, run: () => navigator.clipboard.writeText(copying.link.outside_id) },
+            ...(copying.link.url ? [{ label: "Copy link", run: () => navigator.clipboard.writeText(copying.link.url) }] : []),
+          ]}
+          x={copying.x}
+          y={copying.y}
+          onClose={() => setCopying(null)}
+        />
+      )}
       {adding && (
-        <div className="link-form">
+        <div
+          className="link-form"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            // Closes the form only, not the panel around it.
+            event.preventDefault();
+            close();
+          }}
+        >
           <select aria-label="Link kind" value={choice} onChange={(event) => setChoice(event.target.value as Choice)}>
             {CHOICES.map((each) => (
               <option key={each.value} value={each.value}>

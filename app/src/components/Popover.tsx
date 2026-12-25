@@ -1,31 +1,42 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useDismiss, useFocusReturn, useOpensUp } from "./Menu";
+
+interface Props {
+  label: React.ReactNode;
+  title: string;
+  /** What the button is called when its label alone doesn't say. */
+  name?: string;
+  active?: boolean;
+  /** Lines the panel up with the button's left edge; without it, with the right one. */
+  fromLeft?: boolean;
+  children: React.ReactNode | ((close: () => void) => React.ReactNode);
+}
 
 /** A button that opens a panel of controls; Escape or a click outside closes it. */
-export function Popover({ label, title, active, children }: { label: string; title: string; active?: boolean; children: React.ReactNode }) {
+export function Popover({ label, title, name, active, fromLeft, children }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", close);
-    };
-  }, [open]);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = () => setOpen(false);
+  useDismiss(open, root, close);
+  useFocusReturn(open);
+  const up = useOpensUp(open, root, panel);
+  // One that starts at the button moves left as far as it must to stay inside the panel or dialog.
+  useLayoutEffect(() => {
+    if (!open || !fromLeft || !root.current || !panel.current) return;
+    const edge = root.current.closest(".dialog, .panel")?.getBoundingClientRect().right ?? window.innerWidth;
+    const over = panel.current.getBoundingClientRect().right - (edge - 12);
+    if (over > 0) panel.current.style.left = `${-over}px`;
+  }, [open, fromLeft]);
 
   return (
     <div className="menu" ref={root}>
-      <button className={`button${active ? " active" : ""}`} aria-haspopup="dialog" aria-expanded={open} title={title} onClick={() => setOpen(!open)}>
+      <button className={`button${active ? " active" : ""}`} aria-haspopup="dialog" aria-expanded={open} aria-label={name} title={title} onClick={() => setOpen(!open)}>
         {label}
       </button>
       {open && (
-        <div className="menu-list popover" role="dialog" aria-label={title}>
-          {children}
+        <div ref={panel} className={`menu-list popover${up ? " up" : ""}${fromLeft ? " from-left" : ""}`} role="dialog" aria-label={title}>
+          {typeof children === "function" ? children(close) : children}
         </div>
       )}
     </div>

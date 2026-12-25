@@ -52,6 +52,7 @@ const selected = (s: State) => (s.home ? undefined : s.tasks.find((task) => task
 const free = (s: State) => !s.presentation && Boolean(selected(s));
 const project = (s: State) => s.projects.find((p) => p.id === s.projectId)!;
 const laneIndex = (s: State) => s.lanes.findIndex((lane) => lane.id === selected(s)?.lane_id);
+const pinned = (s: State) => s.pins.some((pin) => pin.kind === "task" && pin.item_id === s.selectedId);
 const held = (s: State) => ["working", "blocked"].includes(selected(s)?.agent_session ?? "");
 
 const SWIMLANES: { by: Swimlanes; label: string }[] = [
@@ -68,8 +69,8 @@ export const COMMANDS: Command[] = [
   { id: "import", label: "Import…", keys: [{ mod: true, shift: true, code: "KeyI" }], enabled: ready, run: (s) => s.importData() },
   { id: "export", label: "Export…", keys: [{ mod: true, shift: true, code: "KeyE" }], enabled: ready, run: (s) => s.exportData(null) },
   { id: "back-up", label: "Back Up Now", keys: [{ mod: true, shift: true, code: "KeyB" }], enabled: ready, run: (s) => s.backupNow() },
-  { id: "show-backups", label: "Show Backups", enabled: ready, run: (s) => s.showBackups() },
-  { id: "connectors", label: "Connectors…", enabled: ready, run: (s) => s.present({ kind: "connectors" }) },
+  { id: "show-backups", label: "Show Backups", keys: [{ mod: true, alt: true, code: "KeyB" }], enabled: ready, run: (s) => s.showBackups() },
+  { id: "connectors", label: "Connectors…", keys: [{ mod: true, shift: true, code: "KeyK" }], enabled: ready, run: (s) => s.present({ kind: "connectors" }) },
   {
     id: "run-connectors",
     label: "Run All Connectors",
@@ -168,16 +169,44 @@ export const COMMANDS: Command[] = [
   {
     id: "archived-items",
     label: "Archived Work Items",
+    keys: [{ mod: true, shift: true, code: "KeyH" }],
     enabled: inProject,
     checked: (s) => inProject(s) && s.view === "archived",
     run: (s) => s.setView(s.view === "archived" ? "board" : "archived"),
   },
   { id: "manage-projects", label: "Manage Projects…", keys: [{ mod: true, alt: true, code: "KeyP" }], enabled: ready, run: (s) => s.present({ kind: "manageProjects" }) },
   { id: "archive-project", label: "Archive Project…", keys: [{ mod: true, control: true, code: "KeyA" }], enabled: inProject, run: (s) => s.archiveProject() },
-  { id: "delete-project", label: "Delete Project…", enabled: inProject, run: (s) => s.deleteProject(project(s)) },
+  {
+    id: "delete-project",
+    label: "Delete Project…",
+    // It always asks first. In a text field these keys delete text.
+    keys: [
+      { mod: true, shift: true, code: "Backspace" },
+      { mod: true, shift: true, code: "Delete" },
+    ],
+    whileTyping: false,
+    enabled: inProject,
+    run: (s) => s.deleteProject(project(s)),
+  },
   // Work Item
   { id: "open-task", label: "Open…", help: "Open the work item in the full sheet", keys: [{ mod: true, code: "KeyO" }], enabled: free, run: (s) => s.present({ kind: "editTask", taskId: s.selectedId! }) },
   { id: "rename-task", label: "Rename…", help: "Rename the work item", keys: [{ mod: true, shift: true, code: "KeyR" }], enabled: free, run: (s) => s.renameTask(selected(s)!) },
+  {
+    id: "copy-id",
+    label: "Copy ID",
+    help: "Copy the work item's ID",
+    keys: [{ mod: true, shift: true, code: "KeyC" }],
+    enabled: free,
+    run: (s) => navigator.clipboard.writeText(`${project(s).key}-${selected(s)!.number}`),
+  },
+  {
+    id: "pin-task",
+    label: (s) => (pinned(s) ? "Unpin from Sidebar" : "Pin to Sidebar"),
+    help: "Pin the work item to the sidebar, or unpin it",
+    keys: [{ mod: true, shift: true, code: "KeyP" }],
+    enabled: free,
+    run: (s) => (pinned(s) ? s.unpinItem("task", s.selectedId!) : s.pinItem("task", s.selectedId!)),
+  },
   {
     id: "open-commit",
     label: "Open Commit",
@@ -268,7 +297,7 @@ function menus(): { title: string; items: Entry[] }[] {
     ...edit,
     { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", go, null, swimlanes, "commit-date", "sidebar"] },
     { title: "Project", items: ["project-settings", "edit-theme", "change-icon", "rename-project", null, "new-lane", "new-module", null, "export-project", "archived-items", "manage-projects", null, "archive-project", "delete-project"] },
-    { title: "Work Item", items: ["open-task", "rename-task", "add-link", null, "open-commit", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
+    { title: "Work Item", items: ["open-task", "rename-task", "copy-id", "pin-task", "add-link", null, "open-commit", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
     { title: "Window", items: [{ native: "minimize" }, { native: "maximize" }, ...(IS_MAC ? [null, { native: "fullscreen" }] : [])] },
     { title: "Help", items: ["shortcuts", ...(IS_MAC ? [] : [null, { native: "about" }])] },
   ];

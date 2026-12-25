@@ -295,7 +295,9 @@ function shortcuts(event: KeyboardEvent) {
   const model = useModel.getState();
   const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable=true], .cm-editor");
   if (commandKey(event, Boolean(typing))) return;
-  if (event.key === "Escape" && !typing) {
+  // In the work item's panel Esc closes it from a field too; what was typed is saved.
+  const inPanel = (event.target as HTMLElement | null)?.closest(".panel");
+  if (event.key === "Escape" && !event.defaultPrevented && (!typing || inPanel)) {
     if (model.presentation) model.present(null);
     else if (model.selectedId) model.select(null);
   }

@@ -3,6 +3,7 @@ import { Module } from "../backend/types";
 import { backend, useModel } from "../model";
 import { IconPicker, ProjectIcon } from "./IconPicker";
 import { ProjectConnectors } from "./ProjectConnectors";
+import { LabelEdits, NO_LABEL_EDITS, ProjectLabels } from "./ProjectLabels";
 import { Modal } from "./Dialogs";
 
 const COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
@@ -28,9 +29,12 @@ export function ProjectIconDialog({ projectId }: { projectId: string }) {
   );
 }
 
-/** Name, key, notes and the linked Git working tree of the open project, saved together. */
+/**
+ * Name, key, notes, labels and the linked Git working tree of the open project, saved together: when
+ * the store refuses any of it, nothing is saved and what was typed stays.
+ */
 export function ProjectSettingsDialog() {
-  const { projects, projectId, saveProjectSettings, chooseFolder, present, error } = useModel();
+  const { projects, projectId, labels, saveProjectSettings, chooseFolder, present, error } = useModel();
   const project = projects.find((p) => p.id === projectId);
   const [name, setName] = useState(project?.name ?? "");
   const [key, setKey] = useState(project?.key ?? "");
@@ -39,6 +43,7 @@ export function ProjectSettingsDialog() {
   const [icon, setIcon] = useState(project?.icon ?? "");
   const [pickingIcon, setPickingIcon] = useState(false);
   const [color, setColor] = useState(project?.color ?? "indigo");
+  const [labelEdits, setLabelEdits] = useState<LabelEdits>(NO_LABEL_EDITS);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -52,7 +57,8 @@ export function ProjectSettingsDialog() {
   };
   const save = async (then: "close" | "theme" = "close") => {
     setBusy(true);
-    const saved = await saveProjectSettings({ ...project, name, key, notes, icon, color }, repository.trim() || null);
+    const edited = labels.filter((label) => labelEdits.changed[label.id]).map((label) => ({ ...label, ...labelEdits.changed[label.id] }));
+    const saved = await saveProjectSettings({ ...project, name, key, notes, icon, color }, edited, labelEdits.added, repository.trim() || null);
     setBusy(false);
     if (saved) present(then === "theme" ? { kind: "themeEditor" } : null);
   };
@@ -125,6 +131,7 @@ export function ProjectSettingsDialog() {
         </div>
         <small>A local working tree, so commit IDs on work items resolve. Kept on this computer only.</small>
       </div>
+      <ProjectLabels edits={labelEdits} onChange={setLabelEdits} />
       <ProjectConnectors projectId={project.id} />
       {error && <div className="error">{error}</div>}
       <div className="dialog-buttons">

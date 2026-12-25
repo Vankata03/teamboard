@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
-import { today } from "./display";
 import { MOD } from "./platform";
 import { commandShortcut } from "./commands";
-import { Links } from "./components/Links";
+import { DueDatePicker } from "./components/DueDatePicker";
+import { LabelEditor } from "./components/LabelEditor";
+import { ADD_LINK, Links } from "./components/Links";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
 import { backend, useModel } from "./model";
 
@@ -12,10 +13,10 @@ const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
 
 /**
  * The selected work item. Title and notes save after a 2 s pause, on Return in the title, or on
- * leaving the field, as in the Mac app; every other property saves at once.
+ * leaving the field, or with the ✓ that shows while they're unsaved, as in the Mac app; every other property saves at once.
  */
 export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string }) {
-  const { lanes, labels, modules, pins, editTask, moveTask, setTaskLabels, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version } = useModel();
+  const { lanes, modules, pins, editTask, moveTask, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version } = useModel();
   const pinned = pins.some((pin) => pin.kind === "task" && pin.item_id === task.id);
   const [copied, setCopied] = useState(false);
   const id = `${projectKey}-${task.number}`;
@@ -57,9 +58,18 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
   // Leaving the item saves what's pending.
   useEffect(() => () => saveText(), [saveText]);
 
-  const toggleLabel = (id: string) => {
-    const ids = task.label_ids.includes(id) ? task.label_ids.filter((other) => other !== id) : [...task.label_ids, id];
-    setTaskLabels(task, ids);
+  // The Add link form is on Details.
+  useEffect(() => {
+    const show = () => setTab("details");
+    window.addEventListener(ADD_LINK, show);
+    return () => window.removeEventListener(ADD_LINK, show);
+  }, []);
+
+  // An empty title is never saved, and the store trims the ends.
+  const titleUnsaved = title.trim() !== "" && title.trim() !== task.title;
+  const leaveTitle = () => {
+    if (!title.trim()) setTitle(task.title);
+    saveText();
   };
 
   return (
@@ -86,14 +96,17 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
           </button>
         </div>
       </header>
-      <input
-        className="panel-title"
-        aria-label="Title"
-        value={title}
-        onChange={(event) => (setTitle(event.target.value), later())}
-        onBlur={saveText}
-        onKeyDown={(event) => event.key === "Enter" && saveText()}
-      />
+      <div className="panel-title-row">
+        <input
+          className="panel-title"
+          aria-label="Title"
+          value={title}
+          onChange={(event) => (setTitle(event.target.value), later())}
+          onBlur={leaveTitle}
+          onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && saveText()}
+        />
+        {titleUnsaved && <SaveButton what="title" onSave={saveText} />}
+      </div>
       <div className="tabs panel-tabs" role="tablist">
         {(["details", "history"] as const).map((each) => (
           <button key={each} role="tab" aria-selected={tab === each} className={`tab${tab === each ? " current" : ""}`} onClick={() => setTab(each)}>
@@ -146,17 +159,11 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
         </label>
         <div className="property">
           <span>Due</span>
-          <div className="due-editor">
-            <input type="date" aria-label="Due date" value={task.due_date ?? ""} onChange={(event) => editTask(task.id, { due_date: event.target.value || null })} />
-            <button className="button small" onClick={() => editTask(task.id, { due_date: today() })}>
-              Today
-            </button>
-            {task.due_date && (
-              <button className="button small" onClick={() => editTask(task.id, { due_date: null })}>
-                No due date
-              </button>
-            )}
-          </div>
+          <DueDatePicker value={task.due_date} onChange={(due_date) => editTask(task.id, { due_date })} />
+        </div>
+        <div className="property">
+          <span>Labels</span>
+          <LabelEditor task={task} />
         </div>
         {task.agent && task.agent_session !== "" && (
           <div className="property">
@@ -184,36 +191,35 @@ export function TaskPanel({ task, projectKey }: { task: Task; projectKey: string
             <time>{new Date(task.completed_at).toLocaleString()}</time>
           </div>
         )}
-        {labels.length > 0 && (
-          <div className="property">
-            <span>Labels</span>
-            <div className="label-picker">
-              {labels.map((label) => (
-                <button
-                  key={label.id}
-                  className={`chip label-chip color-${label.color}${task.label_ids.includes(label.id) ? " on" : ""}`}
-                  aria-pressed={task.label_ids.includes(label.id)}
-                  onClick={() => toggleLabel(label.id)}
-                >
-                  {label.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
       <div hidden={tab !== "details"}>
         <Links task={task} />
       </div>
       <div hidden={tab !== "details"}>
-        <MarkdownEditor value={notes} placeholder="Notes" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />
+        <div className="notes-header">
+          <span>Notes</span>
+          {notes !== task.notes && <SaveButton what="notes" onSave={saveText} />}
+        </div>
+        <MarkdownEditor value={notes} placeholder="Add notes…" onChange={(text) => (setNotes(text), later())} onBlur={saveText} />
       </div>
     </aside>
   );
 }
 
-/** The item's History, newest first. Each entry can set its value back, as a new edit. */
-/** Refetched when another connection writes (`version`) or this item changes (a new `task`). */
+/** ✓ beside a title or notes with unsaved typing: saves it now. */
+function SaveButton({ what, onSave }: { what: string; onSave(): void }) {
+  return (
+    // The press leaves the caret in the field.
+    <button className="button small prominent save-text" aria-label={`Save the ${what}`} title="Not saved yet. Save now" onMouseDown={(event) => event.preventDefault()} onClick={onSave}>
+      ✓
+    </button>
+  );
+}
+
+/**
+ * The item's History, newest first. Each entry can set its value back, as a new edit, except the one
+ * that made the item. Refetched when another connection writes (`version`) or this item changes (a new `task`).
+ */
 function History({ task, version }: { task: Task; version: number | null }) {
   const taskId = task.id;
   const [changes, setChanges] = useState<TaskChange[] | null>(null);
@@ -262,7 +268,7 @@ function History({ task, version }: { task: Task; version: number | null }) {
           )}
           <div className="history-line">
             {change.actor && <span className="history-actor">by {change.actor}</span>}
-            {change.seq ? (
+            {change.seq && change.field !== "created" ? (
               <button className="button small" disabled={restoring !== null} onClick={() => restore(change.seq!)}>
                 Restore this
               </button>
@@ -278,8 +284,9 @@ function History({ task, version }: { task: Task; version: number | null }) {
 const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` : text);
 
 /**
- * The item's commit: seven characters (a click copies the full hash), Git's commit time (a
- * click opens the commit; Hide Commit Date leaves only the words), and ✕ to unlink it. Without one, a field takes a hash or prefix, resolved in the project's repository.
+ * The item's commit: seven characters (a click copies the full hash) and ✕ to unlink it, then when
+ * Git made it (a click opens the commit; Hide Commit Date leaves the words "Open commit" beside the
+ * hash). Without a commit, a field takes a hash or prefix, resolved in the project's repository.
  */
 function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | null): void }) {
   const showDate = useModel((state) => state.settings.showCommitDate);
@@ -287,29 +294,41 @@ function CommitRow({ task, onChange }: { task: Task; onChange(commit: string | n
   const [copied, setCopied] = useState(false);
   if (task.commit_id) {
     const commit = task.commit_id;
+    const open = (text: React.ReactNode) => (
+      <button className="commit-date" title={`Open commit (${commandShortcut("open-commit")})`} aria-label="Open commit" onClick={() => useModel.getState().openCommit(task)}>
+        {text}
+      </button>
+    );
+    const date = showDate && task.commit_date;
     return (
-      <div className="property">
-        <span>Commit</span>
-        <div className="agent-row">
-          <button
-            className="chip commit-chip"
-            title={`Copy ${commit}`}
-            onClick={async () => {
-              await navigator.clipboard.writeText(commit);
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1200);
-            }}
-          >
-            {copied ? "Copied" : commit.slice(0, 7)}
-          </button>
-          <button className="commit-date" title={`Open commit (${commandShortcut("open-commit")})`} aria-label="Open commit" onClick={() => useModel.getState().openCommit(task)}>
-            {showDate && task.commit_date ? <time dateTime={task.commit_date}>{new Date(task.commit_date).toLocaleString()}</time> : "Open commit"}
-          </button>
-          <button className="link-remove" aria-label="Unlink the commit" onClick={() => onChange(null)}>
-            ✕
-          </button>
+      <>
+        <div className="property">
+          <span>Commit</span>
+          <div className="agent-row">
+            <button
+              className="chip commit-chip"
+              title={`Copy ${commit}`}
+              onClick={async () => {
+                await navigator.clipboard.writeText(commit);
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1200);
+              }}
+            >
+              {copied ? "Copied" : commit.slice(0, 7)}
+            </button>
+            {!date && open("Open commit")}
+            <button className="link-remove" aria-label="Unlink the commit" onClick={() => onChange(null)}>
+              ✕
+            </button>
+          </div>
         </div>
-      </div>
+        {date && (
+          <div className="property dates">
+            <span>Committed</span>
+            {open(<time dateTime={date}>{new Date(date).toLocaleString()}</time>)}
+          </div>
+        )}
+      </>
     );
   }
   return (

@@ -381,6 +381,12 @@ button {
   text-transform: capitalize;
 }
 
+/* Names people typed show as typed. */
+.label-chip,
+.module-chip {
+  text-transform: none;
+}
+
 .priority-urgent,
 .priority-high {
   color: #d9480f;
@@ -435,6 +441,11 @@ button {
 
 .markdown-editor .cm-placeholder {
   color: var(--text-3);
+}
+
+/* A formatted link: one click opens it. */
+.md-link {
+  cursor: pointer;
 }
 
 .md-bullet {
@@ -868,7 +879,8 @@ select {
   cursor: default;
 }
 
-.menu-item:hover:not(:disabled) {
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible {
   background: var(--accent);
   color: #fff;
 }
@@ -877,7 +889,8 @@ select {
   color: #e5484d;
 }
 
-.menu-item.destructive:hover {
+.menu-item.destructive:hover,
+.menu-item.destructive:focus-visible {
   background: #e5484d;
   color: #fff;
 }
@@ -889,7 +902,8 @@ select {
   font-size: 12px;
 }
 
-.menu-item:hover:not(:disabled) .menu-shortcut {
+.menu-item:hover:not(:disabled) .menu-shortcut,
+.menu-item:focus-visible .menu-shortcut {
   color: inherit;
 }
 
@@ -1235,7 +1249,6 @@ select {
   color: var(--accent);
 }
 
-.due-editor,
 .agent-row {
   display: flex;
   align-items: center;
@@ -1243,14 +1256,139 @@ select {
   flex-wrap: wrap;
 }
 
-.due-editor input {
+/* Unsaved title or notes: a ✓ beside them */
+
+.panel-title-row,
+.notes-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-title-row .panel-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.notes-header {
+  justify-content: space-between;
+  min-height: 26px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.save-text {
+  flex: none;
+}
+
+/* The panel's label editor */
+
+.label-editor {
+  align-items: center;
+}
+
+.label-none {
+  color: var(--text-3);
+}
+
+.label-editor .menu > .button {
+  font-size: 12px;
+  line-height: 1.2;
+  padding: 0 8px;
+}
+
+.label-search {
   font: inherit;
   font-size: 13px;
-  padding: 2px 6px;
+  padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
+}
+
+.popover.from-left {
+  left: 0;
+  right: auto;
+}
+
+/* The due date and its calendar */
+
+.property .menu > .button,
+.sheet-properties .field .menu > .button {
+  font-size: 13px;
+  padding: 3px 10px;
+}
+
+.calendar-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.calendar-head span {
+  margin-right: auto;
+}
+
+.calendar table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  text-align: center;
+}
+
+.calendar th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  padding: 2px 0;
+}
+
+.calendar td {
+  padding: 1px;
+}
+
+.calendar-day {
+  width: 30px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-day.outside {
+  color: var(--text-3);
+}
+
+.calendar-day:hover {
+  background: var(--surface-2);
+}
+
+.calendar-day[aria-current="date"] {
+  border-color: var(--accent);
+}
+
+.calendar-day.picked {
+  background: var(--accent);
+  color: #fff;
+}
+
+.calendar-foot {
+  display: flex;
+  justify-content: space-between;
+}
+
+/* Labels in Project Settings: the dialog scrolls, not the list */
+
+.dialog .project-labels {
+  max-height: none;
 }
 
 .property.dates time {
@@ -1563,12 +1701,13 @@ select {
   cursor: pointer;
 }
 
-.link-text:hover:not(:disabled) {
+.link-text:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--surface-2);
   color: var(--accent);
 }
 
-.link-text:disabled {
+.link-text:disabled,
+.link-text[aria-disabled="true"] {
   cursor: default;
   color: var(--text-3);
 }

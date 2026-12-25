@@ -94,7 +94,8 @@ async function launch(name, env) {
     page = browser.contexts()[0]?.pages().find((p) => !p.url().startsWith("devtools"));
     if (!page) await sleep(250);
   }
-  await page.waitForLoadState("domcontentloaded");
+  // A slow start still shows the web view's blank page here, and leaves it in the middle of the next call.
+  await page.waitForURL(/tauri/, { waitUntil: "domcontentloaded" });
   // The web view keeps its storage in the user's profile: start each run from the defaults.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -269,6 +270,22 @@ async function shoot(page, name) {
     return settings;
   };
 
+  /** Clicks the copy the page would put on the clipboard, and answers it. */
+  const copies = async (work) => {
+    await page.evaluate(() => {
+      window.copiedText = null;
+      navigator.clipboard.writeText = async (text) => void (window.copiedText = text);
+    });
+    await work();
+    await page.waitForFunction(() => window.copiedText !== null, null, { timeout: 3000 });
+    return page.evaluate(() => window.copiedText);
+  };
+  /** Waits until `read` gives what's wanted, then answers whatever it gave last. */
+  const settled = async (read, wanted) => {
+    for (let tries = 0; read() !== wanted && tries < 40; tries++) await sleep(100);
+    return read();
+  };
+
   await check("live reload shows imported data", async () => {
     await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click({ timeout: 10000 });
     await page.locator(".card", { hasText: "OB-7" }).waitFor();
@@ -320,6 +337,45 @@ async function shoot(page, name) {
     await title.fill("Drag lanes to reorder them (edited)");
     await sleep(2600);
     expect(ob(store, "show", "OB-8").title === "Drag lanes to reorder them (edited)", "title not saved");
+  });
+
+  await check("unsaved title and notes show a ✓ that saves them now", async () => {
+    const was = ob(store, "show", "OB-8").title;
+    const save = page.getByRole("button", { name: "Save the title" });
+    expect((await save.count()) === 0, "a ✓ with nothing to save");
+    await page.getByLabel("Title").fill("Saved by the check mark");
+    await save.waitFor({ timeout: 1000 });
+    await shoot(page, "unsaved-title");
+    await save.click();
+    // At once: the pause that saves on its own is 2 s.
+    for (let tries = 0; ob(store, "show", "OB-8").title !== "Saved by the check mark" && tries < 10; tries++) await sleep(100);
+    expect(ob(store, "show", "OB-8").title === "Saved by the check mark", "not saved at once");
+    await save.waitFor({ state: "detached" });
+    await page.getByLabel("Title").fill(was);
+    await page.keyboard.press("Enter");
+    expect((await settled(() => ob(store, "show", "OB-8").title, was)) === was, "Enter didn't save");
+
+    await page.locator(".panel .cm-content").click();
+    await page.keyboard.insertText("typed");
+    await page.getByRole("button", { name: "Save the notes" }).click();
+    await page.getByRole("button", { name: "Save the notes" }).waitFor({ state: "detached" });
+    expect((await settled(() => ob(store, "show", "OB-8").notes.includes("typed"), true)) === true, "notes not saved");
+    run(["--store", store, "edit", "OB-8", "--notes", ""]);
+    await page.getByLabel("Title").click();
+    await page.locator(".panel .cm-line", { hasText: "typed" }).waitFor({ state: "detached" });
+  });
+
+  await check("a save from the panel keeps what an agent changed meanwhile", async () => {
+    // Typed first, so the panel's copy is older than the agent's edit when it saves.
+    await page.getByLabel("Title").fill("Typed over an agent's edit");
+    run(["--store", store, "edit", "OB-8", "--priority", "low"]);
+    await page.keyboard.press("Enter");
+    expect((await settled(() => ob(store, "show", "OB-8").title, "Typed over an agent's edit")) === "Typed over an agent's edit", "title not saved");
+    expect(ob(store, "show", "OB-8").priority === "low", `priority went back to ${ob(store, "show", "OB-8").priority}`);
+    await sleep(1200);
+    await page.getByLabel("Title").fill("Drag lanes to reorder them (edited)");
+    await page.keyboard.press("Enter");
+    await settled(() => ob(store, "show", "OB-8").title, "Drag lanes to reorder them (edited)");
   });
 
   await check("priority saves at once", async () => {
@@ -409,7 +465,7 @@ async function shoot(page, name) {
     await sleep(500);
     await page.getByRole("tab", { name: "History" }).click();
     const entries = page.locator(".history-entry");
-    await entries.filter({ hasText: "→ Low" }).waitFor({ timeout: 5000 });
+    await entries.filter({ hasText: "→ Low" }).first().waitFor({ timeout: 5000 });
     const before = await entries.count();
     await entries.filter({ hasText: "→ Urgent" }).first().getByRole("button", { name: "Restore this" }).click();
     await page.waitForFunction((count) => document.querySelectorAll(".history-entry").length > count, before, { timeout: 5000 });
@@ -467,13 +523,76 @@ async function shoot(page, name) {
 
   await check("due date and module save from the panel", async () => {
     await page.locator(".card", { hasText: "OB-7" }).click();
-    await page.getByLabel("Due date").fill("2026-12-01");
+    const due = page.locator(".panel").getByRole("button", { name: /^Due date: / });
+    const calendar = page.locator(".panel").getByRole("dialog", { name: "Due date" });
+    await due.click();
+    await shoot(page, "due-date");
+    // By keyboard: a day back and a week on from the day it starts at.
+    const day = await calendar.locator(".calendar-day:focus").getAttribute("data-day");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await calendar.waitFor({ state: "detached" });
+    const expected = await page.evaluate((day) => {
+      const [year, month, date] = day.split("-").map(Number);
+      const to = new Date(year, month - 1, date + 6);
+      return `${to.getFullYear()}-${String(to.getMonth() + 1).padStart(2, "0")}-${String(to.getDate()).padStart(2, "0")}`;
+    }, day);
+    expect((await settled(() => ob(store, "show", "OB-7").due, expected)) === expected, `due is ${ob(store, "show", "OB-7").due}, not ${expected}`);
+    await due.click();
+    await calendar.getByRole("button", { name: "Next month" }).click();
+    await page.keyboard.press("Escape");
+    await calendar.waitFor({ state: "detached" });
+    expect((await page.locator(".panel").count()) === 1, "Escape closed the panel with the calendar");
+    await due.click();
+    await calendar.getByRole("button", { name: "No due date" }).click();
+    expect((await settled(() => ob(store, "show", "OB-7").due ?? null, null)) === null, "the due date stayed");
+    await due.click();
+    await calendar.getByRole("button", { name: "Today", exact: true }).click();
+    const today = await page.evaluate(() => new Date().toLocaleDateString("sv"));
     await page.locator(".property", { hasText: "Module" }).locator("select").selectOption({ label: "Board" });
     await sleep(600);
     const task = ob(store, "show", "OB-7");
-    expect(task.due === "2026-12-01", `due is ${task.due}`);
+    expect(task.due === today, `due is ${task.due}`);
     expect(task.module === "Board", `module is ${task.module}`);
     await page.locator(".card", { hasText: "OB-7" }).locator(".due-chip").waitFor({ timeout: 3000 });
+  });
+
+  await check("the panel's label editor sets, removes and creates labels", async () => {
+    const labels = () => ob(store, "show", "OB-7").labels;
+    const known = ob(store, "projects").find((p) => p.key === "OB").labels;
+    const other = known.find((label) => !labels().includes(label));
+    const open = page.locator(".panel").getByRole("button", { name: "Add or remove labels" });
+    const editor = page.locator(".panel").getByRole("dialog", { name: "Add or remove labels" });
+    await open.click();
+    await shoot(page, "label-editor");
+    const [inner, outer] = [await editor.boundingBox(), await page.locator(".panel").boundingBox()];
+    expect(inner.x + inner.width <= outer.x + outer.width, "the label editor runs past the panel's edge");
+    await editor.getByRole("checkbox", { name: other, exact: true }).click();
+    expect((await settled(() => labels().includes(other), true)) === true, `labels are ${labels()}`);
+    await editor.getByRole("checkbox", { name: other, exact: true }).click();
+    expect((await settled(() => labels().includes(other), false)) === false, `labels are ${labels()}`);
+    await editor.getByLabel("Find or create a label").fill("Made in the panel");
+    await editor.getByRole("button", { name: "Create “Made in the panel”" }).waitFor();
+    await page.keyboard.press("Enter");
+    expect((await settled(() => labels().includes("Made in the panel"), true)) === true, `labels are ${labels()}`);
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    await page.locator(".panel .label-editor .chip", { hasText: "Made in the panel" }).waitFor();
+  });
+
+  await check("Escape closes the work item from the board and from a field in its panel", async () => {
+    const card = page.locator(".card", { hasText: "OB-7" });
+    await page.keyboard.press("Escape");
+    await page.locator(".panel").waitFor({ state: "detached" });
+    await card.locator(".card-id").click();
+    const was = ob(store, "show", "OB-7").title;
+    await page.locator(".panel-title").fill("Left with Escape");
+    await page.keyboard.press("Escape");
+    await page.locator(".panel").waitFor({ state: "detached" });
+    expect((await settled(() => ob(store, "show", "OB-7").title, "Left with Escape")) === "Left with Escape", "what was typed is lost");
+    run(["--store", store, "edit", "OB-7", "--title", was]);
+    await card.locator(".card-title", { hasText: was }).waitFor();
   });
 
   await check("an agent's claim shows, and Release hands it back", async () => {
@@ -545,6 +664,16 @@ async function shoot(page, name) {
     await sheet.locator(".field", { hasText: "Priority" }).locator("select").selectOption("high");
     await sheet.getByRole("button", { name: "Design" }).click();
     await sheet.getByLabel("Create more").check();
+    const due = sheet.getByRole("button", { name: /^Due date: / });
+    await sheet.getByRole("button", { name: "In two weeks" }).click();
+    expect(!(await due.innerText()).includes("None"), "the preset set no date");
+    await sheet.getByRole("button", { name: "No due date" }).click();
+    expect((await due.innerText()) === "None", "No due date left one");
+    await due.click();
+    await shoot(page, "new-task-sheet-due");
+    await page.keyboard.press("Escape");
+    await sheet.getByRole("dialog", { name: "Due date" }).waitFor({ state: "detached" });
+    await sheet.getByRole("button", { name: "Tomorrow" }).click();
     await shoot(page, "new-task-sheet");
     await sheet.getByRole("button", { name: "Create", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[aria-label="Title"]')?.value === "");
@@ -555,6 +684,7 @@ async function shoot(page, name) {
     const made = ob(store, "tasks", "OB").filter((task) => task.title.startsWith("E2E sheet"));
     expect(made.length === 2, `${made.length} items made`);
     expect(made.every((task) => task.priority === "high" && task.labels.includes("Design")), JSON.stringify(made));
+    expect(made.every((task) => task.due), `no due date: ${JSON.stringify(made)}`);
   });
 
   await check("a click on the selected card's title renames it in place", async () => {
@@ -651,7 +781,16 @@ async function shoot(page, name) {
       for (let tries = 0; ob(store, "show", "OB-9").title !== title && tries < 30; tries++) await sleep(100);
       expect(ob(store, "show", "OB-9").title === title, `title is ${ob(store, "show", "OB-9").title}`);
     }
+    // Up and Down go through the rows; a lane's "+" opens the sheet there.
+    const rows = page.locator(".list-row");
+    await rows.first().click();
+    await page.keyboard.press("ArrowDown");
+    await rows.nth(1).and(page.locator(".selected")).waitFor();
     await shoot(page, "list");
+    await page.locator(".list-group").getByRole("button", { name: "New work item in Review" }).click();
+    const sheet = page.getByRole("dialog", { name: "New work item" });
+    expect((await sheet.locator(".field", { hasText: "Status" }).locator("select").evaluate((select) => select.selectedOptions[0].text)) === "Review", "the sheet starts in another lane");
+    await sheet.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Display" }).click();
     await page.getByRole("radio", { name: "Board" }).click();
     await page.keyboard.press("Escape");
@@ -672,6 +811,73 @@ async function shoot(page, name) {
       gone = true;
     }
     expect(gone, `${id} is still in the store`);
+  });
+
+  await check("the Delete key asks first, or doesn't when Settings say so", async () => {
+    const titles = () => ob(store, "tasks", "OB").map((task) => task.title);
+    const ask = async (on) => {
+      const settings = await openSettings("General");
+      await settings.getByLabel("Ask before deleting a work item").setChecked(on);
+      await settings.getByRole("button", { name: "Done" }).click();
+    };
+    for (const title of ["Delete key one", "Delete key two"]) run(["--store", store, "add", "OB", title, "--status", "todo"]);
+    await page.locator(".card", { hasText: "Delete key one" }).locator(".card-id").click();
+    await page.keyboard.press("Delete");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    expect(titles().includes("Delete key one"), "deleted before the answer");
+    await page.keyboard.press("Backspace");
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    expect((await settled(() => titles().includes("Delete key one"), false)) === false, "still there after Delete");
+    await ask(false);
+    await page.locator(".card", { hasText: "Delete key two" }).locator(".card-id").click();
+    await page.keyboard.press("Delete");
+    expect((await settled(() => titles().includes("Delete key two"), false)) === false, "asked, though Settings say not to");
+    expect((await page.getByRole("dialog").count()) === 0, "a question is open");
+    await ask(true);
+  });
+
+  await check("context menus show the keys of their actions, and the arrow keys move in them", async () => {
+    await page.locator(".card", { hasText: "OB-11" }).click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "OB-11 actions" });
+    const box = await menu.boundingBox();
+    const size = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    expect(box.x + box.width <= size.width && box.y + box.height <= size.height, "the menu runs out of the window");
+    const keys = { "Rename…": "Ctrl+Shift+R", "Edit…": "Ctrl+O", "Copy ID": "Ctrl+Shift+C", "Add link…": "Ctrl+L", "Mark done": "Ctrl+Enter", "Pin to sidebar": "Ctrl+Shift+P", Archive: "Ctrl+Shift+A", "Delete…": "Delete" };
+    for (const [name, key] of Object.entries(keys)) {
+      const shown = await menu.getByRole("menuitem", { name }).locator(".menu-shortcut").innerText();
+      expect(shown === key, `${name} shows ${shown}`);
+    }
+    expect((await menu.locator(":focus").innerText()).includes("Open"), "the menu didn't take the focus");
+    await page.keyboard.press("ArrowDown");
+    expect((await menu.locator(":focus").innerText()).includes("Rename"), "Down didn't move to the next item");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    await page.locator(".card", { hasText: "OB-11" }).locator(".card-id").click();
+    expect((await copies(() => page.keyboard.press("Control+Shift+C"))) === "OB-11", "Ctrl+Shift+C copied something else");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("a menu opened low on the board stays inside the window, and its last item can be reached", async () => {
+    const size = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    // The lowest card in view, right-clicked at its lowest visible point.
+    let low = null;
+    for (const card of await page.locator(".card").all()) {
+      const box = await card.boundingBox();
+      if (box && box.x > 0 && box.x + 40 < size.width && box.y + 10 < size.height - 40 && (!low || box.y > low.y)) low = box;
+    }
+    await page.mouse.click(low.x + 30, Math.min(low.y + low.height - 6, size.height - 40), { button: "right" });
+    const menu = page.locator(".context-menu");
+    const last = menu.getByRole("menuitem", { name: "Delete…" });
+    await last.waitFor();
+    const inside = (box) => box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height;
+    expect(inside(await menu.boundingBox()), `the menu runs out of the window: ${JSON.stringify(await menu.boundingBox())}`);
+    await shoot(page, "task-menu-low");
+    // By keyboard: End goes to the last item and scrolls it into view.
+    await page.keyboard.press("End");
+    expect((await menu.locator(":focus").innerText()).includes("Delete"), "End didn't reach the last item");
+    expect(inside(await last.boundingBox()), "the last item is out of view");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
   });
 
   await check("the right-click menu moves a work item and sets its priority", async () => {
@@ -848,6 +1054,32 @@ async function shoot(page, name) {
     await waitOpened("url https://example.com/notes");
   });
 
+  await check("a click on a formatted link opens it; beside it, the caret goes there to edit", async () => {
+    run(["--store", store, "edit", "OB-10", "--notes", "See [the plan](https://example.com/plan) today\n\nhttps://example.com/bare"]);
+    const editor = page.locator(".panel .markdown-editor");
+    const link = editor.locator(".md-link", { hasText: "the plan" });
+    await link.waitFor({ timeout: 5000 });
+    await link.click();
+    await waitOpened("url https://example.com/plan");
+    await link.waitFor();
+    await editor.locator(".md-link", { hasText: "example.com/bare" }).click();
+    await waitOpened("url https://example.com/bare");
+    // Beside the link the caret goes to the line, which then shows its Markdown.
+    const before = openedLines().length;
+    await editor.locator(".cm-line", { hasText: "the plan" }).click({ position: { x: 6, y: 8 } });
+    await editor.locator(".cm-line", { hasText: "(https://example.com/plan)" }).waitFor({ timeout: 2000 });
+    await editor.locator("text=/the plan/").first().click();
+    // Right of the text on the bare address's line: no link under the pointer.
+    const bare = await editor.locator(".cm-line", { hasText: "example.com/bare" }).boundingBox();
+    await page.mouse.click(bare.x + bare.width - 4, bare.y + bare.height / 2);
+    await sleep(300);
+    expect(openedLines().length === before, `opened ${openedLines().slice(before)}`);
+    await page.keyboard.press("Alt+Enter");
+    await sleep(300);
+    expect(openedLines().length === before + 1 && openedLines().at(-1) === "url https://example.com/bare", `Alt+Enter opened ${openedLines().slice(before)}`);
+    await page.getByLabel("Title").click();
+  });
+
   await check("Ctrl+] and Ctrl+[ move the selected item a lane, Ctrl+Enter marks it done", async () => {
     const lanes = ob(store, "projects").find((p) => p.key === "OB").lanes.map((lane) => lane.name);
     const lane = () => ob(store, "show", "OB-10").lane;
@@ -904,6 +1136,72 @@ async function shoot(page, name) {
     await shoot(page, "lane-context-menu");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
+  });
+
+  await check("Ctrl+K runs commands for the selected item, lanes, layouts and swimlanes", async () => {
+    await page.keyboard.press("Escape");
+    const runs = async (text, name) => {
+      await page.keyboard.press("Control+K");
+      await page.locator(".palette-input").fill(text);
+      const option = page.getByRole("option", { name });
+      await option.waitFor();
+      if (text === "move ob-9") await shoot(page, "palette-commands");
+      await option.click();
+      await page.locator(".palette").waitFor({ state: "detached" });
+    };
+    await page.locator(".card", { hasText: "OB-9" }).locator(".card-id").click();
+    const start = ob(store, "show", "OB-9");
+    await runs("move ob-9", "Move OB-9 to Review");
+    expect((await settled(() => ob(store, "show", "OB-9").lane, "Review")) === "Review", `OB-9 is in ${ob(store, "show", "OB-9").lane}`);
+    await runs("set priority", "Set OB-9 priority to High");
+    expect((await settled(() => ob(store, "show", "OB-9").priority, "high")) === "high", `OB-9 is ${ob(store, "show", "OB-9").priority}`);
+    run(["--store", store, "edit", "OB-9", "--status", start.lane, "--priority", start.priority]);
+    await runs("add link", "Add a link to OB-9");
+    await page.locator(".panel .link-form").waitFor({ timeout: 3000 });
+    // Esc closes the form, not the panel around it.
+    await page.keyboard.press("Escape");
+    await page.locator(".panel .link-form").waitFor({ state: "detached" });
+    await page.locator(".panel").waitFor();
+    await runs("work items list", "Show work items as a list");
+    await page.locator(".list-group").first().waitFor();
+    await runs("swimlanes", "Swimlanes: Module");
+    await page.locator(".swimlane").first().waitFor();
+    await runs("swimlanes", "Swimlanes: None");
+    await page.locator(".swimlane").first().waitFor({ state: "detached" });
+    // A project's commands work from Home too.
+    await page.keyboard.press("Control+0");
+    await runs("labels", "Go to Labels");
+    await page.getByRole("tab", { name: "Labels", selected: true }).waitFor();
+    await page.keyboard.press("Control+2");
+    // With nothing typed: the projects and the two New commands.
+    await page.keyboard.press("Control+K");
+    const rows = await page.locator(".palette-row .palette-title").allInnerTexts();
+    expect(rows.length === ob(store, "projects").length + 2 && rows.at(-1) === "New project", `rows: ${rows}`);
+    await page.keyboard.press("Escape");
+  });
+
+  await check("filters stay across tabs and clear when an item opens from search or Home shows", async () => {
+    const filters = page.getByRole("button", { name: /^Filters/ });
+    const bug = async () => {
+      await filters.click();
+      await page.getByRole("group", { name: "Type" }).getByLabel("Bug").check();
+      await page.keyboard.press("Escape");
+      expect((await filters.innerText()) === "Filters · 1", `it says ${await filters.innerText()}`);
+    };
+    await bug();
+    await page.keyboard.press("Control+1");
+    await page.keyboard.press("Control+2");
+    expect((await filters.innerText()) === "Filters · 1", "the filter went with the tab");
+    await page.keyboard.press("Control+K");
+    await page.getByPlaceholder("Search work items").fill("calendar layout");
+    await page.locator(".palette-row", { hasText: "Calendar layout" }).click();
+    await page.locator(".panel").waitFor();
+    expect((await filters.innerText()) === "Filters", "still filtered after opening an item from search");
+    await bug();
+    await page.keyboard.press("Control+0");
+    await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
+    await page.locator(".card").first().waitFor();
+    expect((await filters.innerText()) === "Filters", "still filtered after Home");
   });
 
   await check("Settings show the data file and the backups folder", async () => {
@@ -1121,6 +1419,21 @@ async function shoot(page, name) {
     const doing = page.getByRole("region", { name: "In progress" });
     await doing.locator(".summary-row").first().waitFor({ timeout: 5000 });
     await shoot(page, "home");
+    // A row's menu works on an item of a project that isn't open.
+    const id = (await doing.locator(".summary-row .card-id").first().innerText()).trim();
+    const was = ob(store, "show", id);
+    // Found by its id: the list's order changes with the priority.
+    const row = doing.locator(".summary-row", { has: page.locator(".card-id", { hasText: new RegExp(`^${id}$`) }) });
+    await row.click({ button: "right" });
+    const rowMenu = page.getByRole("menu", { name: `${id} actions` });
+    await rowMenu.waitFor();
+    await shoot(page, "home-task-menu");
+    await rowMenu.getByRole("menuitemradio", { name: "Low" }).click();
+    expect((await settled(() => ob(store, "show", id).priority, "low")) === "low", `${id} is ${ob(store, "show", id).priority}`);
+    await row.click({ button: "right" });
+    await rowMenu.getByRole("menuitemradio", { name: was.lane, checked: true }).waitFor();
+    await page.keyboard.press("Escape");
+    run(["--store", store, "edit", id, "--priority", was.priority]);
     await page.locator(".project-tile", { hasText: "Personal Website" }).click();
     await page.getByRole("heading", { name: "Personal Website" }).waitFor();
     await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click();
@@ -1260,11 +1573,25 @@ async function shoot(page, name) {
     await sleep(500);
     expect(order().indexOf("QA") === before - 1, `lanes are ${order().join(", ")}`);
     await renamed.getByRole("button", { name: "QA lane actions" }).click();
+    await page.getByRole("menuitemradio", { name: "Counts as Done" }).click();
+    const task = ob(store, "add", "EP", "In the lane that goes", "--status", "QA");
+    expect(task.status === "done", `the lane counts as ${task.status}`);
+    await renamed.locator(".card", { hasText: "In the lane that goes" }).waitFor();
+    // Its items go to the lane on its left, though another Done lane is on the board.
+    const left = order()[order().indexOf("QA") - 1];
+    await renamed.getByRole("button", { name: "QA lane actions" }).click();
     await page.getByRole("menuitem", { name: "Delete lane…" }).click();
+    await page.getByRole("dialog").getByText(`Its 1 work item moves to ${left}.`).waitFor();
     await shoot(page, "delete-lane");
     await page.getByRole("button", { name: "Delete lane" }).click();
     await sleep(500);
     expect((await renamed.count()) === 0, "lane still there");
+    expect(ob(store, "show", task.id).lane === left, `its item is in ${ob(store, "show", task.id).lane}, not ${left}`);
+    // The Backlog can be renamed, nothing more.
+    const backlog = page.locator(".lane", { has: page.locator(".lane-name", { hasText: /^Backlog$/ }) });
+    await backlog.getByRole("button", { name: "Backlog lane actions" }).click();
+    expect((await page.getByRole("menuitem", { name: "Delete lane…" }).count()) === 0, "the Backlog offers Delete");
+    await page.keyboard.press("Escape");
   });
 
   await check("project settings change the key, icon and color", async () => {
@@ -1282,6 +1609,37 @@ async function shoot(page, name) {
     const saved = ob(store, "projects").find((p) => p.name === "E2E Project");
     expect(saved?.key === "QQ" && saved?.icon === "🚀" && saved?.color === "teal", `saved ${JSON.stringify(saved)}`);
     await page.locator(".sidebar-row", { hasText: "E2E Project" }).locator(".project-mark", { hasText: "🚀" }).waitFor();
+  });
+
+  await check("Project Settings save label names, colors and a new label with the rest, or nothing", async () => {
+    const project = () => ob(store, "projects").find((p) => p.name === "E2E Project");
+    run(["--store", store, "label-add", "QQ", "First", "--color", "red"]);
+    run(["--store", store, "label-add", "QQ", "Second", "--color", "blue"]);
+    await page.locator(".sidebar-section", { hasText: "Second" }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Project settings" });
+    await dialog.getByLabel("First name").fill("Renamed");
+    await dialog.getByLabel("First color").selectOption("green");
+    await dialog.getByLabel("New label", { exact: true }).fill("Third");
+    await dialog.getByLabel("Key").fill("OB");
+    await dialog.getByRole("group", { name: "Labels" }).scrollIntoViewIfNeeded();
+    await shoot(page, "project-settings-labels");
+    // The key is another project's: nothing is saved, and the typed text stays.
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.locator(".error").waitFor();
+    expect(project().labels.join() === "First,Second", `after a refused save: ${project().labels}`);
+    await dialog.getByLabel("Key").fill("QQ");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(project().labels.join() === "Renamed,Second,Third", `after saving: ${project().labels}`);
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    expect((await dialog.getByLabel("Renamed color").inputValue()) === "green", "the color wasn't saved");
+    await dialog.getByRole("button", { name: "Delete the label Second" }).click();
+    await dialog.getByRole("button", { name: "Delete now" }).click();
+    expect((await settled(() => project().labels.join(), "Renamed,Third")) === "Renamed,Third", `after deleting: ${project().labels}`);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
   });
 
   await check("Project Settings choose the repository's folder", async () => {
@@ -1636,7 +1994,13 @@ else if (settings.title === "slow") {
     await page.locator(".card", { hasText: "From the probe" }).click();
     await page.getByRole("button", { name: "Probe: o/r#24" }).click();
     await waitOpened("url https://example.com/o/r/24");
+    const link = page.getByRole("button", { name: "Probe: o/r#24" });
+    const menu = page.getByRole("menu", { name: "o/r#24 actions" });
+    await link.click({ button: "right" });
     await shoot(page, "outside-link");
+    expect((await copies(() => menu.getByRole("menuitem", { name: "Copy o/r#24" }).click())) === "o/r#24", "copied another ID");
+    await page.getByRole("button", { name: "Copy o/r#24…" }).click();
+    expect((await copies(() => menu.getByRole("menuitem", { name: "Copy link" }).click())) === "https://example.com/o/r/24", "copied another link");
     await page.keyboard.press("Escape");
   });
 
@@ -1692,6 +2056,16 @@ else if (settings.title === "slow") {
     await page.getByRole("button", { name: "OK" }).click();
     const file = JSON.parse(readFileSync(exchange, "utf8"));
     expect(file.projects.length === 1 && file.projects[0].name === "OpenBoard App", `projects: ${file.projects.map((p) => p.name)}`);
+  });
+
+  await check("Ctrl+Shift+E exports all data", async () => {
+    await page.keyboard.press("Control+Shift+E");
+    await page.getByRole("dialog", { name: "Exported" }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "OK" }).click();
+    const file = JSON.parse(readFileSync(exchange, "utf8"));
+    expect(file.projects.length > 1, `projects: ${file.projects.map((p) => p.name)}`);
+    // The next check imports one project's file.
+    run(["--store", store, "export", exchange, "--project", "OB"]);
   });
 
   await check("import merges, then Replace All keeps a backup", async () => {

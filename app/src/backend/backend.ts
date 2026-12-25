@@ -20,6 +20,8 @@ export interface Backend {
   modules(projectId: string): Promise<Module[]>;
   createTask(laneId: string, title: string, atTop: boolean): Promise<Task>;
   updateTask(task: Task): Promise<Task>;
+  /** Saves only the fields in which `edited` differs from `base`, so an edit made elsewhere meanwhile stays. */
+  updateTaskFrom(base: Task, edited: Task): Promise<Task>;
   /** Puts the task at `index` in the lane, counted without the task itself. */
   moveTask(id: string, laneId: string, index: number): Promise<Task>;
   setTaskLabels(taskId: string, labelIds: string[]): Promise<void>;
@@ -56,8 +58,11 @@ export interface Backend {
   projectRepository(projectId: string): Promise<string | null>;
   /** Reads a commit from the project's linked repository; refused when none is linked or it isn't there. */
   commitDetails(projectId: string, id: string): Promise<CommitDetails>;
-  /** Saves name, key, notes and the repository together; nothing is saved when any is refused. */
-  saveProjectSettings(project: Project, labels: Label[], repository: string | null): Promise<Project>;
+  /**
+   * Saves name, key, notes, the edited labels, a new label (none with an empty name) and the
+   * repository together; nothing is saved when any is refused.
+   */
+  saveProjectSettings(project: Project, labels: Label[], newLabel: { name: string; color: string }, repository: string | null): Promise<Project>;
 
   createLabel(projectId: string, name: string, color: string): Promise<Label>;
   updateLabel(label: Label): Promise<Label>;
@@ -71,6 +76,8 @@ export interface Backend {
   setLaneStatus(id: string, status: TaskStatus): Promise<Lane>;
   /** Puts the lane at `index` among the board lanes (0 is the first after the backlog). */
   moveLane(id: string, index: number): Promise<void>;
+  /** Where a deleted lane's tasks go: the board lane before it, else the next one, else the backlog. */
+  laneReceivingTasks(id: string): Promise<Lane>;
   /** Deletes a lane; its tasks move to `moveTasksTo`. */
   deleteLane(id: string, moveTasksTo: string): Promise<void>;
 
@@ -215,6 +222,9 @@ export class TauriBackend implements Backend {
   updateTask(task: Task) {
     return this.call<Task>("update_task", { task });
   }
+  updateTaskFrom(base: Task, edited: Task) {
+    return this.call<Task>("update_task_from", { base, task: edited });
+  }
   moveTask(id: string, laneId: string, index: number) {
     return this.call<Task>("move_task", { id, lane_id: laneId, index });
   }
@@ -289,8 +299,8 @@ export class TauriBackend implements Backend {
   commitDetails(projectId: string, id: string) {
     return this.call<CommitDetails>("commit_details", { project_id: projectId, id });
   }
-  saveProjectSettings(project: Project, labels: Label[], repository: string | null) {
-    return this.call<Project>("save_project_settings", { project, labels, new_label_name: "", new_label_color: "", repository });
+  saveProjectSettings(project: Project, labels: Label[], newLabel: { name: string; color: string }, repository: string | null) {
+    return this.call<Project>("save_project_settings", { project, labels, new_label_name: newLabel.name, new_label_color: newLabel.color, repository });
   }
 
   createLabel(projectId: string, name: string, color: string) {
@@ -323,6 +333,9 @@ export class TauriBackend implements Backend {
   }
   async moveLane(id: string, index: number) {
     await this.call("move_lane", { id, index });
+  }
+  laneReceivingTasks(id: string) {
+    return this.call<Lane>("lane_receiving_tasks", { id });
   }
   async deleteLane(id: string, moveTasksTo: string) {
     await this.call("delete_lane", { id, move_tasks_to: moveTasksTo });

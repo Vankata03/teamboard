@@ -11,7 +11,7 @@ export function HomeView() {
   const week = open.filter((task) => task.due_date && task.due_date >= today() && task.due_date <= dayFromToday(7)).sort(byDue);
   const doing = open.filter((task) => task.status === "doing");
   const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const greeting = hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening";
 
   if (projects.length === 0) {
     return (

@@ -1,5 +1,5 @@
 import { COMMANDS, commandShortcut, label } from "../commands";
-import { MOD } from "../platform";
+import { IS_MAC, MOD } from "../platform";
 import { useModel } from "../model";
 import { Modal } from "./Dialogs";
 
@@ -25,7 +25,7 @@ export function ShortcutsDialog() {
       rows.push([keys, command.help ?? label(command, state).replace(/…$/, "")]);
     }
   }
-  rows.push([`${MOD}B / ${MOD}I`, "Bold or italic in notes"], ["Esc", "Close what's open, or the work item"]);
+  rows.push([`${MOD}B / ${MOD}I`, "Bold or italic in notes"], [IS_MAC ? "⌥↩" : "Alt+Enter", "Open the link at the caret in notes"], ["Esc", "Close what's open, or the work item"]);
   return (
     <Modal title="Keyboard shortcuts">
       <div className="shortcuts-scroll">

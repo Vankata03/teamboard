@@ -8,23 +8,96 @@ export interface MenuItem {
   destructive?: boolean;
   disabled?: boolean;
   /** The shortcut that does the same, shown at the right. */
-  shortcut?: string;
+  shortcut?: string | null;
 }
 
-/** Closes on a click outside `root` or on Escape while `open`. */
-function useDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, close: () => void) {
+/**
+ * Closes on a click outside `root` or on Escape while `open`. The Escape goes no further, so it
+ * doesn't also close the work item under the menu; a dialog opened over the menu gets it too.
+ */
+export function useDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) close();
+      if (event instanceof KeyboardEvent ? event.key !== "Escape" : root.current?.contains(event.target as Node)) return;
+      if (event instanceof KeyboardEvent) {
+        const modal = document.querySelector('[aria-modal="true"]');
+        if (!modal || modal.contains(root.current)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }
+      close();
     };
     document.addEventListener("mousedown", dismiss);
-    document.addEventListener("keydown", dismiss);
+    // While capturing: before the page's own Escape.
+    document.addEventListener("keydown", dismiss, true);
     return () => {
       document.removeEventListener("mousedown", dismiss);
-      document.removeEventListener("keydown", dismiss);
+      document.removeEventListener("keydown", dismiss, true);
     };
   }, [open, root, close]);
+}
+
+/** Gives the focus back to where it was once what's `open` has closed, unless something took it. */
+export function useFocusReturn(open: boolean) {
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement as HTMLElement | null;
+    return () => {
+      if (!document.activeElement || document.activeElement === document.body) before?.focus({ preventScroll: true });
+    };
+  }, [open]);
+}
+
+/** Focuses the first item of an open menu; the arrow keys, Home and End move through the items. */
+export function useMenuKeys(open: boolean, root: React.RefObject<HTMLDivElement | null>) {
+  useFocusReturn(open);
+  useEffect(() => {
+    const menu = root.current;
+    if (!open || !menu) return;
+    const items = () => [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')];
+    items()[0]?.focus({ preventScroll: true });
+    const move = (event: KeyboardEvent) => {
+      const all = items();
+      const at = all.indexOf(document.activeElement as HTMLButtonElement);
+      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key];
+      if (to === undefined || all.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      all[(to + all.length) % all.length].focus();
+    };
+    menu.addEventListener("keydown", move);
+    return () => menu.removeEventListener("keydown", move);
+  }, [open, root]);
+}
+
+/** True when what opens under `root` would be cut off by the window, dialog or panel, and fits above. */
+export function useOpensUp(open: boolean, root: React.RefObject<HTMLElement | null>, list: React.RefObject<HTMLElement | null>): boolean {
+  const [up, setUp] = useState(false);
+  useLayoutEffect(() => {
+    if (!open || !root.current || !list.current) return;
+    const box = root.current.closest(".dialog, .panel")?.getBoundingClientRect();
+    const button = root.current.getBoundingClientRect();
+    const height = list.current.offsetHeight + 8;
+    const below = (box?.bottom ?? window.innerHeight) - button.bottom;
+    setUp(below < height && button.top - (box?.top ?? 0) >= height);
+  }, [open, root, list]);
+  return up;
+}
+
+/** Where a menu opened at `x`, `y` goes to stay inside the window, by the size it has once `shown`. */
+export function usePlaceInside(shown: boolean, menu: React.RefObject<HTMLElement | null>, x: number, y: number) {
+  const [place, setPlace] = useState({ left: x, top: y });
+  useLayoutEffect(() => {
+    if (!shown || !menu.current) return;
+    const { offsetWidth, offsetHeight } = menu.current;
+    setPlace({
+      left: Math.max(8, Math.min(x, window.innerWidth - offsetWidth - 8)),
+      top: Math.max(8, Math.min(y, window.innerHeight - offsetHeight - 8)),
+    });
+  }, [shown, menu, x, y]);
+  return place;
 }
 
 /** The items of a menu; a `null` item draws a separator. */
@@ -55,20 +128,11 @@ function MenuItems({ items, close }: { items: (MenuItem | null)[]; close(): void
 /** A button that opens a list of actions. */
 export function Menu({ label, title, items }: { label: string; title: string; items: (MenuItem | null)[] }) {
   const [open, setOpen] = useState(false);
-  const [up, setUp] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
-
-  // Opens upward when the window, or the dialog it is in (which scrolls), would cut it off.
-  useLayoutEffect(() => {
-    if (!open || !root.current || !list.current) return;
-    const dialog = root.current.closest(".dialog")?.getBoundingClientRect();
-    const button = root.current.getBoundingClientRect();
-    const height = list.current.offsetHeight + 8;
-    const below = (dialog?.bottom ?? window.innerHeight) - button.bottom;
-    setUp(below < height && button.top - (dialog?.top ?? 0) >= height);
-  }, [open]);
+  useMenuKeys(open, root);
+  const up = useOpensUp(open, root, list);
 
   return (
     <div className="menu" ref={root}>
@@ -88,7 +152,8 @@ export function Menu({ label, title, items }: { label: string; title: string; it
 export function ContextMenu({ label, items, x, y, onClose }: { label: string; items: (MenuItem | null)[]; x: number; y: number; onClose(): void }) {
   const root = useRef<HTMLDivElement>(null);
   useDismiss(true, root, onClose);
-  const style = { left: Math.min(x, window.innerWidth - 230), top: Math.max(8, Math.min(y, window.innerHeight - 24 - items.length * 30)) };
+  useMenuKeys(true, root);
+  const style = usePlaceInside(true, root, x, y);
   return (
     <div ref={root} className="menu-list context-menu" role="menu" aria-label={label} style={style}>
       <MenuItems items={items} close={onClose} />
