@@ -20,8 +20,8 @@ JSON whenever you like.
 
 This is a fork of [igorsyrbu/openboard](https://github.com/igorsyrbu/openboard), which has native apps for
 each platform. Here one [Tauri](https://tauri.app) app runs on all three, on the same Rust
-core and the same data file; a server a team can host itself comes next (see the
-[plan](docs/architecture/PLAN.md)).
+core and the same data file. A server a team can host itself comes next (see the
+[plan](docs/architecture/PLAN.md)); [Running a team server](docs/SELF-HOSTING.md) is the guide to it.
 
 ## Features
 

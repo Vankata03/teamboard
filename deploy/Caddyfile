@@ -1,0 +1,9 @@
+# Caddy gets and renews the certificate for this name by itself, and passes WebSockets on.
+{$OPENBOARD_DOMAIN} {
+	encode
+
+	# Caddy drops an X-Forwarded-For that a visitor sent and writes the address it saw itself, which is
+	# what OPENBOARD_TRUST_PROXY=1 relies on. Don't add `trusted_proxies` without reading "HTTPS and
+	# proxies" in docs/SELF-HOSTING.md.
+	reverse_proxy openboard:7440
+}

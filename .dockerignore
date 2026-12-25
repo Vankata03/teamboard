@@ -1,0 +1,18 @@
+# Only what the Dockerfile copies, so nothing else (data folders, .git, notes) reaches the build.
+*
+!Cargo.toml
+!Cargo.lock
+!AGENTS.md
+!core
+!server
+!app
+
+app/node_modules
+app/dist
+app/tests
+app/src-tauri/binaries
+app/src-tauri/gen
+**/target
+server/data
+**/*.local
+**/.DS_Store
