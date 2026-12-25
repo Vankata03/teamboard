@@ -330,7 +330,11 @@ mod tests {
         let hidden = hiding(&secret);
         let names: Vec<String> = store.projects_hiding(true, &hidden).unwrap().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Open"]);
-        // The hidden task is newer, so it would take the only place.
+        // The hidden task is made newer (both can share a millisecond), so it would take the only place.
+        store
+            .tests_connection()
+            .execute("UPDATE task SET created_at = created_at + 1000 WHERE id = ?1", [&secret_task.id])
+            .unwrap();
         let found = store.search_hiding("shared".into(), 1, &hidden).unwrap();
         assert_eq!(found.tasks.iter().map(|task| &task.id).collect::<Vec<_>>(), [&open_task.id]);
         assert_eq!(store.search("shared".into(), 1).unwrap().tasks[0].id, secret_task.id);
