@@ -75,3 +75,5 @@ The `openboard` command works on a workspace's file with `--store`, and browsers
 `cargo test -p openboard-server` starts servers on free ports of `127.0.0.1` with their data in temporary folders.
 
 `node deploy/check.mjs binary target/release/openboard-server`, from the repository root, checks a built server from the outside: the web app, setup, backup, and data that outlives a restart. CI runs it on the Docker image, as `node deploy/check.mjs image <image>`.
+
+`pnpm e2e:web` in `app/` drives a debug build with two people in real browsers; see [the app's README](../app/README.md#end-to-end-checks).
