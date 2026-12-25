@@ -47,15 +47,15 @@ docker compose logs openboard
 openboard-server: No accounts yet. Open https://board.example.com and set the server up with this code: …
 ```
 
-Open the address and enter the code with your name, email, a password of at least 10 characters, and a name for the first workspace. The code keeps a stranger who finds the server first from taking it over. It changes at each start, so use the newest one in the log, and it stops working once there is an account.
+Open the address and enter the code with your name, email, a password of at least 10 characters, and a name for the first workspace. The handle is optional: it's the short name History keeps for your changes, made from your name when you leave it out, and it can't be changed later. The code keeps a stranger who finds the server first from taking it over. It changes at each start, so use the newest one in the log, and it stops working once there is an account.
 
-That first account is the server's administrator, who can add more workspaces, and the owner of the first workspace.
+That first account is the server's administrator, who can add more workspaces (**New workspace…** in the menu at the top left), and the owner of the first workspace.
 
 ## Invite people
 
-Everybody else joins through an invite, which an owner or an admin of a workspace makes. An invite is a link like `https://board.example.com/#/join/…`. The server sends no email, so pass the link on yourself. Whoever opens it makes an account, or signs in to the one they have, and is then in the workspace.
+Everybody else joins through an invite, which an owner or an admin of a workspace makes: open the menu with the workspace's name at the top left, choose **Members…**, pick a role and how long the link works, and press **Create link**. An invite is a link like `https://board.example.com/#/join/…`. The server sends no email, so copy the link and pass it on yourself. Whoever opens it makes an account, or signs in to the one they have, and is then in the workspace.
 
-A link is shown once, when it's made. It works for one person, and for 7 days unless the invite says otherwise (from 1 to 30 days). Treat it like a password until it's used. An invite that hasn't been used can be deleted, and its link stops working.
+A link is shown once, when it's made. It works for one person, and for 7 days unless you choose 1, 14 or 30. Treat it like a password until it's used. The same dialog lists the invites nobody has used yet; **Revoke** makes a link stop working.
 
 The invite decides the person's role in the workspace:
 
@@ -66,7 +66,7 @@ The invite decides the person's role in the workspace:
 | Admin | Also delete projects, invite people, manage members and viewers, export the whole workspace and import into it |
 | Owner | Also make, change and remove admins and owners |
 
-An owner or admin can also narrow what one member or viewer may do in a single project: read it only, or not see it at all.
+An owner or admin can also narrow what one member or viewer may do in a single project. **Projects** beside the person's role in the Members dialog opens the list: **Can view** lets a member only read the project, and **No access** hides it.
 
 ## HTTPS and proxies
 
@@ -136,7 +136,7 @@ docker run --rm -v openboard-data:/data busybox rm -r "/data/backups/$name"
 
 `deploy/compose.yaml`, `Caddyfile` and `.env` aren't part of the backup. Keep a copy of them too.
 
-An owner or admin can also export a workspace as a JSON file. That is good for moving work elsewhere, but it has no accounts, roles or invites, so it doesn't replace a backup.
+An owner or admin can also export a workspace as a JSON file, in Settings › Data. That is good for moving work elsewhere, but it has no accounts, roles or invites, so it doesn't replace a backup.
 
 ## Restore
 
@@ -186,7 +186,7 @@ The server sends no email, so somebody who forgot their password needs you:
 docker compose exec openboard openboard-server reset-password ana@example.com
 ```
 
-Type the new password, at least 10 characters, and press Enter. It shows on the screen as you type. The person is signed out everywhere and can sign in with it, then choose one of their own.
+Type the new password, at least 10 characters, and press Enter. It shows on the screen as you type. The person is signed out everywhere and can sign in with it, then choose one of their own in Settings › Account.
 
 ## Try it on a local network
 
@@ -201,7 +201,7 @@ docker logs openboard
 
 Open `http://192.168.1.20:7440` on any device in the network and enter the setup code from the log. Everybody must use exactly the address in `OPENBOARD_PUBLIC_URL`, on the server's own computer too: with `localhost` instead, the page opens but signing in is refused. To try it on one computer only, leave `OPENBOARD_PUBLIC_URL` out, publish the port as `127.0.0.1:7440:7440`, and open `http://localhost:7440`.
 
-This is plain HTTP, so anybody who can watch the network can read passwords and work items. Browsers also turn some features off on pages without HTTPS, copying to the clipboard among them. Don't open this port to the internet.
+This is plain HTTP, so anybody who can watch the network can read passwords and work items. Don't open this port to the internet.
 
 To move on to the Compose example later, remove the container with `docker rm -f openboard`. Its volume has the same name as the one in the example, so your data comes along. Compose may warn that it didn't make the volume itself; it uses it anyway.
 
@@ -210,7 +210,7 @@ To move on to the Compose example later, remove the container with `docker rm -f
 | What you see | What to check |
 | --- | --- |
 | "This server only takes changes from its own address" | People opened another address than `OPENBOARD_PUBLIC_URL`, or it says `http` where they use `https` |
-| Changes by others show only after reloading | The proxy doesn't pass WebSockets on |
+| "Not connected to the server. Trying again…" stays at the bottom, though the app works, and changes by others show only after reloading | The proxy doesn't pass WebSockets on |
 | "Too many attempts", for people who did nothing wrong | `OPENBOARD_TRUST_PROXY` isn't `1` behind a proxy, so all share one count |
 | The container restarts, and the log says it can't use the data folder or open a file in it | The mounted folder doesn't belong to user 65532 |
 | No certificate | `docker compose logs caddy` says why. The domain must point here, and ports 80 and 443 must be open |
