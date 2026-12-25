@@ -12,9 +12,9 @@ The contract between `openboard-server` (`server/`) and the browser client (`Htt
 | Kind | Status | Meaning |
 | --- | --- | --- |
 | `bad_call` | 400 | An unknown method, or a missing or malformed argument |
-| `invalid_input`, `import` | 422 | A rule refused it |
+| `invalid_input`, `import` | 422 | A rule refused it, or an email or password is wrong |
 | `signed_out` | 401 | No session, or one that ended |
-| `forbidden` | 403 | The role does not allow it, or the origin is wrong |
+| `forbidden` | 403 | The role does not allow it, the origin is wrong, or the setup code is |
 | `not_found` | 404 | It does not exist, or the user may not know that it does |
 | `conflict` | 409 | Taken or used up: an email, a handle, setup that is already done |
 | `too_large` | 413 | The body is over the limit |
@@ -35,6 +35,8 @@ interface Invite { id: string; role: Role; created_by: string; created_at: numbe
 interface Grant { user_id: string; project_id: string; role: ProjectRole }
 ```
 
+An invite's `created_by` is the handle of who made it.
+
 `handle` is the short name History shows as the actor: lowercase letters, digits, `.`, `-` and `_`, unique on the server, and never changed after it is set, because History keeps it as text. When none is given, the server derives a free one from the name.
 
 ## Server and account
@@ -52,7 +54,7 @@ interface Grant { user_id: string; project_id: string; role: ProjectRole }
 
 The setup code is printed in the server's log on each start while there are no users. It keeps a stranger who finds a fresh server from becoming its owner. The first user is the server's administrator and the owner of the first workspace.
 
-Passwords have at least 10 characters. A wrong email and a wrong password get the same answer.
+Passwords have at least 10 characters. A wrong email and a wrong password get the same answer, `invalid_input`; `signed_out` always means that there is no session. A session ends 30 days after it was last used.
 
 ## Workspaces, members and invites
 
@@ -76,7 +78,9 @@ Passwords have at least 10 characters. A wrong email and a wrong password get th
 
 - An invite works once and expires after 7 days unless `days` (1 to 30) says otherwise. The link is `<server>/#/join/<token>`; the part after `#` is never sent to a server, so tokens stay out of access logs.
 - Only an owner can make, change or remove an owner or an admin. A workspace always keeps at least one owner.
-- Accepting an invite never changes the role of somebody who is a member already.
+- Accepting an invite never changes the role of somebody who is a member already. The invite isn't used up then.
+- When a member is removed or gets a lower role, the invites they made that they could no longer make stop working.
+- `GET W/grants` leaves out grants for projects that were deleted. They are kept, so a project that an import brings back is still narrowed.
 
 ## Store calls
 
@@ -91,9 +95,18 @@ Every method the server answers is on an allow-list that names the role it needs
 | admin | `delete_project` |
 | never | `data_version` (see below), `commit_details`, `claim_task`, `set_agent_session`, `connect_task` and the other connector methods, `export_json`, `export_project_json` and `import_json` (they have requests of their own) |
 
-`save_project_settings` with a `repository` is refused: a path on the server must never be set or read by a client.
+`save_project_settings` with a `repository` is refused, and so is a new `commit_id` in `update_task`, `update_task_from` or a restored History entry: a path on the server must never be set or read by a client, and a client must never start Git there. A `commit_id` that is unchanged, or null, is fine.
 
-**Project grants.** A grant narrows a member's or viewer's role in one project; it never widens it. Owners and admins are not narrowed. `none` hides the project and everything in it: lists and search leave it out, and naming anything in it answers `not_found`. The project is always looked up in the store from the id, never taken from what the client sent, and every id in a call is checked (a link has two items; a move has a lane and an item).
+**Project grants.** A grant narrows a member's or viewer's role in one project; it never widens it. Owners and admins are not narrowed. `none` hides the project and everything in it: lists and search leave it out, and naming anything in it answers `not_found`. The project is always looked up in the store from the id, never taken from what the client sent, and every id in a call is checked (a link has two items; a move has a lane and an item). A call needs its role in every project it names, so linking two items takes `member` in both.
+
+Hidden projects also show in none of these ways:
+
+- `task` answers null for a hidden item, as it does for one that doesn't exist. Every other method that names an item answers `not_found` for both, including `lanes`, `tasks` and other lists of a project, which the bridge alone would answer with an empty list.
+- `item_links` leaves out links with a hidden end, and `blocked_task_ids` leaves out items that only a hidden item blocks.
+- `task_history` and a project's export leave out entries about links to a hidden item.
+- `move_project` counts its `index` among the projects the user sees.
+
+One thing does show: project keys are unique in a workspace, so somebody who tries to use a hidden project's key learns that it is taken.
 
 The History actor is the user's handle. The server sets it; a client cannot.
 
@@ -103,19 +116,19 @@ The History actor is the user's handle. The server sets it; a client cannot.
 | --- | --- | --- |
 | `GET W/export` | admin | The whole workspace as an export file, as an attachment |
 | `GET W/export?project={id}` | anyone who can read the project | One project as an export file |
-| `POST W/import?mode=merge\|replace` | admin | Takes an export file as the body, answers `ImportSummary`. The server backs up the workspace file first |
+| `POST W/import?mode=merge\|replace` | admin | Takes an export file as the body, answers `ImportSummary`. The server backs up the workspace file first, into `Backups` beside it, and keeps the last 10 |
 
 ## Live updates
 
-`GET W/events` upgrades to a WebSocket. The server sends `{"revision": <number>}` once on connection and again after every change to the workspace, whoever made it, including a change made directly in the workspace file with the `openboard` command. Revisions only grow, also across restarts of the server. Several quick changes may arrive as one message. The message says only that something changed; clients read again what they show.
+`GET W/events` upgrades to a WebSocket. The server sends `{"revision": <number>}` once on connection and again after every change to the workspace, whoever made it, including a change to its name, members or grants, and including a change made directly in the workspace file with the `openboard` command. Revisions only grow, also across restarts of the server. Several quick changes may arrive as one message. The message says only that something changed; clients read again what they show.
 
-Every answer to `W/call/…` and `W/import` carries the header `X-OpenBoard-Revision`.
+Every answer to `W/call/…` and `W/import`, refusals included, carries the header `X-OpenBoard-Revision`, unless the user has no access to the workspace.
 
-The client sends nothing. The server pings every 30 seconds. It checks the `Origin` header on the upgrade, and closes the socket with code 4401 when the session ends and 4403 when the user is no longer a member; the client does not reconnect after either.
+The client sends nothing. The server pings every 30 seconds. It checks the `Origin` header on the upgrade, and closes the socket with code 4401 when the session ends and 4403 when the user is no longer a member; the client does not reconnect after either. An upgrade without a session, or by somebody who isn't a member, is accepted and closed at once with the same codes, because a browser can't read why an upgrade was refused. When the server stops, it closes with 1001, and the client reconnects.
 
 ## Limits
 
-2 MiB per request body, 256 MiB for an import. Sign-in, setup and invite tokens are limited per address and per account.
+2 MiB per request body, 256 MiB for an import. Sign-in, setup and invite tokens are limited per address and per account, counting only attempts that failed: in 15 minutes, 10 wrong passwords per account and 50 per address, 10 wrong setup codes per address, and 30 invite tokens that don't work per address and per account.
 
 ## Server settings
 
@@ -123,8 +136,8 @@ The client sends nothing. The server pings every 30 seconds. It checks the `Orig
 | --- | --- | --- |
 | `OPENBOARD_DATA` | `./data` (`/data` in Docker) | Folder with `server.sqlite` and `workspaces/<id>/OpenBoard.sqlite` |
 | `OPENBOARD_LISTEN` | `127.0.0.1:7440` (`0.0.0.0:7440` in Docker) | Address to listen on |
-| `OPENBOARD_PUBLIC_URL` | `http://localhost:7440` | The address people open. Decides the allowed origin and whether cookies are `Secure` |
-| `OPENBOARD_TRUST_PROXY` | off | `1` reads the client's address from `X-Forwarded-For`; only behind a reverse proxy |
+| `OPENBOARD_PUBLIC_URL` | `http://localhost:7440` | The address people open. Decides the allowed origin and whether cookies are `Secure`. It has no path |
+| `OPENBOARD_TRUST_PROXY` | off | `1` reads the client's address from the last entry of `X-Forwarded-For`; only behind a reverse proxy |
 | `OPENBOARD_SETUP_CODE` | random | A fixed setup code, for scripted installs and tests |
 
-`openboard-server` with no arguments serves. `openboard-server reset-password EMAIL` reads a new password from standard input and ends that user's sessions. `openboard-server backup FOLDER` copies all databases safely while the server runs. `openboard-server health` asks the running server and exits with 0 or 1.
+`openboard-server` with no arguments serves. `openboard-server reset-password EMAIL` reads a new password from standard input and ends that user's sessions. `openboard-server backup FOLDER` copies all databases safely while the server runs, into a folder that is new or empty. `openboard-server health` asks the running server and exits with 0 or 1.
