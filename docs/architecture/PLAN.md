@@ -33,9 +33,9 @@ The Rust core (`core/`, about 17,000 lines) already holds every rule, and most o
 | Discard unsent local changes | `discard.rs` | Rolls back local edits that the server refuses. |
 | Agent tools, MCP, command | `agent.rs`, `cli.rs` | Kept for local use; exposed remotely by the server later. |
 | Connectors | `connector/` | Kept on the desktop; server-side use waits for a sandbox. |
-| JSON bridge, C ABI, UniFFI bindings | `ffi.rs`, `uniffi` | The JSON bridge (`ffi::call`) serves the Tauri app; the C ABI and UniFFI go once the native apps are gone. |
+| JSON bridge | `ffi.rs` | `ffi::call` and `ffi::connector_call` serve the Tauri app. |
 
-The three native apps (`mac/`, `linux/`, `windows/`) stay in the tree as a reference until the new app reaches parity. Then they're deleted.
+The three native apps (`mac/`, `linux/`, `windows/`) left the tree on 2026-12-25, when the Tauri app reached parity with the Mac app. `docs/legacy/NATIVE-APPS.md` describes how they behaved and names the last commit that has them.
 
 ## Target layout
 
@@ -208,6 +208,7 @@ Each phase ends with a working product.
 - The workspace switcher and first-run setup, with **Just me** working and the two team choices shown but not yet available.
 - Use `FEATURE_PARITY.md` as the checklist, with a new column for the Tauri app.
 - Done when: every row the Mac app has is ✅ in the Tauri app on macOS, Windows and Linux. Then delete `mac/`, `linux/`, `windows/`, the C ABI in `ffi.rs` (keeping its JSON bridge), and UniFFI.
+- Reached on 2026-12-25, with one limit: the app was used end to end on Windows only. On macOS and Linux, CI installs it and checks that it starts and draws the store; nobody has gone through its screens there yet.
 
 ### Phase 2: Server, browser only
 

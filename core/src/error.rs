@@ -1,4 +1,4 @@
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("{message}")]
     Storage { message: String },

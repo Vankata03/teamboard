@@ -393,12 +393,9 @@ pub fn helper_path() -> PathBuf {
 
 const COMMAND_FILE: &str = if cfg!(windows) { "openboard.exe" } else { "openboard" };
 
-/// The command shipped with the app at `app`: in the native Mac app's `Contents/Helpers`, or in the
-/// app's own folder, where the Tauri bundles put it.
+/// The command shipped with the app at `app`, in the same folder.
 pub fn command_beside(app: &Path) -> Option<PathBuf> {
-    let folder = app.parent()?;
-    let helpers = folder.parent().map(|contents| contents.join("Helpers").join(COMMAND_FILE));
-    helpers.into_iter().chain([folder.join(COMMAND_FILE)]).find(|path| path.is_file())
+    Some(app.with_file_name(COMMAND_FILE)).filter(|path| path.is_file())
 }
 
 #[cfg(test)]
@@ -415,12 +412,6 @@ mod command_tests {
         let sibling = app.with_file_name(COMMAND_FILE);
         std::fs::write(&sibling, "").unwrap();
         assert_eq!(command_beside(&app), Some(sibling));
-        // The native Mac app's link wins: beside it, the name can match the app itself on a disk
-        // that ignores case.
-        let helper = dir.join("Contents/Helpers").join(COMMAND_FILE);
-        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        std::fs::write(&helper, "").unwrap();
-        assert_eq!(command_beside(&app), Some(helper));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

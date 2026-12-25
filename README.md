@@ -5,25 +5,23 @@
 <h1 align="center">OpenBoard</h1>
 
 <p align="center"><b>Plan. Organize. Execute.</b><br>
-A small, native project manager for one person, on your Mac, with room for your AI agents.</p>
+A small, local project manager for Mac, Windows and Linux, with room for your AI agents.</p>
 
 <p align="center">
-  <a href="https://github.com/igorsyrbu/openboard/releases/latest/download/OpenBoard.dmg">Download for Mac</a> ·
+  <a href="#install">Download</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="https://igorsyrbu.github.io/openboard/">Website</a>
 </p>
 
 <p align="center"><img src="site/shared/shots/readme-board.webp" alt="OpenBoard: a project's board in Kanban, with its modules and labels in the sidebar on a lavender theme." width="900"></p>
 
-No accounts, no cloud, no seats. Your data stays in one file on your Mac, and you can export it as
+No accounts, no cloud, no seats. Your data stays in one file on your computer, and you can export it as
 JSON whenever you like.
 
-| The whole app | CPU when idle | Memory when idle | Accounts to make |
-| --- | --- | --- | --- |
-| 3.6 MB | 0.03% | 45 MB | 0 |
-
-Measured on a MacBook Air (M1, 16 GB) with sample data: the installed app (agent command included),
-then CPU and memory a minute after launch with the window open.
+This is a fork of [igorsyrbu/openboard](https://github.com/igorsyrbu/openboard), which has native apps for
+each platform. Here one [Tauri](https://tauri.app) app runs on all three, on the same Rust
+core and the same data file; a server a team can host itself comes next (see the
+[plan](docs/architecture/PLAN.md)).
 
 ## Features
 
@@ -71,59 +69,34 @@ Try it with test data: File › Import… and pick `samples/sample-data.json`.
 
 ## Install
 
-**Download** the [latest DMG](https://github.com/igorsyrbu/openboard/releases/latest/download/OpenBoard.dmg),
-open it, and drag OpenBoard into Applications. The app isn't notarized, so the first time you open
-it macOS says it can't check the developer: open System Settings › Privacy & Security, scroll
-down, and click **Open Anyway**. You only do this once.
+Each download has the app and the `openboard` command for agents.
 
-Updates will install themselves in a later release. Until then, download the new DMG from
-[Releases](https://github.com/igorsyrbu/openboard/releases) and replace the app; your data stays
-where it is.
+| | Download | Needs |
+| --- | --- | --- |
+| macOS | [OpenBoard.dmg](../../releases/latest/download/OpenBoard.dmg) | Apple silicon, macOS 15 or later |
+| Windows | [OpenBoard-windows-x64-setup.exe](../../releases/latest/download/OpenBoard-windows-x64-setup.exe), or [for ARM](../../releases/latest/download/OpenBoard-windows-arm64-setup.exe) | Windows 10 or later |
+| Debian, Ubuntu | [OpenBoard-linux-amd64.deb](../../releases/latest/download/OpenBoard-linux-amd64.deb) | Ubuntu 22.04 or Debian 12, or later |
+| Fedora, openSUSE | [OpenBoard-linux-x86_64.rpm](../../releases/latest/download/OpenBoard-linux-x86_64.rpm) | WebKitGTK 4.1 |
 
-## Linux
+**macOS:** open the DMG and drag OpenBoard into Applications. The app isn't notarized, so the first
+time you open it macOS says it can't check the developer: open System Settings › Privacy & Security,
+scroll down, and click **Open Anyway**. You only do this once.
 
-The same Rust core with a GTK 4 window, in `linux/`. Ubuntu 24.04 or later (GTK 4.12 or later).
+**Windows:** the installer isn't signed, so SmartScreen may stop it: click **More info**, then **Run
+anyway**. It installs for your user only, in `%LOCALAPPDATA%\OpenBoard`.
 
-Releases carry the cross-platform app instead: `OpenBoard-linux-amd64.deb` (Ubuntu 22.04 or later,
-Debian 12 or later) and `OpenBoard-linux-x86_64.rpm` from the
-[latest release](../../releases/latest). Both include the `openboard` command. The GTK app is built
-from the source:
+**Linux:** `sudo apt install ./OpenBoard-linux-amd64.deb`, or `sudo dnf install` with the rpm.
 
-```bash
-sudo apt install build-essential libgtk-4-dev   # and Rust: https://rustup.rs
-git clone https://github.com/igorsyrbu/openboard
-cd openboard
-linux/install.sh
-```
+To update, install the new version over the old one. Your data stays where it is:
 
-That installs `~/.local/bin/openboard`, a desktop entry, and the icon. The Inter font and the app icons
-are inside the binary, so it looks the same on any desktop. `openboard` alone opens the
-app; with arguments it is the agent command (`openboard projects`, `openboard mcp`). The data is
-`~/.local/share/OpenBoard/OpenBoard.sqlite`, with a daily JSON backup in `Backups` beside it.
+| | Data file |
+| --- | --- |
+| macOS | `~/Library/Application Support/OpenBoard/OpenBoard.sqlite` |
+| Windows | `%APPDATA%\OpenBoard\OpenBoard.sqlite` |
+| Linux | `~/.local/share/OpenBoard/OpenBoard.sqlite` |
 
-| The whole app | CPU when idle | Memory when idle | Video memory |
-| --- | --- | --- | --- |
-| 2.2 MB | 0.1% | 69 MB (31 MB of its own) | 0 |
-
-Measured on Ubuntu with an RTX 5060 and the sample data, 20 seconds after launch with a board open.
-It draws on the CPU by default: the GPU renderer cost 206 MB, 46 MB of video memory, and five times
-the idle CPU for the same flat window. `GSK_RENDERER=gl openboard` switches it back.
-
-Shortcuts use Ctrl where the Mac uses ⌘: Ctrl K search and commands, Ctrl N new work item,
-Ctrl Shift N new project, Ctrl 0 Home, Ctrl S sidebar, Ctrl ] and Ctrl [ move the selected item a
-lane, Ctrl Return marks it done, Alt 1 to 9 switch projects, Ctrl , Settings.
-
-Notes are Markdown, formatted as you type; the line with the caret shows its marks. A sideways
-swipe on the sidebar goes to the next project. Right-click a project or a pin to move it. The app
-icon is chosen in Settings.
-
-## Windows
-
-Download `OpenBoard-windows-x64-setup.exe` (or `-arm64-setup.exe`) from the
-[latest release](../../releases/latest) and run it. It installs for your user only, in
-`%LOCALAPPDATA%\OpenBoard`, with the agent command, `openboard.exe`, beside the app.
-Settings › Agents puts it on your PATH, so it works in every terminal. Data lives in
-`%APPDATA%\OpenBoard\OpenBoard.sqlite`, in the same format as the Mac app's.
+The app keeps a daily JSON backup in `Backups` beside it. The native apps used the same file, so the
+desktop app opens what they saved. Settings › Agents puts the `openboard` command on your PATH.
 
 ### WSL
 
@@ -141,38 +114,22 @@ Windows `.exe` from WSL avoids both issues and talks directly to the Windows app
 
 ## Build from source
 
-Requirements: macOS 15 or later, the Xcode Command Line Tools (`xcode-select --install`), and
-Rust 1.91 or later (`brew install rustup && rustup default stable`). Xcode itself isn't needed.
+You need [Rust](https://rustup.rs) 1.91 or later, [Node.js](https://nodejs.org) 24, [pnpm](https://pnpm.io)
+12, and [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/) for your system: the Xcode
+Command Line Tools on macOS, the Visual Studio C++ build tools on Windows, WebKitGTK 4.1 and the
+build tools on Linux.
 
 ```bash
-git clone https://github.com/igorsyrbu/openboard
-cd openboard
-mac/build.sh --open
+git clone <this repository>
+cd <its folder>/app
+pnpm install
+pnpm tauri dev      # run it, reloading as you edit
+pnpm bundle         # build the installers, with the openboard command inside
 ```
 
-This builds the Rust core, generates the Swift bindings, builds the app, installs it to
-`~/Applications/OpenBoard.app`, and links the agent command to `~/.local/bin/openboard`.
-`mac/build.sh --dmg` also writes `dist/OpenBoard-<version>.dmg`; `mac/build.sh --clean` removes all
-build output.
-
-On Windows, install Rust, the .NET 8 SDK, and Visual Studio 2022 Build Tools with the
-Desktop development with C++ workload and the Windows SDK. Run these commands from a
-Developer PowerShell at the repository root. `dotnet` runs from `windows/`, where `global.json`
-pins the SDK (dotnet looks for it only in the current folder and its parents).
-
-```powershell
-Push-Location core
-cargo build --release --locked --lib --bin openboard
-Pop-Location
-Push-Location windows
-dotnet publish src/OpenBoard.App -c Release -r win-x64 -p:Platform=x64 `
-  -o ../dist/OpenBoard-windows-x64
-Pop-Location
-& .\dist\OpenBoard-windows-x64\OpenBoard.exe
-```
-
-To connect an MCP client on Windows, use the full path to `bin\openboard.exe` as the
-command and `mcp` as its only argument. It uses the same local database as the app.
+The installers go to `target/release/bundle/` at the repository root. The app you build opens your
+real data; set `OPENBOARD_STORE` to another file to try things out. [app/README.md](app/README.md) has
+more.
 
 ## Agents
 
@@ -189,13 +146,12 @@ Agents use the same names and rules as the app, and archive instead of delete. T
 ## How it's built
 
 ```text
-SwiftUI app (mac/)                 GTK 4 app (linux/, Rust)    WinUI 3 app (windows/, C#)
-   |  Swift bindings (UniFFI)         |  direct crate dep         |  JSON C ABI (core/src/ffi.rs)
+Desktop app (app/): React and TypeScript in a Tauri window
+   |  JSON calls (core/src/ffi.rs)
 Rust core (core/): models, rules, SQLite, export and import, the agent command
 ```
 
-Data lives in `~/Library/Application Support/OpenBoard/OpenBoard.sqlite`. The website is in
-[site/](site/README.md). The second half of [AGENTS.md](AGENTS.md) is the map of the code and its
+The website is in [site/](site/README.md). The second half of [AGENTS.md](AGENTS.md) is the map of the code and its
 rules, for people and agents changing it.
 
 ## Contributing
@@ -214,4 +170,5 @@ Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Copyright igorsyrbu and OpenBoard contributors; the native Mac, Windows and Linux
+apps this fork started from are in its history (see [docs/legacy](docs/legacy/NATIVE-APPS.md)).

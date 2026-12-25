@@ -1,6 +1,6 @@
 //! The desktop shell. The front end reaches the open workspace's store through one command,
-//! `store_call`, which runs a store method by name with JSON arguments over the same JSON bridge
-//! the Windows app uses (`openboard_core::ffi::call`), so every rule stays in the core. The
+//! `store_call`, which runs a store method by name with JSON arguments over the core's
+//! JSON bridge (`openboard_core::ffi::call`), so every rule stays in the core. The
 //! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
 //! `import_file` move data through files the user picks (`files.rs`); `open_url`, `reveal_path`,
 //! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`

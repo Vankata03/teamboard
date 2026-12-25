@@ -1,22 +1,11 @@
-//! The C ABI the Windows app (C#, `windows/src/OpenBoard.Core/Native.cs`) uses to reach the store.
-//!
-//! The Swift app goes through UniFFI. C# has no UniFFI generator that keeps up with it, so this is a
-//! small, fixed C surface instead, with JSON as the wire format: every model already serializes with
-//! serde, so a new store method needs one line in [`dispatch`] and nothing else changes shape.
-//!
-//! Safety rules, kept by every function here:
-//! - No panic crosses the boundary: each entry point runs inside `catch_unwind` and reports a panic
-//!   as an error value.
-//! - Null pointers and strings that aren't UTF-8 are errors, never undefined behavior.
-//! - Strings returned to the caller are owned by Rust and must go back through [`ob_string_free`];
-//!   a store handle from [`ob_store_open`] goes back through [`ob_store_close`], once.
+//! The JSON bridge the desktop app uses to reach the store: a method by name, with JSON arguments.
+//! Every model already serializes with serde, so a new store method needs one line in [`dispatch`]
+//! and nothing else changes shape.
 //!
 //! A call answers `{"ok": <value>}` or `{"error": {"kind": "...", "message": "..."}}`. Kinds are
 //! `storage`, `not_found`, `invalid_input`, `import` (the [`CoreError`] cases), and `bad_call` for a
 //! method or argument the bridge doesn't know.
 
-use std::ffi::{CStr, CString, c_char};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
@@ -30,114 +19,7 @@ use crate::model::{
 use crate::store::ProjectStore;
 use crate::transfer::ImportMode;
 
-/// Bumped when a function here changes signature or a call changes meaning.
-pub const ABI_VERSION: u32 = 1;
-
-/// An open store, as the caller holds it.
-pub struct StoreHandle {
-    store: Arc<ProjectStore>,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn ob_abi_version() -> u32 {
-    ABI_VERSION
-}
-
-/// Opens or creates the store at `path`. Returns null and sets `*error` (when `error` isn't null) to
-/// an owned message on failure.
-///
-/// # Safety
-/// `path` must be null or a NUL-terminated string; `error` must be null or point to writable memory
-/// for one pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ob_store_open(path: *const c_char, error: *mut *mut c_char) -> *mut StoreHandle {
-    let opened = catch_unwind(|| {
-        // SAFETY: the caller passes null or a NUL-terminated string.
-        let path = unsafe { text(path) }.map_err(|message| CoreError::InvalidInput { message })?;
-        ProjectStore::open(path)
-    });
-    let failure = match opened {
-        Ok(Ok(store)) => return Box::into_raw(Box::new(StoreHandle { store })),
-        Ok(Err(error)) => error.to_string(),
-        Err(_) => "The store panicked while opening.".to_string(),
-    };
-    if !error.is_null() {
-        // SAFETY: the caller passes null or a pointer to writable memory for one pointer.
-        unsafe { *error = owned(failure) };
-    }
-    std::ptr::null_mut()
-}
-
-/// Closes a store from [`ob_store_open`]. Null is ignored.
-///
-/// # Safety
-/// `handle` must be null or a handle from [`ob_store_open`] that hasn't been closed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ob_store_close(handle: *mut StoreHandle) {
-    if !handle.is_null() {
-        // SAFETY: the handle came from `Box::into_raw` in `ob_store_open` and is closed once.
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(handle) })));
-    }
-}
-
-/// Runs one store method with JSON arguments (an object, or null for none) and returns the JSON
-/// answer described in the module docs. Never returns null.
-///
-/// # Safety
-/// `handle` must be null or a live handle from [`ob_store_open`]; `method` and `arguments` must be
-/// null or NUL-terminated strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ob_store_call(
-    handle: *const StoreHandle,
-    method: *const c_char,
-    arguments: *const c_char,
-) -> *mut c_char {
-    let answer = catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() {
-            return bad_call("The store is not open.");
-        }
-        // SAFETY: a non-null handle is live, per the contract above.
-        let store = unsafe { &(*handle).store };
-        // SAFETY: the caller passes null or NUL-terminated strings.
-        let (method, arguments) = match unsafe { (text(method), optional_text(arguments)) } {
-            (Ok(method), Ok(arguments)) => (method, arguments),
-            (Err(message), _) | (_, Err(message)) => return bad_call(&message),
-        };
-        let arguments = match arguments.map(|raw| serde_json::from_str::<Value>(&raw)).transpose() {
-            Ok(value) => value.unwrap_or(Value::Null),
-            Err(error) => return bad_call(&format!("The arguments are not JSON: {error}")),
-        };
-        call(store, &method, &arguments)
-    }))
-    .unwrap_or_else(|_| json!({ "error": { "kind": "panic", "message": "The store panicked." } }));
-    owned(answer.to_string())
-}
-
-/// Frees a string this library returned. Null is ignored.
-///
-/// # Safety
-/// `value` must be null or a string from this library that hasn't been freed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ob_string_free(value: *mut c_char) {
-    if !value.is_null() {
-        // SAFETY: the string came from `CString::into_raw` in `owned` and is freed once.
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { CString::from_raw(value) })));
-    }
-}
-
-/// The store the app and the `openboard` command use when no other is given, for this platform.
-#[unsafe(no_mangle)]
-pub extern "C" fn ob_default_store_path() -> *mut c_char {
-    owned(crate::cli::default_store_path().to_string_lossy().into_owned())
-}
-
-/// The agent guide (`openboard help`), for the app's Help menu.
-#[unsafe(no_mangle)]
-pub extern "C" fn ob_guide() -> *mut c_char {
-    owned(crate::agent::guide().to_string())
-}
-
-/// Runs `method` on `store`: the same answer [`ob_store_call`] returns, as a value.
+/// Runs `method` on `store` and answers as the module docs say.
 pub fn call(store: &Arc<ProjectStore>, method: &str, arguments: &Value) -> Value {
     answer(dispatch(store, method, arguments))
 }
@@ -209,7 +91,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         "task" => to_json(store.task(a.get("id")?)),
         "create_task" => to_json(store.create_task(a.get("lane_id")?, a.get("title")?, a.get("at_top")?)),
         "update_task" => {
-            // Older clients (including the Windows UI) do not serialize commit fields.
+            // A caller may leave the commit fields out.
             // Omission preserves the stored reference; explicit null still unlinks it.
             let update_commit = args.get("task").and_then(|task| task.get("commit_id")).is_some();
             to_json(store.update_task_fields(a.get::<TaskItem>("task")?, update_commit))
@@ -356,34 +238,6 @@ fn bad_call(message: &str) -> Value {
     json!({ "error": { "kind": "bad_call", "message": message } })
 }
 
-/// A C string handed to the caller; NUL bytes inside (impossible in JSON, possible in a path) are dropped.
-fn owned(value: String) -> *mut c_char {
-    let value = CString::new(value).unwrap_or_else(|error| {
-        let mut bytes = error.into_vec();
-        bytes.retain(|byte| *byte != 0);
-        CString::new(bytes).unwrap_or_default()
-    });
-    value.into_raw()
-}
-
-/// # Safety
-/// `value` must be null or a NUL-terminated string.
-unsafe fn text(value: *const c_char) -> Result<String, String> {
-    // SAFETY: forwarded from the caller.
-    unsafe { optional_text(value) }?.ok_or_else(|| "A required string was null.".to_string())
-}
-
-/// # Safety
-/// `value` must be null or a NUL-terminated string.
-unsafe fn optional_text(value: *const c_char) -> Result<Option<String>, String> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: the caller passes a NUL-terminated string.
-    let value = unsafe { CStr::from_ptr(value) };
-    value.to_str().map(|text| Some(text.to_string())).map_err(|_| "A string was not UTF-8.".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +358,8 @@ mod tests {
         let lane = store.lanes(project.id).unwrap().remove(1);
         let task = store.create_task(lane.id, "Find me".into(), false).unwrap();
         assert_eq!(ok(call(&store, "task", &json!({ "id": task.id })))["title"], "Find me");
+        store.archive_task(task.id.clone()).unwrap();
+        assert_eq!(ok(call(&store, "task", &json!({ "id": task.id })))["title"], "Find me");
         assert_eq!(ok(call(&store, "task", &json!({ "id": "missing" }))), Value::Null);
     }
 
@@ -536,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_task_updates_preserve_commit_metadata_but_explicit_null_clears_it() {
+    fn task_updates_without_commit_fields_preserve_commit_metadata_but_explicit_null_clears_it() {
         let store = ProjectStore::open(":memory:".into()).unwrap();
         let project = store.create_project("Git bridge".into()).unwrap();
         let lane = store.lanes(project.id.clone()).unwrap().remove(0);
@@ -547,16 +403,16 @@ mod tests {
         let saved = store.update_task(task).unwrap();
         store.set_project_repository(project.id, None).unwrap();
         std::fs::remove_dir_all(path).unwrap();
-        let mut legacy = json!(saved);
-        legacy.as_object_mut().unwrap().remove("commit_id");
-        legacy.as_object_mut().unwrap().remove("commit_date");
-        legacy["title"] = json!("Edited by Windows");
-        let updated = ok(call(&store, "update_task", &json!({"task": legacy})));
-        assert_eq!(updated["title"], "Edited by Windows");
+        let mut partial = json!(saved);
+        partial.as_object_mut().unwrap().remove("commit_id");
+        partial.as_object_mut().unwrap().remove("commit_date");
+        partial["title"] = json!("Edited");
+        let updated = ok(call(&store, "update_task", &json!({"task": partial})));
+        assert_eq!(updated["title"], "Edited");
         assert_eq!(updated["commit_id"], json!(saved.commit_id));
         assert_eq!(updated["commit_date"], json!(saved.commit_date));
-        legacy["commit_id"] = Value::Null;
-        let cleared = ok(call(&store, "update_task", &json!({"task": legacy})));
+        partial["commit_id"] = Value::Null;
+        let cleared = ok(call(&store, "update_task", &json!({"task": partial})));
         assert!(cleared["commit_id"].is_null());
         assert!(cleared["commit_date"].is_null());
     }
@@ -730,47 +586,6 @@ mod tests {
             call(&store, "move_task", &json!({ "id": "x", "lane_id": "y", "index": -1 }))["error"]["kind"],
             "bad_call"
         );
-    }
-
-    #[test]
-    fn the_c_functions_round_trip_and_survive_bad_pointers() {
-        unsafe {
-            let path = CString::new(IN_MEMORY).unwrap();
-            let mut error = std::ptr::null_mut();
-            let handle = ob_store_open(path.as_ptr(), &mut error);
-            assert!(!handle.is_null());
-            assert!(error.is_null());
-
-            let method = CString::new("create_project").unwrap();
-            let args = CString::new(r#"{"name":"Reading List"}"#).unwrap();
-            let answer = ob_store_call(handle, method.as_ptr(), args.as_ptr());
-            let text = CStr::from_ptr(answer).to_str().unwrap().to_string();
-            ob_string_free(answer);
-            assert!(text.contains(r#""key":"RL""#), "{text}");
-
-            let answer = ob_store_call(handle, std::ptr::null(), std::ptr::null());
-            assert!(CStr::from_ptr(answer).to_str().unwrap().contains("bad_call"));
-            ob_string_free(answer);
-
-            let answer = ob_store_call(std::ptr::null(), method.as_ptr(), args.as_ptr());
-            assert!(CStr::from_ptr(answer).to_str().unwrap().contains("not open"));
-            ob_string_free(answer);
-
-            let bad = CString::new("{not json").unwrap();
-            let answer = ob_store_call(handle, method.as_ptr(), bad.as_ptr());
-            assert!(CStr::from_ptr(answer).to_str().unwrap().contains("not JSON"));
-            ob_string_free(answer);
-
-            ob_store_close(handle);
-            ob_store_close(std::ptr::null_mut());
-            ob_string_free(std::ptr::null_mut());
-
-            let handle = ob_store_open(std::ptr::null(), &mut error);
-            assert!(handle.is_null());
-            assert!(!error.is_null());
-            ob_string_free(error);
-            assert_eq!(ob_abi_version(), ABI_VERSION);
-        }
     }
 
     #[test]

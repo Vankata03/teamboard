@@ -1,15 +1,15 @@
 # Contributing
 
-Thanks for helping. OpenBoard is kept small on purpose: one person's projects, on their Mac, with
-no accounts or servers. Changes that keep it lean are the easiest to take.
+Thanks for helping. This fork is turning OpenBoard into one cross-platform app with a server a team
+can host itself; [`docs/architecture/PLAN.md`](docs/architecture/PLAN.md) says in which order. Changes
+that keep it lean are the easiest to take.
 
 ## Finding something to work on
 
-[`FEATURE_PARITY.md`](FEATURE_PARITY.md) is a good place to start. It lists every feature of the
-macOS, Windows, and Linux apps side by side: ✅ done, ◐ partly done (what's missing is in the
-cell), ❌ not there yet. Each ◐ or ❌ is work someone can pick up, often by following how another
-app already does it. The "Headline gaps" under the summary are the biggest ones, and Appendix A
-lists what the core can already do that no app shows yet. Open an issue saying which row you're
+[`FEATURE_PARITY.md`](FEATURE_PARITY.md) is a good place to start. It compares the desktop
+app (the Tauri column) with the native apps it replaced: ✅ done, ◐ partly done (what's missing is in
+the cell), ❌ not there yet. Each ◐ or ❌ in the Tauri column is work someone can pick up;
+[`docs/legacy/NATIVE-APPS.md`](docs/legacy/NATIVE-APPS.md) says how the Mac app did it. Open an issue saying which row you're
 taking, so two people don't build the same thing.
 
 ## Before you start
@@ -21,20 +21,21 @@ taking, so two people don't build the same thing.
 
 ## Making a change
 
-1. Build it: `mac/build.sh --open` (see [Build from source](README.md#build-from-source)).
-2. Rules and data changes go in the Rust core (`core/`), each with a test: `cd core && cargo test`.
+1. Run it: `pnpm install && pnpm tauri dev` in `app/`, with `OPENBOARD_STORE` set to a file in a
+   temporary folder (see [Build from source](README.md#build-from-source)).
+2. Rules and data changes go in the Rust core (`core/`), each with a test:
+   `cargo test -p openboard-core`.
 3. A new stored field needs a migration appended to `MIGRATIONS` in `core/src/db.rs`, so existing
    data keeps loading.
-4. UI changes: run `mac/tools/snap.sh` and look at the light and dark screenshots in
-   `/tmp/OpenBoard-shots/`.
-5. Every new action gets a menu item and a keyboard shortcut (`mac/Sources/OpenBoard/AppCommands.swift`).
-
-The Mac app lives in `mac/` (`Package.swift`, `Sources/`, `Tests/`, `tools/`, `build.sh`). If you have an open pull request from before the move, rebase it; Git follows the renames.
+4. UI changes: on Windows, run the end-to-end checks and look at the light and dark screenshots
+   they save (the commands are under "Build and check" in `AGENTS.md`). On macOS and Linux, look at
+   the app in both modes.
+5. Every new action gets a menu item and a keyboard shortcut (`app/src/commands.ts`).
 
 The second half of `AGENTS.md` (Working on OpenBoard's code) is the map of the code and its rules;
 it's written for AI agents, and it's just as useful for people.
 
-Tests and snapshots use a store in `/tmp`; they never touch your real data.
+Tests use stores in a temporary folder; they never touch your real data.
 
 ## Pull requests
 
@@ -45,8 +46,7 @@ can read in one sitting.
 
 - A pull request does one thing: one fix, one feature, or one refactor. If you notice something else
   along the way, open a separate pull request (or an issue) for it.
-- Keep it to one platform where you can. A change to the core and the apps that use it may go
-  together, but a Mac fix and a Windows fix are two pull requests.
+- A change to the core and to the app that uses it may go together.
 - Branch from `main`, not from another unmerged branch. Don't stack pull requests on top of each
   other: if one depends on another, wait until the first is merged, then rebase on `main`.
 - Don't mix in unrelated formatting, renames, or moved files; they hide the real change.
@@ -59,16 +59,14 @@ Start the title with the part of OpenBoard it changes, then a colon:
 | Prefix     | For                                                                 |
 |------------|---------------------------------------------------------------------|
 | `Core:`    | the Rust core in `core/`: rules, storage, migrations, export/import |
-| `Mac:`     | the macOS app in `mac/`                                             |
-| `Windows:` | the Windows app in `windows/`                                       |
-| `Linux:`   | the Linux app in `linux/`                                           |
+| `App:`     | the desktop app in `app/`                                           |
 | `Agents:`  | the `openboard` command and MCP server, and `AGENTS.md`             |
 | `Site:`    | the website in `site/`                                              |
 | `Docs:`    | the README, this guide, and other documentation                     |
-| `Build:`   | `build.sh`, the scripts in `mac/tools/`, CI workflows, and packaging |
+| `Build:`   | `app/scripts/`, CI workflows, and packaging                         |
 
 The release notes are made from these titles, so write them so they read well as a changelog line:
-"Mac: Add due-date reminders", not "fix stuff". If a pull request seems to need two prefixes, it
+"App: Add due-date reminders", not "fix stuff". If a pull request seems to need two prefixes, it
 probably should be two pull requests.
 
 ### Screenshots and recordings
@@ -80,9 +78,9 @@ to look at will wait until they have one.
 
 ### Before you open it
 
-- `cargo test` passes and `mac/build.sh` builds without warnings (and, for the Windows or Linux
-  app, its own tests and build pass).
-- If you added or finished a feature in one of the apps, its row in `FEATURE_PARITY.md` says so.
+- `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and
+  `cargo test --locked --workspace` pass (after `pnpm install && pnpm build` in `app/`).
+- If you added or finished a feature, its row in `FEATURE_PARITY.md` says so.
 - The branch is up to date with `main`.
 
 By contributing you agree that your work is released under the [MIT license](LICENSE).

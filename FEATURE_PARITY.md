@@ -6,6 +6,11 @@ Features are listed vertically, platforms horizontally: **macOS** (SwiftUI app i
 replaces all three; Phase 1 of `docs/architecture/PLAN.md`, so this column is its checklist). A shared Rust
 core (`core/`) sits underneath all three.
 
+The native apps left the tree on 2026-12-25, when the Tauri column had a ✅ in every row where macOS has one.
+Their columns, the paths and the bridge details below describe commit `009612f`, the last one named in
+`docs/legacy/NATIVE-APPS.md`. The Tauri column was checked end to end on Windows; on macOS and Linux only that
+the installed app starts and draws the store.
+
 ## How to read this matrix
 
 - ✅ — implemented in that platform's GUI

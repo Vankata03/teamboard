@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 
 /// The category of a lane. A task's status is always the status of the lane it sits in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskStatus {
     Backlog,
@@ -14,7 +14,7 @@ pub enum TaskStatus {
     Done,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     /// Files from before format version 3 call this "normal".
@@ -26,7 +26,7 @@ pub enum Priority {
     Urgent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -62,7 +62,7 @@ pub struct Project {
 pub const DEFAULT_THEME_INTENSITY: i64 = 50;
 pub const MAX_THEME_COLORS: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
@@ -104,7 +104,7 @@ impl FromSql for ThemeMode {
 }
 
 /// What a sidebar pin points at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PinKind {
     Task,
@@ -113,7 +113,7 @@ pub enum PinKind {
 }
 
 /// A task, cycle, or module pinned to the top of its project's sidebar page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
     pub id: String,
     pub project_id: String,
@@ -123,7 +123,7 @@ pub struct Pin {
 }
 
 /// How a work item links to another work item or an external evidence reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LinkKind {
     Blocks,
@@ -167,7 +167,7 @@ impl FromSql for LinkKind {
 /// A task has at most one per connector, and an outside item belongs to one task. `agreed` is what
 /// both sides last agreed on (a JSON object the connector writes), so a two-way connector can tell
 /// which side changed a field since.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutsideLink {
     pub id: String,
     pub task_id: String,
@@ -185,7 +185,7 @@ pub struct OutsideLink {
 }
 
 /// A link from a work item to another work item (`blocks`, `relates`) or to an evidence URL/path (`evidence`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemLink {
     pub id: String,
     pub source_item: String,
@@ -216,7 +216,7 @@ fn default_theme_intensity() -> i64 {
     DEFAULT_THEME_INTENSITY
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
     #[default]
@@ -227,7 +227,7 @@ pub enum TaskKind {
 }
 
 /// Where an agent is with a task. `Working` and `Blocked` hold it: no other agent can claim it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentSession {
     #[default]
@@ -241,7 +241,7 @@ pub enum AgentSession {
 /// What a drop into another swimlane changes besides the lane. On the JSON bridge:
 /// `{"by":"module","module_id":…}`, `{"by":"priority","priority":"high"}`,
 /// `{"by":"label","from_label_id":…,"to_label_id":…}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "lowercase")]
 pub enum SwimlaneMove {
     Module { module_id: Option<String> },
@@ -253,7 +253,7 @@ pub enum SwimlaneMove {
 pub const MAX_AGENT_NAME: usize = 32;
 
 /// A time box for a project, from `start_date` to `end_date` inclusive (both `YYYY-MM-DD`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cycle {
     pub id: String,
     pub project_id: String,
@@ -264,7 +264,7 @@ pub struct Cycle {
 }
 
 /// A larger piece of work inside a project that groups tasks, like an epic.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Module {
     pub id: String,
     pub project_id: String,
@@ -274,7 +274,7 @@ pub struct Module {
     pub sort_order: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskLabel {
     pub id: String,
     pub project_id: String,
@@ -283,7 +283,7 @@ pub struct TaskLabel {
     pub sort_order: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lane {
     pub id: String,
     pub project_id: String,
@@ -292,7 +292,7 @@ pub struct Lane {
     pub sort_order: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskItem {
     pub id: String,
     pub project_id: String,
@@ -348,7 +348,7 @@ pub struct TaskItem {
 /// One change to a task, for its history: which field, from what, to what, and when. Values are the
 /// text people see (lane and label names, "High", a date), so the history reads the same after the
 /// things it names are renamed or deleted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskChange {
     pub task_id: String,
     pub at: i64,
@@ -371,7 +371,7 @@ pub struct TaskChange {
 }
 
 /// Everything a project starts with, from the New Project form in the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewProject {
     pub name: String,
     /// Empty picks a free key from the name.

@@ -1,7 +1,7 @@
-//! Connectors for the apps: one `ConnectorHub` per open store, exported to Swift (UniFFI) and called
-//! with JSON by the desktop app (`ffi::connector_call`). It lists
-//! and configures connectors, runs the scheduler while the app is open, and keeps what is running
-//! now, so the app can poll `generation()` once a second and reload only when something changed.
+//! Connectors for the apps: one `ConnectorHub` per open store, called with JSON by the desktop
+//! app (`ffi::connector_call`). It lists and configures connectors, runs the scheduler while the
+//! app is open, and keeps what is running now, so the app can poll `generation()` once a second and
+//! reload only when something changed.
 //! Setting values cross as JSON text, the way `connector.json` and `settings.json` hold them.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use crate::store::ProjectStore;
 /// How long Validate and a menu's options may take.
 const QUESTION_LIMIT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorField {
     pub key: String,
     pub label: String,
@@ -40,7 +40,7 @@ pub struct ConnectorField {
     pub options_from: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorValue {
     pub key: String,
     /// The saved value as JSON, or none; never a secret's value.
@@ -48,7 +48,7 @@ pub struct ConnectorValue {
     pub secret_saved: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorActionInfo {
     pub id: String,
     pub label: String,
@@ -57,21 +57,21 @@ pub struct ConnectorActionInfo {
 }
 
 /// What a run asked the person; each choice runs one of its actions (`run_action`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorQuestion {
     pub title: String,
     pub message: String,
     pub choices: Vec<ConnectorChoice>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorChoice {
     pub action: String,
     pub label: String,
     pub destructive: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorPermission {
     pub name: String,
     pub means: String,
@@ -79,7 +79,7 @@ pub struct ConnectorPermission {
     pub is_new: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorRun {
     pub call: String,
     pub started_at: i64,
@@ -90,7 +90,7 @@ pub struct ConnectorRun {
     pub setting: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorInfo {
     pub id: String,
     pub name: String,
@@ -131,13 +131,13 @@ pub struct ConnectorInfo {
     pub folder: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorProjectInfo {
     pub enabled: bool,
     pub values: Vec<ConnectorValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorProposal {
     pub id: String,
     pub name: String,
@@ -149,7 +149,7 @@ pub struct ConnectorProposal {
 }
 
 /// What Validate or an action answered.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorAnswer {
     pub ok: bool,
     pub message: String,
@@ -157,7 +157,7 @@ pub struct ConnectorAnswer {
     pub setting: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ConnectorOption {
     pub value: String,
     pub label: String,
@@ -170,7 +170,6 @@ struct Live {
     running: HashMap<String, (String, Option<f64>)>,
 }
 
-#[derive(uniffi::Object)]
 pub struct ConnectorHub {
     connectors: Connectors,
     store: Arc<ProjectStore>,
@@ -290,9 +289,7 @@ impl ConnectorHub {
     }
 }
 
-#[uniffi::export]
 impl ConnectorHub {
-    #[uniffi::constructor]
     pub fn new(store: Arc<ProjectStore>, store_path: String) -> Arc<Self> {
         Arc::new(ConnectorHub {
             connectors: Connectors::for_store(&store_path),
