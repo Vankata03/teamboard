@@ -84,11 +84,10 @@ where it is.
 
 The same Rust core with a GTK 4 window, in `linux/`. Ubuntu 24.04 or later (GTK 4.12 or later).
 
-From a release: download `OpenBoard-linux-x86_64.tar.gz` from the
-[latest release](https://github.com/igorsyrbu/openboard/releases/latest), unpack it, and run
-`./install.sh` in the `OpenBoard` folder.
-
-From the source:
+Releases carry the cross-platform app instead: `OpenBoard-linux-amd64.deb` (Ubuntu 22.04 or later,
+Debian 12 or later) and `OpenBoard-linux-x86_64.rpm` from the
+[latest release](../../releases/latest). Both include the `openboard` command. The GTK app is built
+from the source:
 
 ```bash
 sudo apt install build-essential libgtk-4-dev   # and Rust: https://rustup.rs
@@ -120,21 +119,19 @@ icon is chosen in Settings.
 
 ## Windows
 
-Download `OpenBoard-windows-x64.zip` (or `-arm64`) from
-[Releases](https://github.com/igorsyrbu/openboard/releases), unzip it anywhere, and run
-`OpenBoard.exe`. It needs Windows 10 version 2004 or later (Windows 11 for Mica).
-The archive includes the .NET and Windows App SDK runtimes; no separate redistributable is needed.
-`bin\openboard.exe` is the agent command.
-Settings › General › “Add openboard to PATH” makes it available in every terminal. Data lives in
+Download `OpenBoard-windows-x64-setup.exe` (or `-arm64-setup.exe`) from the
+[latest release](../../releases/latest) and run it. It installs for your user only, in
+`%LOCALAPPDATA%\OpenBoard`, with the agent command, `openboard.exe`, beside the app.
+Settings › Agents puts it on your PATH, so it works in every terminal. Data lives in
 `%APPDATA%\OpenBoard\OpenBoard.sqlite`, in the same format as the Mac app's.
 
 ### WSL
 
-From WSL, run the Windows `bin\openboard.exe` directly through WSL interop rather than installing
+From WSL, run the Windows `openboard.exe` directly through WSL interop rather than installing
 the Linux `openboard` binary:
 
 ```bash
-claude mcp add openboard -- /mnt/c/path/to/OpenBoard/bin/openboard.exe mcp
+claude mcp add openboard -- /mnt/c/Users/you/AppData/Local/OpenBoard/openboard.exe mcp
 ```
 
 Installing the Linux binary inside WSL quietly uses its own store under `~/.local/share/OpenBoard/`,
