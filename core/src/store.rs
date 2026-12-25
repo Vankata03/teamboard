@@ -294,6 +294,21 @@ impl ProjectStore {
         Ok(lanes)
     }
 
+    /// Where a deleted board lane's tasks go: the board lane before it, else the one after it, else
+    /// the backlog. The apps name it in their question and pass it to `delete_lane`.
+    pub fn lane_receiving_tasks(&self, id: String) -> Result<Lane, CoreError> {
+        let connection = self.connection();
+        let lane = db::lane(&connection, &id)?;
+        if lane.status == TaskStatus::Backlog {
+            return Err(CoreError::invalid("The backlog can't be deleted."));
+        }
+        let (backlog, board): (Vec<Lane>, Vec<Lane>) =
+            db::lanes(&connection, &lane.project_id)?.into_iter().partition(|lane| lane.status == TaskStatus::Backlog);
+        let at = board.iter().position(|other| other.id == id).ok_or_else(|| CoreError::not_found(&id))?;
+        let neighbour = if at > 0 { board.get(at - 1) } else { board.get(at + 1) };
+        neighbour.or(backlog.first()).cloned().ok_or_else(|| CoreError::not_found(&id))
+    }
+
     /// Deletes a board lane after moving its tasks to the end of `move_tasks_to`.
     pub fn delete_lane(&self, id: String, move_tasks_to: String) -> Result<(), CoreError> {
         let mut connection = self.connection();
@@ -2009,6 +2024,24 @@ mod tests {
         let backlog = lane(&store, &project, TaskStatus::Backlog);
         assert!(matches!(store.delete_lane(backlog.id.clone(), todo.id.clone()), Err(CoreError::InvalidInput { .. })));
         assert!(matches!(store.delete_lane(todo.id.clone(), todo.id), Err(CoreError::InvalidInput { .. })));
+    }
+
+    #[test]
+    fn a_deleted_lanes_tasks_go_to_the_previous_lane_else_the_next_else_the_backlog() {
+        let store = store();
+        let project = store.create_project("Website".into()).unwrap();
+        let [backlog, todo, doing, done] = [TaskStatus::Backlog, TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Done]
+            .map(|status| lane(&store, &project, status).id);
+        let receiving = |id: &String| store.lane_receiving_tasks(id.clone()).map(|lane| lane.id);
+
+        assert_eq!(receiving(&done).unwrap(), doing);
+        assert_eq!(receiving(&doing).unwrap(), todo);
+        assert_eq!(receiving(&todo).unwrap(), doing);
+        store.delete_lane(doing, todo.clone()).unwrap();
+        store.delete_lane(done, todo.clone()).unwrap();
+        assert_eq!(receiving(&todo).unwrap(), backlog);
+        assert!(matches!(receiving(&backlog), Err(CoreError::InvalidInput { .. })));
+        assert!(matches!(receiving(&"missing".to_string()), Err(CoreError::NotFound { .. })));
     }
 
     #[test]
