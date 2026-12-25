@@ -1,0 +1,2 @@
+# The scripts inside run in a Linux shell, which a Windows checkout's line ends would break.
+Dockerfile text eol=lf

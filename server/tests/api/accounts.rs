@@ -324,8 +324,7 @@ fn guessing_a_password_is_limited_per_account_and_address() {
     // Another account still signs in from the same address.
     client.sign_in("nobody@example.com", PASSWORD).refused("invalid_input");
     // The account's owner isn't locked out by somebody who guesses elsewhere.
-    let from = |address: &str| vec![("X-Forwarded-For".to_string(), address.to_string())];
-    client.extra = from("203.0.113.1");
+    client.extra = vec![("X-Forwarded-For".to_string(), "203.0.113.1".to_string())];
     client.sign_in("ana@example.com", PASSWORD).ok();
 }
 
