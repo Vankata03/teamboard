@@ -1,6 +1,6 @@
 # Architecture plan: cross-platform app and team server
 
-Status: proposed, 2026-12-16. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md), [ADR 0004](../adr/0004-workspaces-local-joined-or-hosted.md).
+Status: proposed on 2026-12-16; Phases 1 and 2 were reached on 2026-12-25. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md), [ADR 0004](../adr/0004-workspaces-local-joined-or-hosted.md), [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md).
 
 This fork turns OpenBoard from a single-person app with three native front ends into one cross-platform app that a team can share through a server it hosts itself. The desktop app keeps working offline. The server is built so that a managed, multi-tenant service can come later without a rewrite.
 
@@ -33,11 +33,15 @@ The Rust core (`core/`, about 17,000 lines) already holds every rule, and most o
 | Discard unsent local changes | `discard.rs` | Rolls back local edits that the server refuses. |
 | Agent tools, MCP, command | `agent.rs`, `cli.rs` | Kept for local use; exposed remotely by the server later. |
 | Connectors | `connector/` | Kept on the desktop; server-side use waits for a sandbox. |
-| JSON bridge | `ffi.rs` | `ffi::call` and `ffi::connector_call` serve the Tauri app. |
+| JSON bridge | `ffi.rs` | `ffi::call` and `ffi::connector_call` serve the Tauri app. The server runs the same methods for browsers, those on its allow-list. |
+| Visibility | `scope.rs` | Which projects an id belongs to, and reads that leave hidden projects out, for the server's permission checks. |
+| Team server | `server/` | Accounts, workspaces, roles, the HTTP API and live updates for browsers (ADR 0005). Sync is added to it in Phase 3. |
 
 The three native apps (`mac/`, `linux/`, `windows/`) left the tree on 2026-12-25, when the Tauri app reached parity with the Mac app. `docs/legacy/NATIVE-APPS.md` describes how they behaved and names the last commit that has them.
 
 ## Target layout
+
+`core/`, `server/` and `app/` exist. `sync/` comes with Phase 3; until `cli/` is split off, the command is a binary of `core/`.
 
 ```
 core/            openboard-core: rules, models, SQLite store, feed, apply (no UI, no network)
@@ -56,7 +60,7 @@ cli/             the openboard command and local MCP server (moved out of core/s
 - **Desktop:** inside Tauri. It calls the local store through Tauri commands, and the sync loop runs in Rust in the background.
 - **Browser:** served by `openboard-server`. It calls the server's HTTP API and listens on a WebSocket for changes.
 
-The front end reaches data through one TypeScript interface, `Backend`, with two implementations: `TauriBackend` and `HttpBackend`. Screens never know which one they have. The method names match the existing store and agent tools (`list_tasks`, `update_task`, …), so the API surface already exists and has tests.
+The front end reaches data through one TypeScript interface, `Backend`, with two implementations: `TauriBackend` and `HttpBackend`. Screens never know which one they have: `app/src/host.ts` picks it once, when the page starts. Both send the methods of the core's JSON bridge by name (`tasks`, `update_task_from`, …), the desktop through a Tauri command and the browser through `POST /api/v1/workspaces/{id}/call/{method}`, so the server needs no second API for the same work ([ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md), [SERVER-API.md](SERVER-API.md)).
 
 Framework: React with TypeScript, chosen on 2026-12-16 over Svelte for its ecosystem and agent support. The desktop shell reaches the store through one Tauri command, `store_call`, that runs the core's JSON bridge (`openboard_core::ffi::call`), so the front end calls store methods by their existing names.
 
@@ -114,18 +118,19 @@ This replaces the earlier idea of adding a `workspace_id` column to every table.
 
 ## Accounts and permissions
 
-The server database holds:
+The server database holds, or will hold where a phase is named:
 
-- **users:** email, display name, password hash (Argon2id) or OIDC subject.
-- **workspaces:** name and the path of its store file.
+- **users:** email, display name, password hash (Argon2id), and the permanent handle that History names.
+- **workspaces:** name and id, which gives the path of the store file.
 - **memberships:** user, workspace, role.
-- **project grants:** optional per-project role that narrows a workspace role.
-- **devices:** a desktop client registered to a user, with its sync token and the core's device id.
-- **tokens:** personal access tokens for agents and scripts, with scopes.
+- **project grants:** optional per-project role that narrows a member's or viewer's role, down to hiding the project. Owners and admins are not narrowed.
+- **sessions and invites:** only the hash of each token.
+- **devices:** a desktop client registered to a user, with its sync token and the core's device id (Phase 3).
+- **tokens:** personal access tokens for agents and scripts, with scopes (Phase 5).
 
-Roles: `owner`, `admin`, `member` (read and write), `viewer` (read only). Every permission check runs on the server before a change reaches the workspace store. The desktop app may hide controls a role can't use, but it never decides.
+Roles: `owner`, `admin`, `member` (read and write), `viewer` (read only). Every permission check runs on the server before a change reaches the workspace store. The app hides controls a role can't use, but it never decides.
 
-Sign-in: email and password first; OIDC (Google, Microsoft, Authentik, Keycloak) second. The first account on a fresh server becomes the owner.
+Sign-in is by email and password, with a session cookie in the browser. Sign-in through OIDC (Google, Microsoft, Authentik, Keycloak) is planned and not built; it adds an OIDC subject to users. The first account on a fresh server needs the setup code from the server's log, and becomes the owner of the first workspace and the server's administrator. Everybody else joins through an invite.
 
 ## Sync
 
@@ -186,10 +191,10 @@ Members, which the current design rules out ("no members"), become part of the p
 
 ## Deployment
 
-- One `openboard-server` binary that serves the web app, the API, sync and WebSocket.
-- A Docker image with one volume for the server database and the workspace files.
-- Backup: copy the volume, or use `VACUUM INTO` per file while the server runs.
-- HTTPS through a reverse proxy (Caddy or Traefik); the server itself speaks plain HTTP.
+- One `openboard-server` binary that serves the web app, the API and the WebSocket, and later sync.
+- A Docker image, published with each release, with one volume for the server database and the workspace files.
+- Backup: `openboard-server backup` copies every database safely while the server runs. Copying the volume by hand is safe only while it is stopped.
+- HTTPS through a reverse proxy; the server itself speaks plain HTTP. `deploy/` has a Compose example with Caddy, and [SELF-HOSTING.md](../SELF-HOSTING.md) is the guide.
 
 ## Phases
 
@@ -216,6 +221,11 @@ Each phase ends with a working product.
 - Live updates over WebSocket.
 - Docker image.
 - Done when: a team can sign in from browsers, share one workspace, and see each other's changes within a second.
+- Reached on 2026-12-25. `app/tests/web.mjs` is the test of it: two people sign in from two browser contexts, one through setup and one through an invite, and each sees what the other creates, edits and drags. On one computer that took about 30 ms; a network adds its own delay. CI runs it with every change.
+- Limits:
+  - Sign-in through OIDC isn't built, only email and password. The server sends no email, so invite links are passed on by hand and a forgotten password needs the server's operator.
+  - The browser client was tested in Chromium only. Nobody has tried it in Safari or Firefox yet.
+  - The server has time limits for receiving a request, but none for a client that takes its answer too slowly. Such a client keeps one of the server's 1024 connections until it hangs up. A reverse proxy in front takes most of that wait on itself.
 
 ### Phase 3: Desktop sync
 

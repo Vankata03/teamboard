@@ -107,7 +107,7 @@ export function Links({ task }: { task: Task }) {
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
       // The other item's project may be the one that's closed to changes.
-      noteRefusal(failure, null);
+      noteRefusal(failure);
     }
   };
 

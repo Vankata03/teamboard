@@ -120,8 +120,6 @@ export interface State {
   offline: boolean;
   /** The open workspace's members, for the names History shows. */
   members: Member[];
-  /** Projects in which the server refused this member a change: a grant made them read-only. */
-  readOnly: string[];
   /** How many calls the server refused for lack of rights: what the user may do has changed. */
   refusals: number;
   workspaces: WorkspaceList | null;
@@ -172,8 +170,8 @@ export interface State {
 
   /** Whether the user may do something here; `edit` is about the open project unless one is given. */
   may(what: Permission, projectId?: string | null): boolean;
-  /** For a call made outside the model: remembers it when the server refused it for lack of rights. */
-  noteRefusal(failure: unknown, projectId?: string | null): void;
+  /** For a call made outside the model: what the user may do is read again when it was refused for that. */
+  noteRefusal(failure: unknown): void;
   start(): Promise<void>;
   loadConnectors(): Promise<void>;
   pollConnectors(): Promise<void>;
@@ -351,19 +349,16 @@ export const useModel = create<State>((set, get) => {
     if (get().sidebarHidden) get().toggleSidebar();
   }
 
-  /** `projectId` is the project the work changes: the open one, or null for none in particular. */
-  async function attempt<T>(work: () => Promise<T>, projectId = openId()): Promise<T | undefined> {
+  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
     try {
       const result = await work();
       if (get().error) set({ error: null });
       return result;
     } catch (failure) {
       show(failure);
-      get().noteRefusal(failure, projectId);
+      get().noteRefusal(failure);
     }
   }
-
-  const openId = () => (get().home ? null : get().projectId);
 
   function show(failure: unknown) {
     // The sign-in form says it better.
@@ -470,7 +465,7 @@ export const useModel = create<State>((set, get) => {
     await new Promise((painted) => window.setTimeout(painted));
     await edits;
   }
-  const NOTHING = { projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], pins: [], blocked: [], everything: [], archived: [], selectedId: null, version: null, readOnly: [], filters: NO_FILTERS };
+  const NOTHING = { projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], pins: [], blocked: [], everything: [], archived: [], selectedId: null, version: null, filters: NO_FILTERS };
 
   /** For what is tried again every second: a real failure shows on the next action. */
   async function attemptQuietly(work: () => Promise<void>) {
@@ -483,7 +478,6 @@ export const useModel = create<State>((set, get) => {
 
   /** The loaded work items: the open project's, or every project's on Home. */
   const loaded = () => (get().home ? get().everything : get().tasks);
-  const projectOf = (taskId: string) => loaded().find((task) => task.id === taskId)?.project_id ?? null;
   const setLoaded = (tasks: Task[]) => set(get().home ? { everything: tasks } : { tasks });
 
   async function loadWorkspace() {
@@ -508,7 +502,6 @@ export const useModel = create<State>((set, get) => {
     gate: server ? { kind: "starting" } : null,
     offline: false,
     members: [],
-    readOnly: [],
     refusals: 0,
     workspaces: null,
     projects: [],
@@ -549,10 +542,8 @@ export const useModel = create<State>((set, get) => {
 
     may: (what, projectId) => may(get(), what, projectId ?? get().projectId),
 
-    noteRefusal: (failure, projectId = openId()) => {
-      if (!(failure instanceof StoreError) || failure.kind !== "forbidden") return;
-      const { readOnly, refusals } = get();
-      set({ refusals: refusals + 1, readOnly: projectId && !readOnly.includes(projectId) ? [...readOnly, projectId] : readOnly });
+    noteRefusal: (failure) => {
+      if (failure instanceof StoreError && failure.kind === "forbidden") set({ refusals: get().refusals + 1 });
     },
 
     loadConnectors: async () => {
@@ -600,7 +591,7 @@ export const useModel = create<State>((set, get) => {
         await leavePage();
         set(NOTHING);
         await loadWorkspace();
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     openWorkspace: (id) =>
       attempt(async () => {
@@ -608,7 +599,7 @@ export const useModel = create<State>((set, get) => {
         await workspaces.open(id);
         set(NOTHING);
         await loadWorkspace();
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     retryLaunch: () =>
       attempt(async () => {
@@ -762,13 +753,13 @@ export const useModel = create<State>((set, get) => {
         const suggested = project ? `OpenBoard ${project.name} ${day}.json` : `OpenBoard ${day}.json`;
         const saved = await dataFiles.exportFile(projectId, suggested);
         if (saved) set({ presentation: { kind: "message", title: "Exported", message: saved } });
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     importData: () =>
       attempt(async () => {
         const path = await dataFiles.pickImportFile();
         if (path) set({ presentation: { kind: "importChoice", path } });
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     finishImport: (path, mode) =>
       attempt(async () => {
@@ -783,7 +774,7 @@ export const useModel = create<State>((set, get) => {
             message: summary.backup ? `Imported ${counts}. The data it replaced is saved in ${summary.backup}.` : `Imported ${counts}.`,
           },
         });
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     createTask: (laneId) => {
       if (get().projectId) set({ presentation: { kind: "newTask", laneId } });
@@ -803,7 +794,7 @@ export const useModel = create<State>((set, get) => {
           throw failure;
         }
         await get().reload();
-      }, projectOf(id)).then(() => undefined),
+      }).then(() => undefined),
 
     saveTaskFrom: async (opened, draft) => {
       const saved = await attempt(async () => {
@@ -889,7 +880,7 @@ export const useModel = create<State>((set, get) => {
           throw failure;
         }
         return true;
-      }, known?.project_id ?? projectOf(id)).then((saved) => saved === true),
+      }).then((saved) => saved === true),
 
     setTaskLabels: (task, labelIds) =>
       attempt(async () => {
@@ -903,7 +894,7 @@ export const useModel = create<State>((set, get) => {
           throw failure;
         }
         await get().reload();
-      }, task.project_id).then(() => undefined),
+      }).then(() => undefined),
 
     archiveTask: (id) =>
       attempt(async () => {
@@ -1025,7 +1016,7 @@ export const useModel = create<State>((set, get) => {
         });
         set({ projects: await backend.projects() });
         return made;
-      }, null);
+      });
       if (!project) return false;
       await get().openProject(project.id);
       return true;
@@ -1043,13 +1034,13 @@ export const useModel = create<State>((set, get) => {
         if (index < 0 || index >= get().projects.length) return;
         await backend.moveProject(id, index);
         set({ projects: await backend.projects() });
-      }, null).then(() => undefined),
+      }).then(() => undefined),
 
     moveProjectTo: async (id, index) => {
       const projects = reordered(get().projects, id, index);
       if (!projects) return;
       set({ projects });
-      await attempt(() => writing(() => backend.moveProject(id, index)), null);
+      await attempt(() => writing(() => backend.moveProject(id, index)));
       await get().reload();
     },
 
@@ -1064,7 +1055,7 @@ export const useModel = create<State>((set, get) => {
           label: "Name",
           initial: project.name,
           action: "Rename",
-          submit: (name) => attempt(() => backend.renameProject(project.id, name), project.id).then(() => get().reload()),
+          submit: (name) => attempt(() => backend.renameProject(project.id, name)).then(() => get().reload()),
         },
       });
     },
@@ -1086,7 +1077,7 @@ export const useModel = create<State>((set, get) => {
         const project = (await backend.projects()).find((each) => each.id === id);
         if (project && project.icon !== icon) await backend.updateProject({ ...project, icon });
         await get().reload();
-      }, id);
+      });
     },
 
     archiveProject: (chosen) => {
@@ -1099,7 +1090,7 @@ export const useModel = create<State>((set, get) => {
           message: "The project leaves the sidebar with all its work items. Nothing is deleted.",
           action: "Archive",
           confirm: async () => {
-            await attempt(() => backend.setProjectArchived(project.id, true), project.id);
+            await attempt(() => backend.setProjectArchived(project.id, true));
             if (get().projectId === project.id) set({ projectId: null });
             await loadWorkspace();
           },
@@ -1111,7 +1102,7 @@ export const useModel = create<State>((set, get) => {
       attempt(async () => {
         await backend.setProjectArchived(id, false);
         await get().reload();
-      }, id).then(() => undefined),
+      }).then(() => undefined),
 
     deleteProject: (project) =>
       set({
@@ -1121,7 +1112,7 @@ export const useModel = create<State>((set, get) => {
           message: "The project is deleted for good with its lanes, labels, modules and every work item. Archive it to keep them.",
           action: "Delete project",
           confirm: async () => {
-            await attempt(() => backend.deleteProject(project.id), null);
+            await attempt(() => backend.deleteProject(project.id));
             if (get().projectId === project.id) set({ projectId: null });
             await loadWorkspace();
           },

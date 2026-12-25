@@ -21,3 +21,14 @@ pnpm dev                                # http://localhost:1420
 ```
 
 The dev server passes `/api` on to `http://localhost:7440`, the WebSocket included. Set `OPENBOARD_SERVER` to use a server at another address. Invite links point at the address the page was opened with, so they work through the dev server too.
+
+A few files are about the browser only. `src/session.ts` keeps who is signed in, the screens before the app (`src/setup/`) and what happens when somebody's access changes. `src/permissions.ts` answers what the user may do, so that a control they can't use doesn't show; the server checks every call itself.
+
+## End-to-end checks
+
+```
+pnpm e2e                                # the desktop app, on Windows
+pnpm e2e:web                            # the browser client on a real server, on any platform
+```
+
+Build what they start first; `AGENTS.md` at the root has the commands. Both take an output folder, print `PASS` and `FAIL` lines, and save screenshots with a text summary of each screen. `pnpm e2e:web` signs two people in from two separate browser contexts and measures how long a change by one takes to show for the other. It uses an installed Chromium of Playwright, Edge or Chrome, whichever it finds first. To choose, set `OPENBOARD_E2E_BROWSER` to `chromium`, `msedge`, `chrome` or the path of a program.

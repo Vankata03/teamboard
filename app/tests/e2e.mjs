@@ -10,10 +10,11 @@
 // Never touches the real store: APPDATA and OPENBOARD_STORE point into the output folder.
 
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { image, screens } from "./screens.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const exe = join(root, "target/debug/openboard-desktop.exe");
@@ -39,9 +40,7 @@ async function check(name, work) {
     pass(name);
   } catch (error) {
     fail(name, error.message.split("\n")[0]);
-    const file = `failed-${name.replace(/[^a-z0-9]+/gi, "-")}`;
-    await current?.screenshot({ path: join(out, `${file}.jpg`), ...image }).catch(() => {});
-    if (current) await summarize(current, file).catch(() => {});
+    if (current) await shootFailure(current, name);
   }
 }
 const expect = (condition, message) => {
@@ -125,67 +124,12 @@ async function launch(name, env) {
   };
 }
 
-// Screenshots are small JPEGs at CSS pixel size. Each screen also gets a text summary
-// (`<name>.txt`, all of them in `screens.txt`): read that first, and open an image only when the
-// layout itself is in question.
-const image = { type: "jpeg", quality: 60, scale: "css" };
-
 /** Console errors and warnings of the page under test since the last summary. */
-let problems = [];
+const problems = [];
 /** What the content security policy refused, over the whole run. */
 const blocked = [];
 
-/** Visible headings, controls and labels, plus element counts. Runs in the page. */
-function describePage() {
-  const visible = (el) => {
-    const rect = el.getBoundingClientRect();
-    const style = getComputedStyle(el);
-    return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
-  };
-  const texts = (query) => {
-    const all = [
-      ...new Set(
-        [...document.querySelectorAll(query)]
-          .filter(visible)
-          .map((el) => (el.getAttribute("aria-label") || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60))
-          .filter(Boolean),
-      ),
-    ];
-    return all.length > 40 ? [...all.slice(0, 40), `... ${all.length - 40} more`] : all;
-  };
-  const count = (query) => [...document.querySelectorAll(query)].filter(visible).length;
-  return {
-    headings: texts("h1, h2, h3, h4, [role=heading]"),
-    controls: texts("button, a[href], [role=button], [role=tab], [role=menuitem], [role=menuitemradio], select"),
-    labels: texts("label, .lane-name, .property"),
-    counts: {
-      cards: count(".card"),
-      lanes: count(".lane"),
-      listRows: count(".list-row"),
-      sidebarRows: count(".sidebar-row"),
-      dialogs: count("[role=dialog], dialog[open]"),
-    },
-  };
-}
-
-/** Writes the text summary of what `page` shows as `<name>.txt` and appends it to `screens.txt`. */
-async function summarize(page, name) {
-  const summary = { screen: name, ...(await page.evaluate(describePage)), problems };
-  problems = [];
-  const text = JSON.stringify(summary, null, 2);
-  writeFileSync(join(out, `${name}.txt`), text);
-  appendFileSync(join(out, "screens.txt"), `${text}\n`);
-}
-
-async function shoot(page, name) {
-  await summarize(page, name);
-  for (const scheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await sleep(150);
-    await page.screenshot({ path: join(out, `${name}-${scheme}.jpg`), ...image });
-  }
-  await page.emulateMedia({ colorScheme: null });
-}
+const { shoot, shootFailure } = screens(out, () => problems.splice(0));
 
 // 1. A fresh machine: setup, then the first workspace takes the default store.
 {

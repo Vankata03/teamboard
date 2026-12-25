@@ -29,14 +29,14 @@ export function Join({ token }: { token: string }) {
 
   const accept = useSubmit(async () => {
     try {
-      await join(await server!.acceptInvite(token), offer!.workspace);
+      await join(await server!.acceptInvite(token));
     } catch (failure) {
       // The session ended meanwhile: the sign-in form comes back, with the invite kept.
       if (failure instanceof StoreError && failure.kind === "signed_out") return enter();
       throw failure;
     }
   });
-  const create = useSubmit(async () => join(await server!.joinWithInvite({ ...accountOf(person), token }), offer!.workspace));
+  const create = useSubmit(async () => join(await server!.joinWithInvite({ ...accountOf(person), token })));
 
   if (failure) {
     const offline = failure.kind === "offline";

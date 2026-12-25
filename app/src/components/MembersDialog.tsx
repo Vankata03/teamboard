@@ -35,7 +35,7 @@ export function MembersDialog() {
     setError(null);
     try {
       await work();
-      await refreshAccess(false);
+      await refreshAccess();
       await loadMembers();
       if (id && useModel.getState().may("manageWorkspace") && useModel.getState().workspaces?.current === id) setGrants(await server!.grants(id));
     } catch (failure) {

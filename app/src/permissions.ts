@@ -25,14 +25,16 @@ const NEEDS: Record<Exclude<Permission, "createWorkspace">, Role[]> = {
   manageWorkspace: ["owner", "admin"],
 };
 
-/** The user's role in the open workspace; undefined in a local one, where they may do anything. */
-export const roleOf = (state: Pick<State, "workspaces">): Role | undefined => state.workspaces?.workspaces.find((each) => each.id === state.workspaces?.current)?.role;
+const openWorkspace = (state: Pick<State, "workspaces">) => state.workspaces?.workspaces.find((each) => each.id === state.workspaces?.current);
 
-export function may(state: Pick<State, "workspaces" | "projectId" | "readOnly" | "me">, what: Permission, projectId = state.projectId): boolean {
+/** The user's role in the open workspace; undefined in a local one, where they may do anything. */
+export const roleOf = (state: Pick<State, "workspaces">): Role | undefined => openWorkspace(state)?.role;
+
+export function may(state: Pick<State, "workspaces" | "projectId" | "me">, what: Permission, projectId = state.projectId): boolean {
   if (what === "createWorkspace") return state.me ? state.me.user.server_admin : !state.workspaces?.pinned;
-  const role = roleOf(state);
-  if (!role) return true;
-  if (!NEEDS[what].includes(role)) return false;
-  // A grant can make one project read-only. The client learns of it from the server's refusal.
-  return what !== "edit" || role !== "member" || !projectId || !state.readOnly.includes(projectId);
+  const workspace = openWorkspace(state);
+  if (!workspace?.role) return true;
+  if (!NEEDS[what].includes(workspace.role)) return false;
+  // A grant can make one project read-only.
+  return what !== "edit" || !projectId || !workspace.read_only?.includes(projectId);
 }

@@ -181,10 +181,28 @@ pub(crate) struct WorkspaceInfo {
     pub role: Role,
 }
 
+/// A workspace as its member sees it.
+#[derive(Debug, Serialize)]
+pub(crate) struct MyWorkspace {
+    #[serde(flatten)]
+    pub info: WorkspaceInfo,
+    /// Projects where a grant leaves the member only a viewer's role. Never the hidden ones.
+    pub read_only: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Me {
     pub user: User,
-    pub workspaces: Vec<WorkspaceInfo>,
+    pub workspaces: Vec<MyWorkspace>,
+}
+
+/// What an accepted invite answers.
+#[derive(Debug, Serialize)]
+pub(crate) struct Joined {
+    #[serde(flatten)]
+    pub me: Me,
+    /// The invite's workspace, also for somebody who was in it already.
+    pub workspace_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -646,27 +664,24 @@ impl Accounts {
     }
 
     /// Joins the signed-in user to the invite's workspace. For somebody who is in it already nothing
-    /// changes, and the invite stays for the person it was meant for. Also answers the workspace's id
-    /// when they weren't.
-    pub fn accept_invite(&self, session: &str, token: &str) -> Result<(Me, Option<String>), ApiError> {
+    /// changes, and the invite stays for the person it was meant for. Also answers whether they are new.
+    pub fn accept_invite(&self, session: &str, token: &str) -> Result<(Joined, bool), ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let user = session_user(&transaction, session)?;
         let (workspace_id, role) = use_invite(&transaction, token)?;
-        let joined = if member(&transaction, &workspace_id, &user.id).is_ok() {
-            transaction.rollback()?;
-            None
-        } else {
+        let new = member(&transaction, &workspace_id, &user.id).is_err();
+        if new {
             insert_member(&transaction, &workspace_id, &user.id, role)?;
             transaction.commit()?;
-            Some(workspace_id)
-        };
-        Ok((me(&connection, &user.id)?, joined))
+        } else {
+            transaction.rollback()?;
+        }
+        Ok((Joined { me: me(&connection, &user.id)?, workspace_id }, new))
     }
 
     /// A new account through an invite. When the email or handle is taken, the invite isn't used up.
-    /// Also answers the workspace's id.
-    pub fn join(&self, token: &str, user: &NewUser, session: &str) -> Result<(Me, String), ApiError> {
+    pub fn join(&self, token: &str, user: &NewUser, session: &str) -> Result<Joined, ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let (workspace_id, role) = use_invite(&transaction, token)?;
@@ -675,7 +690,7 @@ impl Accounts {
         insert_session(&transaction, session, &user_id)?;
         let me = me(&transaction, &user_id)?;
         transaction.commit()?;
-        Ok((me, workspace_id))
+        Ok(Joined { me, workspace_id })
     }
 }
 
@@ -735,8 +750,26 @@ fn me(connection: &Connection, user_id: &str) -> Result<Me, ApiError> {
     )?;
     let workspaces = statement
         .query_map([user_id], |row| Ok(WorkspaceInfo { id: row.get(0)?, name: row.get(1)?, role: row.get(2)? }))?
-        .collect::<Result<_, _>>()?;
+        .map(|info| {
+            let info = info?;
+            Ok(MyWorkspace { read_only: read_only(connection, &info, user_id)?, info })
+        })
+        .collect::<Result<_, ApiError>>()?;
     Ok(Me { user, workspaces })
+}
+
+/// The projects a grant makes read-only for the user. Only a member's role has anything to lose there:
+/// a viewer reads everywhere, and grants don't narrow admins.
+fn read_only(connection: &Connection, workspace: &WorkspaceInfo, user_id: &str) -> Result<Vec<String>, ApiError> {
+    if workspace.role != Role::Member {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT project_id FROM project_grant WHERE workspace_id = ?1 AND user_id = ?2 AND role = ?3
+         ORDER BY project_id",
+    )?;
+    let projects = statement.query_map(params![workspace.id, user_id, ProjectRole::Viewer], |row| row.get(0))?;
+    Ok(projects.collect::<Result<_, _>>()?)
 }
 
 /// The members of workspace ?1, or the one who is user ?2.
@@ -1001,7 +1034,7 @@ mod tests {
         let accounts = accounts();
         accounts.set_up(&user("a@x", "Ana"), "w", "Team", "ana").unwrap();
         accounts.create_invite("ana", "w", Role::Owner, None, "for-bo").unwrap();
-        let bo = accounts.join("for-bo", &user("b@x", "Bo"), "bo").unwrap().0.user;
+        let bo = accounts.join("for-bo", &user("b@x", "Bo"), "bo").unwrap().me.user;
         let invite = |role, token| accounts.create_invite("bo", "w", role, None, token).unwrap();
         invite(Role::Owner, "owner");
         invite(Role::Member, "member");

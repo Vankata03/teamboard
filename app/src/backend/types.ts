@@ -161,6 +161,8 @@ export interface Workspace {
   path: string;
   /** What the user may do in a server's workspace; a local one is all theirs. */
   role?: Role;
+  /** Projects of a server's workspace that a grant makes read-only for the user. */
+  read_only?: string[];
 }
 
 export interface WorkspaceList {
@@ -197,7 +199,12 @@ export interface User {
 
 export interface Me {
   user: User;
-  workspaces: { id: string; name: string; role: Role }[];
+  workspaces: { id: string; name: string; role: Role; read_only: string[] }[];
+}
+
+/** What an accepted invite answers: `workspace_id` is where it led. */
+export interface Joined extends Me {
+  workspace_id: string;
 }
 
 export interface Member {
