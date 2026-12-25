@@ -1,9 +1,7 @@
-# The Rust workspace. New crates (sync, server, the Tauri shell) join `members` as they're added.
-# `linux/` is the legacy GTK app, built on its own until the Tauri app replaces it.
+# The Rust workspace. New crates (sync, server) join `members` as they're added.
 [workspace]
 resolver = "3"
 members = ["core", "app/src-tauri"]
-exclude = ["linux"]
 
 [profile.release]
 codegen-units = 1

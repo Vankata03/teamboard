@@ -18,16 +18,13 @@ use crate::transfer::{self, ImportMode, ImportSummary};
 
 pub const IN_MEMORY: &str = ":memory:";
 
-#[derive(uniffi::Object)]
 pub struct ProjectStore {
     connection: Mutex<Connection>,
     search_index: Mutex<SearchIndex>,
     actor: Mutex<String>,
 }
 
-#[uniffi::export]
 impl ProjectStore {
-    #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let mut connection = if path == IN_MEMORY {
             Connection::open_in_memory()?
@@ -3341,5 +3338,38 @@ mod tests {
         let history_fields: Vec<String> =
             store.task_history(a.id.clone()).unwrap().into_iter().map(|h| h.field).collect();
         assert!(history_fields.iter().any(|f| f == "links"));
+    }
+
+    #[test]
+    fn an_item_is_blocked_from_another_project_until_the_link_goes() {
+        let store = store();
+        let web = store.create_project("Website".into()).unwrap();
+        let app = store.create_project("Mobile App".into()).unwrap();
+        let blocker = store.create_task(lane(&store, &web, TaskStatus::Todo).id, "Blocker".into(), false).unwrap();
+        let blocked = store.create_task(lane(&store, &app, TaskStatus::Todo).id, "Blocked".into(), false).unwrap();
+        let link =
+            store.create_item_link(blocker.id.clone(), LinkKind::Blocks, Some(blocked.id.clone()), None).unwrap();
+        assert_eq!(store.blocked_task_ids(Some(app.id.clone())).unwrap(), [blocked.id]);
+        assert!(store.blocked_task_ids(Some(web.id)).unwrap().is_empty());
+        store.delete_item_link(link.id).unwrap();
+        assert!(store.blocked_task_ids(Some(app.id)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn data_version_moves_only_when_another_connection_writes() {
+        let path = std::env::temp_dir().join(format!("openboard-version-{}.sqlite", uuid::Uuid::new_v4()));
+        let text = path.to_string_lossy().into_owned();
+        let app = ProjectStore::open(text.clone()).unwrap();
+        let project = app.create_project("Website".into()).unwrap();
+        let before = app.data_version().unwrap();
+        app.create_module(project.id.clone(), "Mine".into(), String::new()).unwrap();
+        assert_eq!(app.data_version().unwrap(), before);
+        let agent = ProjectStore::open(text).unwrap();
+        agent.create_module(project.id, "From an agent".into(), String::new()).unwrap();
+        assert_ne!(app.data_version().unwrap(), before);
+        drop((app, agent));
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 }

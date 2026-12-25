@@ -2,6 +2,8 @@
 
 This is the section of `AGENTS.md` that described the three native apps and the rules for working on them, moved here unchanged on 2026-12-16 when the fork switched to one Tauri app (see `docs/adr/0001-one-tauri-app-replaces-native-apps.md`). Paths and commands are as they were then; since then the Rust build runs from the workspace root and its output goes to `target/`, not `core/target/`.
 
+The apps are no longer in the tree. Commit `009612f` has them as they were when they were removed. To read a file, run `git show 009612f:mac/Sources/OpenBoard/BoardDrag.swift`; to get all of them back beside the code, run `git restore --source 009612f -- mac linux windows build.sh`. They need the C ABI and the UniFFI bindings of that commit's `core/`, so build them from a checkout of the commit itself.
+
 Use it as the behavior reference when rebuilding a screen in the Tauri app. It describes the apps as built, not the fork's direction: the "no members" and "no server" rules no longer apply.
 
 ## Working on OpenBoard's code (native apps)

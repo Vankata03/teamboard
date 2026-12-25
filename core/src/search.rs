@@ -6,7 +6,7 @@ use crate::db;
 use crate::error::CoreError;
 use crate::model::{Module, Project, TaskItem, TaskStatus};
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SearchResults {
     pub projects: Vec<Project>,
     pub tasks: Vec<TaskItem>,

@@ -1,6 +1,5 @@
 //! The `openboard` command: read and change OpenBoard work items from a shell or an agent.
-//! The app ships it as a link to its own executable, which calls [`run`] when started under that
-//! name; `src/bin/openboard.rs` is the same command for `cargo run` and tests.
+//! `src/bin/openboard.rs` is its program, which the desktop app's packages carry beside the app.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
