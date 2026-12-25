@@ -1,0 +1,33 @@
+[package]
+name = "openboard-server"
+version = "0.1.0"
+description = "The OpenBoard team server: accounts, workspaces, the HTTP API and the web app"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+license = "MIT"
+
+[lib]
+name = "openboard_server"
+
+[[bin]]
+name = "openboard-server"
+path = "src/main.rs"
+
+[dependencies]
+openboard-core = { path = "../core" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# The same version as the core's, which decides how SQLite is linked on each platform.
+rusqlite = "0.43"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+# Passwords (Argon2id), session and invite tokens (random, kept as SHA-256).
+argon2 = "0.6"
+getrandom = "0.4"
+sha2 = "0.11"
+
+[dev-dependencies]
+# A blocking WebSocket client for the tests; axum brings the same crate.
+tungstenite = "0.29"

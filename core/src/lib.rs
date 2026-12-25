@@ -11,6 +11,7 @@ pub mod ffi;
 mod git;
 mod model;
 mod restore;
+mod scope;
 mod search;
 mod store;
 mod transfer;
@@ -21,6 +22,7 @@ pub use model::{
     AgentSession, Cycle, ItemLink, Lane, LinkKind, Module, NewProject, OutsideLink, Pin, PinKind, Priority, Project,
     TaskChange, TaskItem, TaskKind, TaskLabel, TaskStatus, ThemeMode,
 };
+pub use scope::{Hidden, ItemKind};
 pub use search::SearchResults;
 pub use store::ProjectStore;
 pub use transfer::{ImportMode, ImportSummary};

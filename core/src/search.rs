@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use crate::db;
 use crate::error::CoreError;
 use crate::model::{Module, Project, TaskItem, TaskStatus};
+use crate::scope::Hidden;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SearchResults {
@@ -40,7 +41,14 @@ struct IndexedTask {
 }
 
 impl SearchIndex {
-    pub(crate) fn search(&mut self, conn: &Connection, query: &str, limit: u32) -> Result<SearchResults, CoreError> {
+    /// Projects in `hidden` are left out before the limit counts.
+    pub(crate) fn search(
+        &mut self,
+        conn: &Connection,
+        query: &str,
+        limit: u32,
+        hidden: &Hidden,
+    ) -> Result<SearchResults, CoreError> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.is_empty() {
             return Ok(SearchResults::default());
@@ -59,7 +67,7 @@ impl SearchIndex {
 
         let mut results = SearchResults::default();
         let mut scored_tasks = Vec::new();
-        for project in &self.projects {
+        for project in self.projects.iter().filter(|project| !hidden.contains(&project.project.id)) {
             let in_project = |word: &str| project.name.contains(word) || project.key.contains(word);
             if results.projects.len() < MAX_OTHER_RESULTS
                 && words.iter().all(|word| in_project(word) || project.notes.contains(word))

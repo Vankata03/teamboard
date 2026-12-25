@@ -10,6 +10,7 @@ use crate::model::{
     Project, TaskChange, TaskItem, TaskLabel, TaskStatus, normalize_agent, normalized_key, normalized_theme_colors,
     required_text, suggested_key, validate_cycle_dates, validate_date,
 };
+use crate::scope::Hidden;
 
 const FORMAT: &str = "openboard";
 /// Version 2 added lanes, version 3 project keys, task numbers, labels, and five priorities,
@@ -63,26 +64,28 @@ struct ExportFile {
 }
 
 pub(crate) fn export(connection: &Connection) -> Result<String, CoreError> {
-    export_projects(connection, None)
+    export_projects(connection, None, &Hidden::new())
 }
 
 /// Writes the same file shape with only `project_id` in it, so it imports like any other export.
-pub(crate) fn export_project(connection: &Connection, project_id: &str) -> Result<String, CoreError> {
+/// Its History leaves out entries that name items of a `hidden` project.
+pub(crate) fn export_project(connection: &Connection, project_id: &str, hidden: &Hidden) -> Result<String, CoreError> {
     db::project(connection, project_id)?;
-    export_projects(connection, Some(project_id))
+    export_projects(connection, Some(project_id), hidden)
 }
 
-fn export_projects(connection: &Connection, only: Option<&str>) -> Result<String, CoreError> {
+fn export_projects(connection: &Connection, only: Option<&str>, hidden: &Hidden) -> Result<String, CoreError> {
     let keep = |id: &str| only.is_none_or(|only| only == id);
     let exported_tasks: Vec<TaskItem> =
         db::all_tasks(connection)?.into_iter().filter(|t| keep(&t.project_id)).collect();
     let exported_task_ids: HashSet<&str> = exported_tasks.iter().map(|t| t.id.as_str()).collect();
-    let history = db::task_changes(connection, None)?
+    let mut history: Vec<TaskChange> = db::task_changes(connection, None)?
         .into_iter()
         .filter(|c| exported_task_ids.contains(c.task_id.as_str()))
         // Entry numbers belong to this store; the file leaves them out.
         .map(|c| TaskChange { seq: 0, ..c })
         .collect();
+    crate::scope::retain_shown(connection, &mut history, hidden)?;
     let links = db::item_links(connection, None)?
         .into_iter()
         .filter(|l| {

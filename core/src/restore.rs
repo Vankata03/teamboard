@@ -29,11 +29,19 @@ fn raw(text: String) -> Value {
 }
 
 pub(crate) fn restore(store: &ProjectStore, change: &str) -> Result<(), CoreError> {
+    match entry_number(change)? {
+        (false, seq) => restore_task_entry(store, seq),
+        (true, seq) => restore_item_entry(store, seq),
+    }
+}
+
+/// Reads a History entry's id: whether it's an item's (`e12`) rather than a task's (`t12`), and its number.
+pub(crate) fn entry_number(change: &str) -> Result<(bool, i64), CoreError> {
     let refused = || CoreError::invalid(format!("'{change}' isn't a History entry (t12 or e12)."));
-    let seq: i64 = change.get(1..).and_then(|seq| seq.parse().ok()).ok_or_else(refused)?;
+    let seq = change.get(1..).and_then(|seq| seq.parse().ok()).ok_or_else(refused)?;
     match change.chars().next() {
-        Some('t') => restore_task_entry(store, seq),
-        Some('e') => restore_item_entry(store, seq),
+        Some('t') => Ok((false, seq)),
+        Some('e') => Ok((true, seq)),
         _ => Err(refused()),
     }
 }

@@ -13,6 +13,7 @@ use crate::model::{
     normalize_claim_key, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
     validate_date,
 };
+use crate::scope::Hidden;
 use crate::search::{SearchIndex, SearchResults};
 use crate::transfer::{self, ImportMode, ImportSummary};
 
@@ -22,10 +23,24 @@ pub struct ProjectStore {
     connection: Mutex<Connection>,
     search_index: Mutex<SearchIndex>,
     actor: Mutex<String>,
+    /// Opened by a server for its members (see `open_hosted`).
+    hosted: bool,
 }
 
 impl ProjectStore {
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
+        Self::open_as(path, false)
+    }
+
+    /// Opens a store that a server runs for other people. Nothing they send may make the server read
+    /// its own disk or start a program, so this store has no Git repositories: it answers that none is
+    /// linked, refuses to link one or to look up a commit, and leaves a link the `openboard` command
+    /// made on the same machine alone.
+    pub fn open_hosted(path: String) -> Result<Arc<Self>, CoreError> {
+        Self::open_as(path, true)
+    }
+
+    fn open_as(path: String, hosted: bool) -> Result<Arc<Self>, CoreError> {
         let mut connection = if path == IN_MEMORY {
             Connection::open_in_memory()?
         } else {
@@ -42,6 +57,7 @@ impl ProjectStore {
             connection: Mutex::new(connection),
             search_index: Mutex::default(),
             actor: Mutex::new(String::new()),
+            hosted,
         }))
     }
 
@@ -127,7 +143,7 @@ impl ProjectStore {
         new_label_color: String,
         repository: Option<String>,
     ) -> Result<Project, CoreError> {
-        let repository = repository_path(repository)?;
+        let repository = self.repository_path(repository)?;
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
         let saved = updated_project(&transaction, project)?;
@@ -140,7 +156,9 @@ impl ProjectStore {
         if !new_label_name.trim().is_empty() {
             new_label(&transaction, saved.id.clone(), &new_label_name, new_label_color)?;
         }
-        linked_repository(&transaction, &saved.id, repository)?;
+        if !self.hosted {
+            linked_repository(&transaction, &saved.id, repository)?;
+        }
         transaction.commit()?;
         Ok(saved)
     }
@@ -148,6 +166,12 @@ impl ProjectStore {
     /// Moves an active project to `index` among the active projects. Archived projects keep
     /// their place after them.
     pub fn move_project(&self, id: String, index: u32) -> Result<Vec<Project>, CoreError> {
+        self.move_project_hiding(id, index, &Hidden::new())
+    }
+
+    /// `move_project` for a caller who doesn't see the `hidden` projects: `index` counts the active
+    /// ones they see, and so does the answer.
+    pub fn move_project_hiding(&self, id: String, index: u32, hidden: &Hidden) -> Result<Vec<Project>, CoreError> {
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
         let project = db::project(&transaction, &id)?;
@@ -157,11 +181,15 @@ impl ProjectStore {
         let (archived, mut active): (Vec<Project>, Vec<Project>) =
             db::projects(&transaction, true)?.into_iter().partition(|project| project.archived);
         active.retain(|other| other.id != id);
-        active.insert((index as usize).min(active.len()), project);
+        let seen: Vec<usize> = (0..active.len()).filter(|at| !hidden.contains(&active[*at].id)).collect();
+        // Past the last one the caller sees is right after it, or the end when they see no other.
+        let after_last = seen.last().map_or(active.len(), |last| last + 1);
+        active.insert(seen.get(index as usize).copied().unwrap_or(after_last), project);
         let order: Vec<String> = active.into_iter().chain(archived).map(|project| project.id).collect();
         db::set_project_order(&transaction, &order)?;
-        let projects = db::projects(&transaction, false)?;
+        let mut projects = db::projects(&transaction, false)?;
         transaction.commit()?;
+        projects.retain(|project| !hidden.contains(&project.id));
         Ok(projects)
     }
 
@@ -357,15 +385,21 @@ impl ProjectStore {
     pub fn project_repository(&self, project_id: String) -> Result<Option<String>, CoreError> {
         let connection = self.connection();
         db::project(&connection, &project_id)?;
+        if self.hosted {
+            return Ok(None);
+        }
         let mut statement = connection.prepare("SELECT path FROM project_repository WHERE project_id = ?1")?;
         let mut rows = statement.query([project_id])?;
         Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
     }
 
     pub fn set_project_repository(&self, project_id: String, path: Option<String>) -> Result<(), CoreError> {
-        let path = repository_path(path)?;
+        let path = self.repository_path(path)?;
         let connection = self.connection();
         db::project(&connection, &project_id)?;
+        if self.hosted {
+            return Ok(());
+        }
         linked_repository(&connection, &project_id, path)
     }
 
@@ -460,14 +494,20 @@ impl ProjectStore {
             module_id: if edited.module_id != base.module_id { edited.module_id } else { saved.module_id.clone() },
             ..saved.clone()
         };
+        self.check_commit(&saved, &patch)?;
         let written = write_task_edit(&transaction, &saved, patch, true, &self.current_actor())?;
         transaction.commit()?;
         Ok(written)
     }
 
     pub fn search(&self, query: String, limit: u32) -> Result<SearchResults, CoreError> {
+        self.search_hiding(query, limit, &Hidden::new())
+    }
+
+    /// `search` that never looks into a `hidden` project, so it doesn't use up the limit either.
+    pub fn search_hiding(&self, query: String, limit: u32, hidden: &Hidden) -> Result<SearchResults, CoreError> {
         let connection = self.connection();
-        self.search_index.lock().unwrap_or_else(|error| error.into_inner()).search(&connection, &query, limit)
+        self.search_index.lock().unwrap_or_else(|error| error.into_inner()).search(&connection, &query, limit, hidden)
     }
 
     pub fn search_tasks(&self, query: String, limit: u32) -> Result<Vec<TaskItem>, CoreError> {
@@ -968,7 +1008,7 @@ impl ProjectStore {
 
     /// Open (non-done, non-archived) task ids that have an unfinished, unarchived `blocks` source.
     pub fn blocked_task_ids(&self, project_id: Option<String>) -> Result<Vec<String>, CoreError> {
-        db::blocked_task_ids(&self.connection(), project_id.as_deref())
+        db::blocked_task_ids(&self.connection(), project_id.as_deref(), &Hidden::new())
     }
 
     /// Links to items outside OpenBoard: of one task, of one connector, or all of them.
@@ -1158,7 +1198,7 @@ impl ProjectStore {
 
     /// One project with its lanes, labels, cycles, modules, and tasks, in the export file format.
     pub fn export_project_json(&self, project_id: String) -> Result<String, CoreError> {
-        transfer::export_project(&self.connection(), &project_id)
+        transfer::export_project(&self.connection(), &project_id, &Hidden::new())
     }
 
     pub fn import_json(&self, json: String, mode: ImportMode) -> Result<ImportSummary, CoreError> {
@@ -1210,10 +1250,31 @@ impl ProjectStore {
         db::device_id(&self.connection())
     }
 
+    /// A repository path as typed, checked to be a Git repository; empty is none.
+    fn repository_path(&self, path: Option<String>) -> Result<Option<String>, CoreError> {
+        let path = path.filter(|path| !path.trim().is_empty());
+        if self.hosted && path.is_some() {
+            return Err(CoreError::invalid("A project on a team server can't be linked to a Git repository."));
+        }
+        path.map(|path| crate::git::repository(path.trim())).transpose()
+    }
+
+    /// A hosted store can't look a new commit up in a repository; keeping or unlinking one is fine.
+    fn check_commit(&self, saved: &TaskItem, edited: &TaskItem) -> Result<(), CoreError> {
+        let links = edited.commit_id.as_deref().is_some_and(|id| !id.is_empty()) && edited.commit_id != saved.commit_id;
+        if self.hosted && links {
+            return Err(CoreError::invalid("A commit can't be linked on a team server, which has no Git repository."));
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_task_fields(&self, task: TaskItem, update_commit: bool) -> Result<TaskItem, CoreError> {
         let mut handle = self.connection();
         let transaction = db::write(&mut handle)?;
         let saved = db::task(&transaction, &task.id)?;
+        if update_commit {
+            self.check_commit(&saved, &task)?;
+        }
         let edited = write_task_edit(&transaction, &saved, task, update_commit, &self.current_actor())?;
         transaction.commit()?;
         Ok(edited)
@@ -1654,11 +1715,6 @@ fn updated_project(connection: &Connection, project: Project) -> Result<Project,
     };
     db::upsert_project(connection, &updated)?;
     Ok(updated)
-}
-
-/// A repository path as typed, checked to be a Git repository; empty is none.
-fn repository_path(path: Option<String>) -> Result<Option<String>, CoreError> {
-    path.filter(|p| !p.trim().is_empty()).map(|p| crate::git::repository(p.trim())).transpose()
 }
 
 /// Links a project to a checked repository path, or unlinks it when there is none.
