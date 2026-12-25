@@ -1,6 +1,6 @@
 # Type-checks the front end, checks the Rust workspace's formatting and lints, and runs its tests on
 # every push and pull request. The core holds all the rules, so this catches most mistakes; it runs
-# on Linux because that's fast. desktop.yml tests and packages the app on all three platforms. A second
+# on Linux because that's fast. It also drives the team server with real browsers. desktop.yml tests and packages the app on all three platforms. A second
 # job builds the team server's Docker image and checks a running container of it.
 name: CI
 
@@ -44,6 +44,20 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --workspace
+      # The tests have just compiled the server, with the front end from above in it. The runner has
+      # Chrome and Edge, so no browser is downloaded.
+      - name: The app in a browser, on a real server
+        run: |
+          cargo build --locked --workspace --bin openboard-server
+          cd app && pnpm e2e:web "$RUNNER_TEMP/e2e-web"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-web
+          path: |
+            ${{ runner.temp }}/e2e-web/*
+            !${{ runner.temp }}/e2e-web/data
+          if-no-files-found: ignore
 
   # For amd64 only; release.yml builds the image for arm64 too.
   server-image:
