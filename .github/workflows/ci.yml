@@ -55,8 +55,9 @@ jobs:
         with:
           name: e2e-web
           path: |
-            ${{ runner.temp }}/e2e-web/*
-            !${{ runner.temp }}/e2e-web/data
+            ${{ runner.temp }}/e2e-web/*.jpg
+            ${{ runner.temp }}/e2e-web/*.txt
+            ${{ runner.temp }}/e2e-web/server.log
           if-no-files-found: ignore
 
   # For amd64 only; release.yml builds the image for arm64 too.
