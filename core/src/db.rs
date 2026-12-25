@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -10,6 +10,7 @@ use crate::model::{
     AgentSession, Cycle, DEFAULT_PROJECT_ICON, ItemLink, Lane, LinkKind, Module, OutsideLink, PROJECT_COLORS, Pin,
     PinKind, Project, TaskChange, TaskItem, TaskLabel, TaskStatus, suggested_key,
 };
+use crate::scope::Hidden;
 
 pub(crate) type Migration = fn(&Connection) -> Result<(), CoreError>;
 
@@ -578,9 +579,14 @@ pub(crate) fn item_link_exists(
 }
 
 /// Open (non-done, non-archived) task ids that have at least one unfinished, unarchived blocker.
-pub(crate) fn blocked_task_ids(conn: &Connection, project_id: Option<&str>) -> Result<Vec<String>, CoreError> {
+/// Blockers and blocked tasks in a `hidden` project don't count.
+pub(crate) fn blocked_task_ids(
+    conn: &Connection,
+    project_id: Option<&str>,
+    hidden: &Hidden,
+) -> Result<Vec<String>, CoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT DISTINCT l.target_item
+        "SELECT l.target_item, blocker.project_id, target.project_id
            FROM item_link l
            JOIN task blocker ON blocker.id = l.source_item
            JOIN task target ON target.id = l.target_item
@@ -591,8 +597,18 @@ pub(crate) fn blocked_task_ids(conn: &Connection, project_id: Option<&str>) -> R
             AND target.archived_at IS NULL
             AND (?1 IS NULL OR target.project_id = ?1)",
     )?;
-    let rows = statement.query_map([project_id], |row| row.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let rows = statement.query_map([project_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })?;
+    let mut blocked = Vec::new();
+    let mut seen = HashSet::new();
+    for row in rows {
+        let (task_id, blocker_project, project) = row?;
+        if !hidden.contains(&blocker_project) && !hidden.contains(&project) && seen.insert(task_id.clone()) {
+            blocked.push(task_id);
+        }
+    }
+    Ok(blocked)
 }
 
 /// Each task keeps a list of its changes.

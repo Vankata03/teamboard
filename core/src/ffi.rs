@@ -16,12 +16,20 @@ use crate::error::CoreError;
 use crate::model::{
     AgentSession, Cycle, LinkKind, Module, NewProject, PinKind, Project, SwimlaneMove, TaskItem, TaskLabel, TaskStatus,
 };
+use crate::scope::Hidden;
 use crate::store::ProjectStore;
 use crate::transfer::ImportMode;
 
 /// Runs `method` on `store` and answers as the module docs say.
 pub fn call(store: &Arc<ProjectStore>, method: &str, arguments: &Value) -> Value {
-    answer(dispatch(store, method, arguments))
+    call_hiding(store, method, arguments, &Hidden::new())
+}
+
+/// Runs `method` for a caller who must not learn about the `hidden` projects: lists, search, links,
+/// and History leave them out. It doesn't check the ids in the arguments; the server does that before,
+/// with [`ProjectStore::projects_of`].
+pub fn call_hiding(store: &ProjectStore, method: &str, arguments: &Value, hidden: &Hidden) -> Value {
+    answer(dispatch(store, method, arguments, hidden))
 }
 
 /// Runs `method` on the open store's connectors, answering like [`call`]. Setting values cross as
@@ -49,10 +57,15 @@ fn answer(result: Result<Result<Value, CoreError>, String>) -> Value {
 
 /// The outer `Result` is a bad call (unknown method, missing or malformed argument); the inner one is
 /// the store's own answer.
-fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<Value, CoreError>, String> {
+fn dispatch(
+    store: &ProjectStore,
+    method: &str,
+    args: &Value,
+    hidden: &Hidden,
+) -> Result<Result<Value, CoreError>, String> {
     let a = Args(args);
     Ok(match method {
-        "projects" => to_json(store.projects(a.get("include_archived")?)),
+        "projects" => to_json(store.projects_hiding(a.get("include_archived")?, hidden)),
         "create_project" => to_json(store.create_project(a.get("name")?)),
         "create_project_from" => to_json(store.create_project_from(a.get::<NewProject>("draft")?)),
         "suggest_project_key" => to_json(store.suggest_project_key(a.get("name")?)),
@@ -67,7 +80,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         )),
         "project_repository" => to_json(store.project_repository(a.get("project_id")?)),
         "commit_details" => to_json(store.commit_details(a.get("project_id")?, a.get("id")?)),
-        "move_project" => to_json(store.move_project(a.get("id")?, a.get("index")?)),
+        "move_project" => to_json(store.move_project_hiding(a.get("id")?, a.get("index")?, hidden)),
         "set_project_archived" => to_json(store.set_project_archived(a.get("id")?, a.get("archived")?)),
         "delete_project" => to_json(store.delete_project(a.get("id")?)),
 
@@ -88,7 +101,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         "delete_lane" => to_json(store.delete_lane(a.get("id")?, a.get("move_tasks_to")?)),
 
         "tasks" => to_json(store.tasks(a.get("project_id")?)),
-        "task" => to_json(store.task(a.get("id")?)),
+        "task" => to_json(store.task_hiding(a.get("id")?, hidden)),
         "create_task" => to_json(store.create_task(a.get("lane_id")?, a.get("title")?, a.get("at_top")?)),
         "update_task" => {
             // A caller may leave the commit fields out.
@@ -122,10 +135,10 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
             a.optional("claim")?,
         )),
         "archived_tasks" => to_json(store.archived_tasks(a.get("project_id")?)),
-        "task_history" => to_json(store.task_history(a.get("task_id")?)),
+        "task_history" => to_json(store.task_history_hiding(a.get("task_id")?, hidden)),
         "restore_change" => to_json(store.restore_change(a.get("change")?)),
 
-        "item_links" => to_json(store.item_links(a.get("task_id")?)),
+        "item_links" => to_json(store.item_links_hiding(a.get("task_id")?, hidden)),
         "create_item_link" => to_json(store.create_item_link(
             a.get("source_item")?,
             a.get::<LinkKind>("kind")?,
@@ -133,8 +146,8 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
             a.get("target_ref")?,
         )),
         "delete_item_link" => to_json(store.delete_item_link(a.get("id")?)),
-        "blocked_task_ids" => to_json(store.blocked_task_ids(a.get("project_id")?)),
-        "outside_links" => to_json(store.outside_links(a.get("task_id")?, a.get("connector")?)),
+        "blocked_task_ids" => to_json(store.blocked_task_ids_hiding(a.get("project_id")?, hidden)),
+        "outside_links" => to_json(store.outside_links_hiding(a.get("task_id")?, a.get("connector")?, hidden)),
         "outside_link" => to_json(store.outside_link(a.get("connector")?, a.get("outside_id")?)),
         "connect_task" => to_json(store.connect_task(
             a.get("task_id")?,
@@ -154,8 +167,10 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
             a.optional("clear")?.unwrap_or_default(),
         )),
 
-        "search" => to_json(store.search(a.get("query")?, a.get("limit")?)),
-        "search_tasks" => to_json(store.search_tasks(a.get("query")?, a.get("limit")?)),
+        "search" => to_json(store.search_hiding(a.get("query")?, a.get("limit")?, hidden)),
+        "search_tasks" => {
+            to_json(store.search_hiding(a.get("query")?, a.get("limit")?, hidden).map(|found| found.tasks))
+        }
 
         "cycles" => to_json(store.cycles(a.get("project_id")?)),
         "create_cycle" => {
@@ -176,7 +191,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
 
         "data_version" => to_json(store.data_version()),
         "export_json" => to_json(store.export_json()),
-        "export_project_json" => to_json(store.export_project_json(a.get("project_id")?)),
+        "export_project_json" => to_json(store.export_project_json_hiding(a.get("project_id")?, hidden)),
         "import_json" => to_json(store.import_json(a.get("json")?, a.get::<ImportMode>("mode")?)),
         _ => return Err(format!("Unknown store method '{method}'.")),
     })
