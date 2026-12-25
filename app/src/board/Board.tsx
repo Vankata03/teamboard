@@ -15,6 +15,7 @@ import {
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Label, Lane, Module, Project, SwimlaneMove, Task, TaskStatus } from "../backend/types";
+import { commandShortcut } from "../commands";
 import { Menu, MenuItem } from "../components/Menu";
 import { TaskChips } from "../components/TaskChips";
 import { NewTaskField, TitleField } from "../components/TitleField";
@@ -211,7 +212,7 @@ function LaneHeader({ lane, count, onAdd }: { lane: Lane; count: number; onAdd?(
       className="lane-header"
       onContextMenu={(event) => {
         event.preventDefault();
-        if (lane.status !== "backlog") present({ kind: "laneMenu", laneId: lane.id, x: event.clientX, y: event.clientY });
+        present({ kind: "laneMenu", laneId: lane.id, x: event.clientX, y: event.clientY });
       }}
     >
       <span className={`state state-${lane.status}`} />
@@ -317,26 +318,27 @@ const COUNTS_AS: { status: TaskStatus; label: string }[] = [
   { status: "done", label: "Done" },
 ];
 
-/** Rename, retype ("Counts as"), move and delete a lane; empty for the fixed Backlog lane. */
+/** Rename, retype ("Counts as"), move and delete a lane. The Backlog keeps its type and place. */
 export function laneMenuItems(lane: Lane): (MenuItem | null)[] {
   const { lanes, renameLane, setLaneStatus, deleteLane, newLane, moveLane } = useModel.getState();
-  if (lane.status === "backlog") return [];
+  const rename = { label: "Rename…", run: () => renameLane(lane) };
+  const add = { label: "New lane…", shortcut: commandShortcut("new-lane"), run: newLane };
+  if (lane.status === "backlog") return [rename, null, add];
   const board = lanes.filter((other) => other.status !== "backlog");
   return [
-    { label: "Rename…", run: () => renameLane(lane) },
+    rename,
     null,
     ...COUNTS_AS.map(({ status, label }) => ({ label: `Counts as ${label}`, checked: lane.status === status, run: () => setLaneStatus(lane, status) })),
     null,
     { label: "Move left", disabled: board[0]?.id === lane.id, run: () => moveLane(lane, -1) },
     { label: "Move right", disabled: board[board.length - 1]?.id === lane.id, run: () => moveLane(lane, 1) },
     null,
-    { label: "New lane…", run: newLane },
+    add,
     { label: "Delete lane…", destructive: true, run: () => deleteLane(lane) },
   ];
 }
 
 function LaneMenu({ lane }: { lane: Lane }) {
   useModel((state) => state.lanes);
-  if (lane.status === "backlog") return null;
   return <Menu label="⋯" title={`${lane.name} lane actions`} items={laneMenuItems(lane)} />;
 }

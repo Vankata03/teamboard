@@ -1,4 +1,5 @@
 import { Project } from "../backend/types";
+import { commandShortcut } from "../commands";
 import { useModel } from "../model";
 import { ContextMenu, MenuItem } from "./Menu";
 
@@ -17,20 +18,20 @@ export function projectMenuItems(project: Project): (MenuItem | null)[] {
   const archived = open && model.view === "archived";
   return [
     ...(open ? [] : [{ label: "Open", run: () => model.openProject(project.id) }]),
-    { label: "Rename project…", run: () => model.renameProject(project) },
-    { label: "Change icon…", run: () => model.present({ kind: "projectIcon", projectId: project.id }) },
-    { label: "Project settings…", run: then(() => useModel.getState().present({ kind: "projectSettings" })) },
-    { label: "Edit theme…", run: then(() => useModel.getState().present({ kind: "themeEditor" })) },
+    { label: "Rename project…", shortcut: commandShortcut("rename-project"), run: () => model.renameProject(project) },
+    { label: "Change icon…", shortcut: commandShortcut("change-icon"), run: () => model.present({ kind: "projectIcon", projectId: project.id }) },
+    { label: "Project settings…", shortcut: commandShortcut("project-settings"), run: then(() => useModel.getState().present({ kind: "projectSettings" })) },
+    { label: "Edit theme…", shortcut: commandShortcut("edit-theme"), run: then(() => useModel.getState().present({ kind: "themeEditor" })) },
     null,
-    { label: "New lane…", run: then(() => useModel.getState().newLane()) },
-    { label: "New module…", run: then(() => useModel.getState().present({ kind: "module" })) },
+    { label: "New lane…", shortcut: commandShortcut("new-lane"), run: then(() => useModel.getState().newLane()) },
+    { label: "New module…", shortcut: commandShortcut("new-module"), run: then(() => useModel.getState().present({ kind: "module" })) },
     null,
-    { label: "Export project…", run: () => model.exportData(project.id) },
-    { label: "Archived work items", checked: archived, run: then(() => useModel.getState().setView(archived ? "board" : "archived")) },
-    { label: "Manage projects…", run: () => model.present({ kind: "manageProjects" }) },
+    { label: "Export project…", shortcut: commandShortcut("export-project"), run: () => model.exportData(project.id) },
+    { label: "Archived work items", shortcut: commandShortcut("archived-items"), checked: archived, run: then(() => useModel.getState().setView(archived ? "board" : "archived")) },
+    { label: "Manage projects…", shortcut: commandShortcut("manage-projects"), run: () => model.present({ kind: "manageProjects" }) },
     null,
-    { label: "Archive project…", destructive: true, run: () => model.archiveProject(project) },
-    { label: "Delete project…", destructive: true, run: () => model.deleteProject(project) },
+    { label: "Archive project…", shortcut: commandShortcut("archive-project"), destructive: true, run: () => model.archiveProject(project) },
+    { label: "Delete project…", shortcut: commandShortcut("delete-project"), destructive: true, run: () => model.deleteProject(project) },
   ];
 }
 

@@ -160,8 +160,10 @@ export interface State {
   goHome(): Promise<void>;
   /** Opens the project `by` places after the open one (or Home's neighbour), wrapping around. */
   stepProject(by: -1 | 1): void;
-  /** Opens a work item, in its own project if that isn't the open one. */
+  /** Opens a work item on its project's board, with the filters cleared so its card shows. */
   openTask(task: Task): Promise<void>;
+  /** Shows a module's work items on its project's board. */
+  openModule(module: Module): Promise<void>;
   toggleSidebar(): void;
   setSidebarWidth(width: number): void;
   backupNow(): Promise<void>;
@@ -237,9 +239,11 @@ export interface State {
   archiveProject(project?: Project): void;
   restoreProject(id: string): Promise<void>;
   deleteProject(project: Project): void;
-  saveProjectSettings(project: Project, repository: string | null): Promise<boolean>;
+  /** `labels` are the edited ones; `newLabel` is one typed but not added yet (an empty name for none). */
+  saveProjectSettings(project: Project, labels: Label[], newLabel: { name: string; color: string }, repository: string | null): Promise<boolean>;
   moveLane(lane: Lane, by: -1 | 1): Promise<void>;
-  createLabel(name: string, color: string): Promise<void>;
+  /** The new label, or undefined when the store refused it. */
+  createLabel(name: string, color: string): Promise<Label | undefined>;
   updateLabel(label: Label): Promise<void>;
   deleteLabel(label: Label): void;
   saveModule(module: Module | undefined, name: string, description: string): Promise<boolean>;
@@ -247,7 +251,7 @@ export interface State {
   newLane(): void;
   renameLane(lane: Lane): void;
   setLaneStatus(lane: Lane, status: TaskStatus): Promise<void>;
-  deleteLane(lane: Lane): void;
+  deleteLane(lane: Lane): Promise<void>;
 }
 
 export const backend: Backend = new TauriBackend();
@@ -334,6 +338,10 @@ export const useModel = create<State>((set, get) => {
       // The next tick tries again.
     }
   }
+
+  /** The loaded work items: the open project's, or every project's on Home. */
+  const loaded = () => (get().home ? get().everything : get().tasks);
+  const setLoaded = (tasks: Task[]) => set(get().home ? { everything: tasks } : { tasks });
 
   async function loadWorkspace() {
     const list = await workspaces.list();
@@ -448,14 +456,15 @@ export const useModel = create<State>((set, get) => {
     openProject: async (id) => {
       write("project", id);
       write("place", "project");
+      const same = !get().home && get().projectId === id;
       // Opening a project leaves the New Project form, which cancels it.
-      set({ projectId: id, projectDraft: null, home: false, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
+      set({ projectId: id, projectDraft: null, home: false, renamingProjectId: null, ...(same ? {} : { selectedId: null, filters: NO_FILTERS }) });
       await get().reload();
     },
 
     goHome: async () => {
       write("place", "home");
-      set({ home: true, selectedId: null, renamingProjectId: null });
+      set({ home: true, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
       await get().reload();
     },
 
@@ -469,7 +478,13 @@ export const useModel = create<State>((set, get) => {
     openTask: async (task) => {
       if (get().home || get().projectId !== task.project_id) await get().openProject(task.project_id);
       if (get().view !== "board") get().setView("board");
-      set({ selectedId: task.id });
+      set({ selectedId: task.id, filters: NO_FILTERS });
+    },
+
+    openModule: async (module) => {
+      if (get().home || get().projectId !== module.project_id) await get().openProject(module.project_id);
+      set({ filters: { ...NO_FILTERS, module: module.id } });
+      if (get().view !== "board") get().setView("board");
     },
 
     toggleSidebar: () => {
@@ -519,6 +534,11 @@ export const useModel = create<State>((set, get) => {
           backend.pins(id),
         ]);
         const archived = get().view === "archived" ? await backend.archivedTasks(id) : [];
+        // A filter by a label or module that's gone would hide everything with nothing to clear it.
+        const { filters } = get();
+        const known = filters.labels.filter((label) => labels.some((each) => each.id === label));
+        const module = filters.module && filters.module !== "none" && !modules.some((each) => each.id === filters.module) ? null : filters.module;
+        if (known.length !== filters.labels.length || module !== filters.module) set({ filters: { ...filters, labels: known, module } });
         set({
           archived,
           projects,
@@ -546,8 +566,9 @@ export const useModel = create<State>((set, get) => {
 
     setView: (view) => {
       if (view !== "archived") write("view", view);
+      const same = !get().home && get().view === view;
       if (get().home) write("place", "project");
-      set({ view, home: false, selectedId: null });
+      set({ view, home: false, ...(same ? {} : { selectedId: null }) });
       get().reload();
     },
     select: (id) => set({ selectedId: id }),
@@ -631,7 +652,7 @@ export const useModel = create<State>((set, get) => {
     moveTask: (id, laneId, index, swimlane) =>
       attempt(async () => {
         // The board already shows the drop; the store's answer and a reload settle the order.
-        set({ tasks: get().tasks.map((task) => (task.id === id ? { ...task, lane_id: laneId } : task)) });
+        setLoaded(loaded().map((task) => (task.id === id ? { ...task, lane_id: laneId } : task)));
         if (swimlane) await backend.moveTaskToSwimlane(id, laneId, index, swimlane);
         else await backend.moveTask(id, laneId, index);
         await get().reload();
@@ -698,16 +719,15 @@ export const useModel = create<State>((set, get) => {
 
     editTask: (id, patch) =>
       attempt(async () => {
-        const base = get().tasks.find((task) => task.id === id);
+        const base = loaded().find((task) => task.id === id);
         if (!base) return;
-        set({ tasks: get().tasks.map((task) => (task.id === id ? { ...base, ...patch } : task)) });
-        // One write at a time, each sending the newest copy: store calls run on a thread pool and
-        // could otherwise land out of order.
+        const edited = { ...base, ...patch };
+        setLoaded(loaded().map((task) => (task.id === id ? edited : task)));
+        // One write at a time: store calls run on a thread pool and could otherwise land out of
+        // order. Each sends only what it changed, so an agent's edit to another field stays.
         const write = edits.then(async () => {
-          const sent = get().tasks.find((task) => task.id === id);
-          if (!sent) return;
-          const saved = await backend.updateTask(sent);
-          set({ tasks: get().tasks.map((task) => (task.id === id ? { ...saved, ...pendingFields(task, sent) } : task)) });
+          const saved = await backend.updateTaskFrom(base, edited);
+          setLoaded(loaded().map((task) => (task.id === id ? { ...saved, ...pendingFields(task, edited) } : task)));
         });
         edits = write.catch(() => undefined);
         try {
@@ -720,6 +740,8 @@ export const useModel = create<State>((set, get) => {
 
     setTaskLabels: (task, labelIds) =>
       attempt(async () => {
+        // Shown at once, so a second quick change builds on this one.
+        setLoaded(loaded().map((each) => (each.id === task.id ? { ...each, label_ids: labelIds } : each)));
         await backend.setTaskLabels(task.id, labelIds);
         await get().reload();
       }).then(() => undefined),
@@ -947,8 +969,8 @@ export const useModel = create<State>((set, get) => {
         },
       }),
 
-    saveProjectSettings: async (project, repository) => {
-      const saved = await attempt(() => backend.saveProjectSettings(project, get().labels, repository));
+    saveProjectSettings: async (project, labels, newLabel, repository) => {
+      const saved = await attempt(() => backend.saveProjectSettings(project, labels, newLabel, repository));
       if (saved) await get().reload();
       return saved !== undefined;
     },
@@ -965,10 +987,11 @@ export const useModel = create<State>((set, get) => {
     createLabel: (name, color) =>
       attempt(async () => {
         const id = get().projectId;
-        if (!id) return;
-        await backend.createLabel(id, name, color);
+        if (!id) return undefined;
+        const label = await backend.createLabel(id, name, color);
         await get().reload();
-      }).then(() => undefined),
+        return label;
+      }),
 
     updateLabel: (label) =>
       attempt(async () => {
@@ -1052,16 +1075,15 @@ export const useModel = create<State>((set, get) => {
         await get().reload();
       }).then(() => undefined),
 
-    deleteLane: (lane) => {
-      const others = get().lanes.filter((other) => other.id !== lane.id);
-      const target = others.find((other) => other.status === lane.status && other.status !== "backlog") ?? others.find((other) => other.status !== "backlog") ?? others[0];
+    deleteLane: async (lane) => {
+      const target = await attempt(() => backend.laneReceivingTasks(lane.id));
       const count = get().tasks.filter((task) => task.lane_id === lane.id).length;
       if (!target) return;
       set({
         presentation: {
           kind: "confirm",
           title: `Delete the lane ${lane.name}?`,
-          message: count ? `Its ${count} work item${count === 1 ? "" : "s"} move to ${target.name}.` : "It has no work items.",
+          message: count ? `Its ${count} work item${count === 1 ? " moves" : "s move"} to ${target.name}.` : "It has no work items.",
           action: "Delete lane",
           confirm: () => attempt(() => backend.deleteLane(lane.id, target.id)).then(() => get().reload()),
         },

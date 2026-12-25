@@ -202,6 +202,7 @@ fn dispatch(store: &ProjectStore, method: &str, args: &Value) -> Result<Result<V
         "rename_lane" => to_json(store.rename_lane(a.get("id")?, a.get("name")?)),
         "set_lane_status" => to_json(store.set_lane_status(a.get("id")?, a.get::<TaskStatus>("status")?)),
         "move_lane" => to_json(store.move_lane(a.get("id")?, a.get("index")?)),
+        "lane_receiving_tasks" => to_json(store.lane_receiving_tasks(a.get("id")?)),
         "delete_lane" => to_json(store.delete_lane(a.get("id")?, a.get("move_tasks_to")?)),
 
         "tasks" => to_json(store.tasks(a.get("project_id")?)),
@@ -484,6 +485,16 @@ mod tests {
         assert_eq!(ok(call(&store, "move_task_to_swimlane", &by_label))["label_ids"], json!([label.id]));
         let plain = json!({ "id": task.id, "lane_id": lane.id, "index": 0 });
         assert_eq!(ok(call(&store, "move_task_to_swimlane", &plain))["priority"], "high");
+    }
+
+    #[test]
+    fn lane_receiving_tasks_names_the_lane_before_a_deleted_one() {
+        let store = store();
+        let project = store.create_project("Lanes".into()).unwrap();
+        let lanes = store.lanes(project.id).unwrap();
+        assert_eq!(ok(call(&store, "lane_receiving_tasks", &json!({ "id": lanes[2].id })))["id"], json!(lanes[1].id));
+        let backlog = call(&store, "lane_receiving_tasks", &json!({ "id": lanes[0].id }));
+        assert_eq!(backlog["error"]["kind"], "invalid_input");
     }
 
     #[test]

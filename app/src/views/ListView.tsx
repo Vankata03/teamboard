@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { TitleField } from "../components/TitleField";
 import { TaskChips } from "../components/TaskChips";
 import { Display } from "../display";
+import { useModel } from "../model";
 
 /** How long after a click a second one makes a double-click, and how far the pointer may stray. */
 const DOUBLE_CLICK = { ms: 500, px: 5 };
@@ -49,9 +50,21 @@ interface ListProps {
   onMenu(task: Task, x: number, y: number): void;
 }
 
-/** The work items as rows, grouped by lane in board order. A double-click on a title edits it in place. */
+/** Up and Down select the row above or below, across lanes. */
+function stepRow(row: HTMLElement, by: -1 | 1) {
+  const rows = [...(row.closest(".list")?.querySelectorAll<HTMLElement>(".list-row") ?? [])];
+  const next = rows[rows.indexOf(row) + by];
+  next?.focus();
+  next?.click();
+}
+
+/**
+ * The work items as rows, grouped by lane in board order; a lane's "+" opens the sheet. A
+ * double-click on a title edits it in place.
+ */
 export function ListView({ project, lanes, tasks, labels, modules, display, selectedId, onSelect, onMenu }: ListProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
+  const createTask = useModel((state) => state.createTask);
   const awaitSecondClick = useTitleDoubleClick(setRenaming);
   return (
     <div className={`list density-${display.density}`}>
@@ -63,6 +76,9 @@ export function ListView({ project, lanes, tasks, labels, modules, display, sele
               <span className={`state state-${lane.status}`} />
               {lane.name}
               <span className="lane-count">{rows.length}</span>
+              <button className="button icon small" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={() => createTask(lane.id)}>
+                +
+              </button>
             </header>
             {rows.map((task) => (
               // Not a <button>: the title field inside it needs its own spaces and clicks.
@@ -73,7 +89,12 @@ export function ListView({ project, lanes, tasks, labels, modules, display, sele
                 className={`list-row${task.id === selectedId ? " selected" : ""}`}
                 onClick={() => onSelect(task)}
                 onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || (event.key !== "Enter" && event.key !== " ")) return;
+                  if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    return stepRow(event.currentTarget, event.key === "ArrowDown" ? 1 : -1);
+                  }
+                  if (event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
                   onSelect(task);
                 }}

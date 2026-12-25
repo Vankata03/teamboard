@@ -15,8 +15,9 @@ import { codeLanguage } from "./codeLanguages";
  * caret shows its Markdown, every other line (all of them once focus leaves) shows formatted, with
  * the marks hidden, list marks drawn as bullets, `- [ ]` as a checkbox that toggles, and `---` as a
  * rule. A fenced code block is one rounded panel with its language as a label, a copy button, and
- * its code colored. ⌘-click (Ctrl-click elsewhere) on a link opens it in the browser. The editor is
- * as tall as its text between `minHeight` and `maxHeight`, then scrolls inside its box.
+ * its code colored. A click on a formatted link opens it, as in the Mac app; on the caret's line,
+ * where links show their Markdown, it places the caret, and ⌘-click (Ctrl-click elsewhere) or
+ * Alt+Enter opens. To edit a link, click beside it or move there with the keys. The editor is as tall as its text between `minHeight` and `maxHeight`, then scrolls inside its box.
  */
 interface Props {
   value: string;
@@ -88,6 +89,14 @@ const wrap = (mark: string) => (view: EditorView) => {
 const formatKeymap = [
   { key: "Mod-b", run: wrap("**") },
   { key: "Mod-i", run: wrap("*") },
+  {
+    key: "Alt-Enter",
+    run: (view: EditorView) => {
+      const url = linkAt(view, view.state.selection.main.head);
+      if (url) useModel.getState().openExternal(url);
+      return url !== null;
+    },
+  },
 ];
 
 const markdownStyle = HighlightStyle.define([
@@ -285,6 +294,12 @@ function decorate(view: EditorView): DecorationSet {
           ranges.push(Decoration.mark({ class: "md-inline-code" }).range(node.from, node.to));
         }
         if (onCaretLine(node.from, node.to)) return;
+        // A link's text, or an address on its own: one click opens it.
+        const url = node.name === "Link" ? node.node.getChild("URL") : node.name === "URL" && node.node.parent?.name !== "Link" ? node.node : null;
+        if (url && node.to > node.from) {
+          const target = state.sliceDoc(url.from, url.to);
+          if (isWebLink(target)) ranges.push(Decoration.mark({ class: "md-link", attributes: { title: target } }).range(node.from, node.to));
+        }
         if (node.name === "HorizontalRule") {
           ranges.push(Decoration.replace({ widget: new RuleWidget() }).range(node.from, node.to));
         } else if (node.name === "ListMark") {
@@ -307,9 +322,8 @@ function decorate(view: EditorView): DecorationSet {
   return Decoration.set(ranges, true);
 }
 
-/** The web link under the pointer: a `[text](url)` link, an `<url>` autolink, or a bare URL. */
-function linkAt(view: EditorView, event: MouseEvent): string | null {
-  const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
+/** The web link at a place in the text: a `[text](url)` link, an `<url>` autolink, or a bare URL. */
+function linkAt(view: EditorView, at: number | null): string | null {
   if (at === null) return null;
   for (let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(at, 1); node; node = node.parent) {
     if (node.name === "URL" || node.name === "Link" || node.name === "Autolink") {
@@ -326,6 +340,16 @@ function linkAt(view: EditorView, event: MouseEvent): string | null {
   }
   return null;
 }
+
+/** Opens the link when the button comes up near where it went down; a press dragged away opens nothing. */
+function openOnRelease(url: string, press: MouseEvent) {
+  const release = (event: MouseEvent) => {
+    if (Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) <= 4) useModel.getState().openExternal(url);
+  };
+  window.addEventListener("mouseup", release, { once: true });
+}
+
+const pointerAt = (view: EditorView, event: MouseEvent) => view.posAtCoords({ x: event.clientX, y: event.clientY });
 
 const livePreview = ViewPlugin.fromClass(
   class {
@@ -344,10 +368,11 @@ const livePreview = ViewPlugin.fromClass(
   {
     decorations: (plugin) => plugin.decorations,
     eventHandlers: {
-      // Clicking a drawn checkbox toggles `[ ]` and `[x]` in the text; ⌘/Ctrl-click opens a link.
+      // Clicking a drawn checkbox toggles `[ ]` and `[x]` in the text; a click on a
+      // formatted link, or a ⌘/Ctrl-click on any, opens it.
       mousedown(event, view) {
         if (IS_MAC ? event.metaKey : event.ctrlKey) {
-          const url = linkAt(view, event);
+          const url = linkAt(view, pointerAt(view, event));
           if (url) {
             useModel.getState().openExternal(url);
             event.preventDefault();
@@ -355,6 +380,16 @@ const livePreview = ViewPlugin.fromClass(
           }
         }
         const target = event.target as HTMLElement;
+        // Shift extends the selection and a second press selects words, as anywhere in the text.
+        if (event.button === 0 && !event.shiftKey && !event.altKey && event.detail === 1 && target.closest(".md-link")) {
+          const url = linkAt(view, pointerAt(view, event));
+          if (url) {
+            // The caret stays where it was, or this line would turn into Markdown under the pointer.
+            event.preventDefault();
+            openOnRelease(url, event);
+            return true;
+          }
+        }
         if (!target.classList.contains("md-checkbox")) return false;
         const at = view.posAtDOM(target);
         const mark = view.state.sliceDoc(at, at + 3);

@@ -72,11 +72,11 @@ function LabelRow({ label, count, onShow }: { label: Label; count: number; onSho
   );
 }
 
-function ColorPicker({ value, onChange }: { value: string; onChange(color: string): void }) {
+export function ColorPicker({ value, label = "Color", onChange }: { value: string; label?: string; onChange(color: string): void }) {
   return (
     <label className={`color-picker color-${value}`} title="Color">
       <span className="swatch" />
-      <select aria-label="Color" value={value} onChange={(event) => onChange(event.target.value)}>
+      <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
         {LABEL_COLORS.map((color) => (
           <option key={color} value={color}>
             {color[0].toUpperCase() + color.slice(1)}

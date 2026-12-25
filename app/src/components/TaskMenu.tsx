@@ -1,7 +1,9 @@
-import { useEffect, useRef } from "react";
-import { Priority, TaskKind } from "../backend/types";
-import { useModel } from "../model";
-import { MOD } from "../platform";
+import { useEffect, useRef, useState } from "react";
+import { Label, Lane, Pin, Priority, TaskKind } from "../backend/types";
+import { commandShortcut } from "../commands";
+import { backend, useModel } from "../model";
+import { ADD_LINK } from "./Links";
+import { useDismiss, useMenuKeys, usePlaceInside } from "./Menu";
 
 const PRIORITIES: Priority[] = ["urgent", "high", "medium", "low", "none"];
 const KINDS: { kind: TaskKind; label: string }[] = [
@@ -11,51 +13,86 @@ const KINDS: { kind: TaskKind; label: string }[] = [
   { kind: "improvement", label: "Improvement" },
 ];
 
+/** The command table's key for an item, at the right. It works on the selected work item. */
+function Keys({ of }: { of: string }) {
+  const keys = commandShortcut(of);
+  return keys && <span className="menu-shortcut">{keys}</span>;
+}
+
 /**
- * A work item's right-click menu: open, rename, copy its ID, move (and mark done), priority, type,
- * labels, release, pin, archive, delete.
+ * A work item's right-click menu, on its card, row, or a Home or Overview row: open, rename, edit,
+ * copy its ID, add a link, move (and mark done), priority, type, labels, release, pin, archive, delete.
  */
 export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: number }) {
-  const { tasks, lanes, labels, projects, pins, select, moveTask, editTask, setTaskLabels, renameTask, markDone, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = useModel();
+  const model = useModel();
+  const { home, projects, openTask, select, moveTask, editTask, setTaskLabels, renameTask, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = model;
   const root = useRef<HTMLDivElement>(null);
-  const task = tasks.find((each) => each.id === taskId);
+  const task = (home ? model.everything : model.tasks).find((each) => each.id === taskId);
+  const projectId = task?.project_id;
 
+  // On Home the item's project isn't loaded: its lanes, labels and pins are read for the menu.
+  const [elsewhere, setElsewhere] = useState<{ lanes: Lane[]; labels: Label[]; pins: Pin[] } | null>(null);
   useEffect(() => {
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) present(null);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
+    if (!home || !projectId) return;
+    let current = true;
+    Promise.all([backend.lanes(projectId), backend.labels(projectId), backend.pins(projectId)]).then(
+      ([lanes, labels, pins]) => current && setElsewhere({ lanes, labels, pins }),
+      () => undefined,
+    );
     return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", close);
+      current = false;
     };
-  }, [present]);
+  }, [home, projectId]);
+  const { lanes, labels, pins } = home ? (elsewhere ?? { lanes: [], labels: [], pins: [] }) : model;
+  const ready = Boolean(task) && (!home || elsewhere !== null);
 
-  if (!task) return null;
+  useDismiss(true, root, () => present(null));
+  useMenuKeys(ready, root);
+  const style = usePlaceInside(ready, root, x, y);
+
+  if (!task || !ready) return null;
   const key = projects.find((p) => p.id === task.project_id)?.key ?? "";
   const held = task.agent_session === "working" || task.agent_session === "blocked";
   const run = (work: () => unknown) => () => {
     present(null);
     work();
   };
-  // Kept inside the window: a menu near the right or bottom edge opens toward the middle.
-  const style = { left: Math.min(x, window.innerWidth - 230), top: Math.max(8, Math.min(y, window.innerHeight - 420)) };
+  const onBoard = !home && model.view === "board";
+  /** For what works in the item's panel or on its loaded project: opens the item first. */
+  const opened = (work: () => unknown) =>
+    run(async () => {
+      if (onBoard) select(task.id);
+      else await openTask(task);
+      work();
+    });
   const done = lanes.find((lane) => lane.status === "done");
 
   return (
     <div ref={root} className="menu-list context-menu" role="menu" aria-label={`${key}-${task.number} actions`} style={style}>
-      <button role="menuitem" className="menu-item" onClick={run(() => select(task.id))}>
+      <button role="menuitem" className="menu-item" onClick={opened(() => undefined)}>
         <span className="menu-check" />
         Open
       </button>
       <button role="menuitem" className="menu-item" onClick={run(() => renameTask(task))}>
         <span className="menu-check" />
         Rename…
+        <Keys of="rename-task" />
+      </button>
+      <button role="menuitem" className="menu-item" onClick={opened(() => useModel.getState().present({ kind: "editTask", taskId: task.id }))}>
+        <span className="menu-check" />
+        Edit…
+        <Keys of="open-task" />
       </button>
       <button role="menuitem" className="menu-item" onClick={run(() => navigator.clipboard.writeText(`${key}-${task.number}`))}>
         <span className="menu-check" />
         Copy ID
+        <Keys of="copy-id" />
+      </button>
+      {/* The panel opens its form once it shows. */}
+      <button role="menuitem" className="menu-item" onClick={opened(() => window.setTimeout(() => window.dispatchEvent(new Event(ADD_LINK))))}>
+        <span className="menu-check" />
+        Add link…
+        <Keys of="add-link" />
       </button>
       <div className="menu-separator" role="separator" />
       <div className="menu-heading">Move to</div>
@@ -66,10 +103,10 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
         </button>
       ))}
       {done && (
-        <button role="menuitem" className="menu-item" disabled={task.lane_id === done.id} onClick={run(() => markDone(task.id))}>
+        <button role="menuitem" className="menu-item" disabled={task.lane_id === done.id} onClick={run(() => moveTask(task.id, done.id, 0))}>
           <span className="menu-check" />
           Mark done
-          <span className="menu-shortcut">{MOD}Enter</span>
+          <Keys of="mark-done" />
         </button>
       )}
       <div className="menu-separator" role="separator" />
@@ -115,30 +152,31 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
         <button role="menuitem" className="menu-item" onClick={run(() => releaseTask(task))}>
           <span className="menu-check" />
           Release from {task.agent}
+          <Keys of="release-task" />
         </button>
       )}
       {pins.some((pin) => pin.kind === "task" && pin.item_id === task.id) ? (
         <button role="menuitem" className="menu-item" onClick={run(() => unpinItem("task", task.id))}>
           <span className="menu-check" />
           Unpin
+          <Keys of="pin-task" />
         </button>
       ) : (
         <button role="menuitem" className="menu-item" onClick={run(() => pinItem("task", task.id))}>
           <span className="menu-check" />
           Pin to sidebar
+          <Keys of="pin-task" />
         </button>
       )}
-      <button role="menuitem" className="menu-item" onClick={run(() => present({ kind: "editTask", taskId: task.id }))}>
-        <span className="menu-check" />
-        Edit…
-      </button>
       <button role="menuitem" className="menu-item" onClick={run(() => archiveTask(task.id))}>
         <span className="menu-check" />
         Archive
+        <Keys of="archive-task" />
       </button>
-      <button role="menuitem" className="menu-item destructive" onClick={() => deleteTask(task)}>
+      <button role="menuitem" className="menu-item destructive" onClick={run(() => deleteTask(task))}>
         <span className="menu-check" />
         Delete…
+        <Keys of="delete-task" />
       </button>
     </div>
   );

@@ -66,7 +66,8 @@ const SETTINGS: SettingEntry[] = [
   { id: "mcp", pane: "agents", title: "Connect Claude Code", keywords: "mcp server agent copy command wsl" },
 ];
 
-const words = (text: string) =>
+/** The words of a text, in lower case and without accents. */
+export const words = (text: string) =>
   text
     .normalize("NFD")
     .replace(/\p{M}/gu, "")

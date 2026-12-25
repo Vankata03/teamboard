@@ -1,12 +1,20 @@
 import { useState } from "react";
 import { Priority, Task, TaskKind } from "../backend/types";
+import { addDays } from "../dates";
 import { today } from "../display";
 import { MarkdownEditor } from "../editor/MarkdownEditor";
 import { TaskDraft, useModel } from "../model";
 import { Modal } from "./Dialogs";
+import { DueDatePicker } from "./DueDatePicker";
 
 const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
 const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
+const DUE_PRESETS = [
+  { label: "Today", days: 0 },
+  { label: "Tomorrow", days: 1 },
+  { label: "In a week", days: 7 },
+  { label: "In two weeks", days: 14 },
+];
 const title = (word: string) => word[0].toUpperCase() + word.slice(1);
 
 /**
@@ -116,10 +124,10 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
             ))}
           </select>
         </label>
-        <label className="field">
+        <div className="field">
           <span>Due</span>
-          <input type="date" aria-label="Due date" value={draft.dueDate ?? ""} onChange={(event) => change({ dueDate: event.target.value || null })} />
-        </label>
+          <DueDatePicker value={draft.dueDate} onChange={(dueDate) => change({ dueDate })} />
+        </div>
         <label className="field">
           <span>Commit</span>
           <input
@@ -132,15 +140,16 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
         <div className="field">
           <span>Due presets</span>
           <div className="preset-row">
-            <button className="button small" onClick={() => change({ dueDate: today() })}>
-              Today
-            </button>
-            <button className="button small" onClick={() => change({ dueDate: today(new Date(Date.now() + 86_400_000)) })}>
-              Tomorrow
-            </button>
-            <button className="button small" onClick={() => change({ dueDate: today(new Date(Date.now() + 7 * 86_400_000)) })}>
-              In a week
-            </button>
+            {DUE_PRESETS.map(({ label, days }) => (
+              <button key={label} className="button small" onClick={() => change({ dueDate: addDays(today(), days) })}>
+                {label}
+              </button>
+            ))}
+            {draft.dueDate && (
+              <button className="button small" onClick={() => change({ dueDate: null })}>
+                No due date
+              </button>
+            )}
           </div>
         </div>
       </div>
