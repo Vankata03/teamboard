@@ -3634,11 +3634,14 @@ kbd {
 .notices {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  bottom: 0;
+  /* Room for the shadows, which its scrolling would cut off; clicks there go to the page. */
+  padding: 16px 24px;
+  pointer-events: none;
   transform: translateX(-50%);
   z-index: 40;
   width: max-content;
-  max-width: calc(100% - 32px);
+  max-width: 100%;
   max-height: 40%;
   overflow-y: auto;
   display: flex;
@@ -3648,6 +3651,7 @@ kbd {
 }
 
 .notice {
+  pointer-events: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
