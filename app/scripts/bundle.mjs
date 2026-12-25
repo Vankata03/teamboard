@@ -5,6 +5,8 @@
 // Tauri takes a bundled program from `binaries/<name>-<target triple>`, so the command is built and
 // put there first. `tauri.bundle.conf.json` names it, and only this script uses that file: a plain
 // `cargo build` of the workspace would otherwise fail without the prepared binary.
+//
+// OPENBOARD_VERSION=1.2.0 stamps that version on the app and its installers (releases pass the tag's).
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
@@ -28,5 +30,8 @@ const binaries = join(app, "src-tauri", "binaries");
 mkdirSync(binaries, { recursive: true });
 copyFileSync(built, join(binaries, `openboard-${triple}${file}`));
 
+const version = process.env.OPENBOARD_VERSION;
+if (version && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`OPENBOARD_VERSION is ${version}; it needs three numbers, like 1.2.0.`);
+const stamp = version ? ["--config", JSON.stringify({ version })] : [];
 const tauri = join(app, "node_modules", "@tauri-apps", "cli", "tauri.js");
-run(process.execPath, [tauri, "build", "--config", "src-tauri/tauri.bundle.conf.json", ...args], app);
+run(process.execPath, [tauri, "build", "--config", "src-tauri/tauri.bundle.conf.json", ...stamp, ...args], app);

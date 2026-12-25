@@ -94,10 +94,17 @@ async function launch(name, env) {
     page = browser.contexts()[0]?.pages().find((p) => /^(https?|tauri):/.test(p.url())); // not DevTools, nor the blank page before the app's
     if (!page) await sleep(250);
   }
-  // A slow start still shows the web view's blank page here, and leaves it in the middle of the next call.
-  await page.waitForURL(/tauri/, { waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("domcontentloaded");
+  // Listens before the reload below, so it hears a whole start of the page. Tauri's fallback counts
+  // only from the reloaded page on: the reload cuts off requests the first one still had open.
+  let reloaded = false;
+  page.on("console", (message) => {
+    const text = message.text();
+    if (/content security policy/i.test(text) || (reloaded && /IPC custom protocol failed/i.test(text))) blocked.push(`${name}: ${message.text().slice(0, 300)}`);
+  });
   // The web view keeps its storage in the user's profile: start each run from the defaults.
   await page.evaluate(() => localStorage.clear());
+  page.once("framenavigated", () => (reloaded = true));
   await page.reload();
   await page.waitForLoadState("domcontentloaded");
   page.on("console", (message) => {
@@ -125,6 +132,8 @@ const image = { type: "jpeg", quality: 60, scale: "css" };
 
 /** Console errors and warnings of the page under test since the last summary. */
 let problems = [];
+/** What the content security policy refused, over the whole run. */
+const blocked = [];
 
 /** Visible headings, controls and labels, plus element counts. Runs in the page. */
 function describePage() {
@@ -2579,6 +2588,10 @@ else if (settings.title === "slow") {
   });
   await app.stop();
 }
+
+await check("the content security policy blocks nothing the app does", async () => {
+  expect(blocked.length === 0, [...new Set(blocked)].join(" | "));
+});
 
 console.log(failures ? `${failures} check(s) failed; screenshots in ${out}` : `all checks passed; screenshots in ${out}`);
 process.exit(failures ? 1 : 0);

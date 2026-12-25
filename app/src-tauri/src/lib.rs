@@ -8,13 +8,15 @@
 //! `command_set_installed` find the `openboard` command shipped with the app and put it on the
 //! user's PATH (`command.rs`); `app_icon` and `set_app_icon` keep and show the icon picked in
 //! Settings (`icon.rs`); `connector_call` lists, sets up and runs the workspace's connectors
-//! through the core's `ffi::connector_call`.
+//! through the core's `ffi::connector_call`. `ready.rs` tells the packaged-app
+//! check what the page shows.
 
 mod command;
 mod files;
 mod icon;
 mod menu;
 mod open;
+mod ready;
 mod workspaces;
 
 use std::path::{Path, PathBuf};
@@ -184,11 +186,20 @@ fn workspace_open(app: State<'_, App>, id: String) -> Result<Workspace, String> 
 
 /// `{"ok": …}` or `{"error": {"kind", "message"}}`, as `ffi::call` answers.
 #[tauri::command]
-async fn store_call(app: State<'_, App>, method: String, args: Value) -> Result<Value, String> {
+async fn store_call(
+    window: tauri::WebviewWindow,
+    app: State<'_, App>,
+    method: String,
+    args: Value,
+) -> Result<Value, String> {
     let store = app.store()?;
-    tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::call(&store, &method, &args))
+    let answer = tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::call(&store, &method, &args))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if answer.get("ok").is_some() {
+        ready::after_store_call(&window);
+    }
+    Ok(answer)
 }
 
 /// The open workspace's connectors: `ffi::connector_call`, answering as `store_call` does.
