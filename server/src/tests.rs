@@ -21,6 +21,16 @@ struct Running {
     address: SocketAddr,
     stop: Option<oneshot::Sender<()>>,
     served: JoinHandle<std::io::Result<()>>,
+    /// Last, so the databases in it are closed when it goes.
+    _data: Folder,
+}
+
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 impl Running {
@@ -40,7 +50,7 @@ impl Running {
         let served = runtime.spawn(server.serve(listener, async {
             let _ = stopped.await;
         }));
-        Self { runtime: Some(runtime), app, address, stop: Some(stop), served }
+        Self { runtime: Some(runtime), app, address, stop: Some(stop), served, _data: Folder(config.data) }
     }
 
     fn connect(&self) -> TcpStream {
@@ -82,9 +92,6 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.runtime.take().unwrap().shutdown_timeout(Duration::from_secs(5));
-        let data = self.app.data.clone();
-        self.app.open.lock().unwrap().clear();
-        let _ = std::fs::remove_dir_all(data);
     }
 }
 
