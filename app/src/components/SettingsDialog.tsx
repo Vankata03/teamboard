@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { CommandStatus } from "../backend/types";
 import { commandLine, useModel } from "../model";
 import { ACCENTS, Appearance, CommitDestination, ThemeTint } from "../settings";
+import { AppIconPane } from "./AppIconPane";
+import { SurfaceStyleRow } from "./SurfaceStyleRow";
 import { lastPane, matchingSettings, PANES, paneLabel, rememberPane, settingById, SettingEntry, SettingsPane } from "../settingsCatalog";
 import { DisplayChoices } from "./BoardControls";
 import { summary } from "./connectorText";
@@ -180,6 +182,7 @@ function AppearancePane() {
           </select>
         </label>
       </SettingRow>
+      <SurfaceStyleRow id="interfaceStyle" title="Interface style" hint="Glass buttons, menus and panels let the project's theme show through." />
     </>
   );
 }
@@ -346,7 +349,13 @@ export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; r
           <RevealedSetting.Provider value={revealed}>
             {pane === "general" && <GeneralPane />}
             {pane === "appearance" && <AppearancePane />}
-            {pane === "board" && <DisplayChoices swimlanes />}
+            {pane === "icon" && <AppIconPane />}
+            {pane === "board" && (
+              <>
+                <SurfaceStyleRow id="cardStyle" title="Cards" hint="Glass cards let the project's theme show through the board." />
+                <DisplayChoices swimlanes />
+              </>
+            )}
             {pane === "data" && <DataPane />}
             {pane === "connectors" && <ConnectorsPane />}
             {pane === "agents" && <AgentsPane />}

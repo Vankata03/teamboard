@@ -123,6 +123,14 @@ export interface CommandLine {
   setInstalled(on: boolean): Promise<void>;
 }
 
+/** The app's own icon in the taskbar or Dock, picked per device. The browser client has none. */
+export interface AppIcons {
+  /** `default`, or a style and look such as `columns-dark` (`icons/appIcons.ts`). */
+  current(): Promise<string>;
+  /** Shows the icon at once, and on every start from now on. */
+  set(id: string): Promise<void>;
+}
+
 /**
  * Connectors: programs on this computer that tie the open workspace to something else
  * (`CONNECTORS.md`). The desktop app runs them; the browser client has none.
@@ -449,6 +457,15 @@ export class TauriCommandLine implements CommandLine {
   }
   async setInstalled(on: boolean) {
     await command("command_set_installed", { on });
+  }
+}
+
+export class TauriAppIcons implements AppIcons {
+  current() {
+    return command<string>("app_icon", {});
+  }
+  async set(id: string) {
+    await command("set_app_icon", { id });
   }
 }
 

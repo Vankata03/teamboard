@@ -1,7 +1,7 @@
 import { create } from "zustand";
-import { Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
+import { AppIcons, Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriAppIcons, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
 import { CommitDetails, ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
-import { applySettings, loadSettings, saveSettings, Settings } from "./settings";
+import { applySettings, loadSettings, reducedTransparency, saveSettings, Settings } from "./settings";
 import type { SettingsPane } from "./settingsCatalog";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
@@ -245,6 +245,7 @@ export const dataFiles: DataFiles = new TauriDataFiles();
 export const shell: Shell = new TauriShell();
 export const connectors: Connectors = new TauriConnectors();
 export const commandLine: CommandLine = new TauriCommandLine();
+export const appIcons: AppIcons = new TauriAppIcons();
 
 const questionKey = (connector: ConnectorInfo) => [connector.id, connector.question?.title, connector.question?.message].join("\n");
 
@@ -341,6 +342,7 @@ export const useModel = create<State>((set, get) => {
     settings: (() => {
       const settings = loadSettings();
       applySettings(settings);
+      reducedTransparency.addEventListener("change", () => applySettings(get().settings));
       return settings;
     })(),
     display: remembered.display(),

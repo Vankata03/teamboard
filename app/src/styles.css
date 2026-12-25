@@ -2850,3 +2850,115 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* App icon: Settings › Icon, and the mark over setup and the launch failure */
+
+.app-mark {
+  display: block;
+}
+
+.app-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+}
+
+.app-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 4px 8px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: none;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.app-icon:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.app-icon.current {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* Glass (Settings › Appearance › Interface style, Settings › Board › Cards). `applySettings` puts the
+   choice on the root, as `solid` when the system reduces transparency. Everything above is the solid
+   look; `:where` keeps these rules as weak as the ones they stand in for, so states such as
+   .prominent and .current still win.
+
+   Only what floats over other content blurs it (menus, dialogs, a card being dragged). What sits on
+   the window's own smooth gradient looks the same without a blur, and a blur on each of a few hundred
+   cards would make scrolling stutter. */
+
+:where(:root[data-interface="glass"], :root[data-interface="glass"] :is(.scheme-light, .scheme-dark)) {
+  --glass-edge: color-mix(in srgb, var(--text) 13%, transparent);
+  --glass-shine: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.75), rgb(255 255 255 / 0.09));
+}
+
+:where(:root[data-interface="glass"]) :is(.menu-list, .dialog, .palette, .theme-editor) {
+  /* Fainter text gets the contrast back that the see-through surface takes. */
+  --text-3: color-mix(in srgb, var(--text-2) 85%, var(--surface));
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shine), var(--lift);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+}
+
+:where(:root[data-interface="glass"]) .backdrop {
+  background: rgb(0 0 0 / 0.24);
+}
+
+:where(:root[data-interface="glass"]) :is(.button, .tabs, .segmented, select) {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border-color: var(--glass-edge);
+}
+
+:where(:root[data-interface="glass"]) .button:hover {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+/* The list a select opens is the system's and takes its colors from here. */
+:where(:root[data-interface="glass"]) option {
+  background: var(--surface);
+  color: var(--text);
+}
+
+:where(:root[data-interface="glass"]) :is(.summary-card, .module-card, .stat, .project-tile, .connector, .setup-choice) {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shine);
+}
+
+:where(:root[data-interface="glass"]) .panel {
+  --text-3: color-mix(in srgb, var(--text-2) 85%, var(--surface));
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  border-color: var(--glass-edge);
+}
+
+:where(:root[data-interface="glass"]) .lane {
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
+:where(:root[data-interface="glass"]) .board.swimlanes .lane-items {
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+
+:where(:root[data-cards="glass"]) .card:where(:not(.new-task-card)) {
+  border-color: color-mix(in srgb, var(--text) 13%, transparent);
+}
+
+:where(:root[data-cards="glass"]) .card {
+  background: color-mix(in srgb, var(--surface) 48%, transparent);
+  box-shadow: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.75), rgb(255 255 255 / 0.07)), var(--shadow);
+}
+
+:where(:root[data-cards="glass"]) .card.lifted {
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--lift);
+}
