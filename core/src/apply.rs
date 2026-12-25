@@ -359,7 +359,7 @@ fn create(conn: &Connection, line: &Line, summary: &mut Summary) -> Result<(), C
         }
         "link" => {
             let link: ItemLink = from_value(Value::Object(row), "link")?;
-            crate::store::check_new_link(conn, &link)?;
+            crate::store::check_new_link(conn, &link, &crate::scope::Hidden::new())?;
             db::write_item_link(conn, &link)?;
         }
         "outside" => {

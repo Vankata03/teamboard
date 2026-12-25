@@ -36,6 +36,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     add_outside_links,
     add_connector_state,
     ensure_task_agent,
+    add_link_target_project,
 ];
 
 pub(crate) const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
@@ -672,9 +673,15 @@ pub(crate) fn ensure_item_links(conn: &Connection) -> Result<(), CoreError> {
 
 /// Agent columns once more, for stores that reached this schema without them. A store can already
 /// have `agent_claim` from an older layout and still be missing `agent` and `agent_session`.
-fn ensure_task_agent(conn: &Connection) -> Result<(), CoreError> {
+pub(crate) fn ensure_task_agent(conn: &Connection) -> Result<(), CoreError> {
     add_task_agent(conn)?;
     add_task_agent_claim(conn)
+}
+
+/// The project of the item a `links` entry names, so a server can hide the entry with the project.
+/// Entries from before keep an empty one: their text can't say which project had the key then.
+fn add_link_target_project(conn: &Connection) -> Result<(), CoreError> {
+    add_column(conn, "task_change", "target_project", "TEXT NOT NULL DEFAULT ''")
 }
 
 /// What device sync and connectors need to keep every incoming change: the newest clock of each
@@ -747,8 +754,9 @@ pub(crate) fn next_clock(conn: &Connection) -> Result<String, CoreError> {
 pub(crate) fn record_change(conn: &Connection, change: &TaskChange, stamped: bool) -> Result<(), CoreError> {
     let (device, clock) = if stamped { (device_id(conn)?, next_clock(conn)?) } else { Default::default() };
     conn.prepare_cached(
-        "INSERT INTO task_change (task_id, at, field, old_value, new_value, actor, device, clock, outcome)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO task_change (task_id, at, field, old_value, new_value, actor, device, clock, outcome,
+             target_project)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute(params![
         change.task_id,
@@ -759,7 +767,8 @@ pub(crate) fn record_change(conn: &Connection, change: &TaskChange, stamped: boo
         change.actor,
         device,
         clock,
-        change.outcome
+        change.outcome,
+        change.target_project
     ])?;
     Ok(())
 }
@@ -854,7 +863,7 @@ pub(crate) fn delete_change(conn: &Connection, seq: i64) -> Result<(), CoreError
 pub(crate) fn task_changes(conn: &Connection, task_id: Option<&str>) -> Result<Vec<TaskChange>, CoreError> {
     let order = if task_id.is_some() { "DESC" } else { "ASC" };
     let sql = format!(
-        "SELECT task_id, at, field, old_value, new_value, actor, outcome, seq FROM task_change
+        "SELECT task_id, at, field, old_value, new_value, actor, outcome, target_project, seq FROM task_change
          WHERE ?1 IS NULL OR task_id = ?1 ORDER BY at {order}, seq {order}"
     );
     let changes = conn
@@ -868,7 +877,8 @@ pub(crate) fn task_changes(conn: &Connection, task_id: Option<&str>) -> Result<V
                 new_value: row.get(4)?,
                 actor: row.get(5)?,
                 outcome: row.get(6)?,
-                seq: row.get(7)?,
+                target_project: row.get(7)?,
+                seq: row.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()?;

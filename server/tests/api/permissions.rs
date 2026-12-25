@@ -327,6 +327,44 @@ fn links_and_history_do_not_name_hidden_items() {
 }
 
 #[test]
+fn a_blocking_loop_through_a_hidden_item_is_not_named() {
+    let mut team = team();
+    let workspace = team.workspace.clone();
+    let hidden = Items::make(&mut team.owner, &workspace, "Hidden");
+    let open = Items::make(&mut team.owner, &workspace, "Open");
+    let mut member = team.owner.bring(&workspace, "bo", "member");
+    team.grant(&mut member, &hidden.project, json!("none"));
+    let blocks = |source: &Value, target: &Value| json!({ "source_item": source["id"], "kind": "blocks", "target_item": target["id"], "target_ref": null });
+    let seen = member.call(&workspace, "create_item_link", blocks(&open.other, &open.task));
+    assert!(seen.text.contains("blocking cycle"), "{seen:?}");
+    team.owner.call(&workspace, "delete_item_link", json!({ "id": open.link["id"] })).ok();
+    team.owner.call(&workspace, "create_item_link", blocks(&open.task, &hidden.task)).ok();
+    team.owner.call(&workspace, "create_item_link", blocks(&hidden.task, &open.other)).ok();
+    let refused = member.call(&workspace, "create_item_link", blocks(&open.other, &open.task));
+    refused.refused("invalid_input");
+    assert!(!refused.text.contains("cycle"), "{refused:?}");
+}
+
+#[test]
+fn a_hidden_project_stays_hidden_from_somebody_who_leaves_and_returns() {
+    let mut team = team();
+    let workspace = team.workspace.clone();
+    let hidden = Items::make(&mut team.owner, &workspace, "Hidden");
+    let mut member = team.owner.bring(&workspace, "bo", "member");
+    team.grant(&mut member, &hidden.project, json!("none"));
+    let grants = format!("/workspaces/{workspace}/grants");
+    let before = team.owner.get(&grants).ok();
+    let spare = team.owner.invite(&workspace, "member");
+    let user = member.user_id();
+    member.delete(&format!("/workspaces/{workspace}/members/{user}")).ok();
+    assert_eq!(team.owner.get(&grants).ok(), json!([]));
+    member.post("/invites/accept", json!({ "token": spare })).ok();
+    assert_eq!(member.call(&workspace, "projects", json!({ "include_archived": true })).ok(), json!([]));
+    member.call(&workspace, "task", json!({ "id": hidden.task["id"] })).ok().as_null().unwrap();
+    assert_eq!(team.owner.get(&grants).ok(), before);
+}
+
+#[test]
 fn history_names_the_handle_and_no_client_can_change_that() {
     let mut team = team();
     let workspace = team.workspace.clone();

@@ -297,11 +297,17 @@ fn wrong_requests_get_an_answer_in_the_apis_shape() {
     owner.get("/workspaces/nope/members").refused("not_found");
     owner.call(&workspace, "drop_everything", json!({})).refused("bad_call");
     owner.call("..%2F..%2Fx", "projects", json!({ "include_archived": true })).refused("not_found");
+    // What axum itself would refuse in plain text.
+    owner.get(&format!("/workspaces/{workspace}/events")).refused("bad_call");
+    owner.get("/workspaces/%ff/members").refused("bad_call");
+    owner.call(&workspace, "%ff", json!({})).refused("bad_call");
+    owner.get(&format!("/workspaces/{workspace}/export?project=a&project=b")).refused("bad_call");
+    owner.post(&format!("/workspaces/{workspace}/import?mode=merge&mode=merge"), json!({})).refused("bad_call");
 }
 
 #[test]
-fn guessing_a_password_is_limited_per_account() {
-    let server = TestServer::start();
+fn guessing_a_password_is_limited_per_account_and_address() {
+    let server = TestServer::start_with(|config| config.trust_proxy = true);
     let mut owner = server.owner();
     let mut client = server.client();
     for _ in 0..10 {
@@ -317,6 +323,46 @@ fn guessing_a_password_is_limited_per_account() {
     owner.post("/me/password", change).refused("rate_limited");
     // Another account still signs in from the same address.
     client.sign_in("nobody@example.com", PASSWORD).refused("invalid_input");
+    // The account's owner isn't locked out by somebody who guesses elsewhere.
+    client.extra = vec![("X-Forwarded-For".to_string(), "203.0.113.1".to_string())];
+    client.sign_in("ana@example.com", PASSWORD).ok();
+}
+
+#[test]
+fn guessing_a_password_from_many_addresses_is_limited_too() {
+    let server = TestServer::start_with(|config| config.trust_proxy = true);
+    let _owner = server.owner();
+    let from = |address: usize| vec![("X-Forwarded-For".to_string(), format!("203.0.113.{address}"))];
+    std::thread::scope(|scope| {
+        for address in 0..10 {
+            let mut client = server.client();
+            client.extra = from(address);
+            scope.spawn(move || {
+                for _ in 0..10 {
+                    client.sign_in("ana@example.com", "wrong password").refused("invalid_input");
+                }
+            });
+        }
+    });
+    let mut client = server.client();
+    client.extra = from(10);
+    client.sign_in("ana@example.com", PASSWORD).refused("rate_limited");
+}
+
+#[test]
+fn attempts_on_a_locked_account_do_not_use_up_the_address() {
+    let server = TestServer::start();
+    let mut owner = server.owner();
+    let workspace = owner.workspace();
+    owner.bring(&workspace, "bo", "member");
+    let mut client = server.client();
+    for _ in 0..10 {
+        client.sign_in("ana@example.com", "wrong password").refused("invalid_input");
+    }
+    for _ in 0..60 {
+        client.sign_in("ana@example.com", "wrong password").refused("rate_limited");
+    }
+    client.sign_in("bo@example.com", PASSWORD).ok();
 }
 
 #[test]

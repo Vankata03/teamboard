@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use openboard_core::ProjectStore;
 use openboard_server::commands;
 use serde_json::{Value, json};
@@ -54,6 +56,110 @@ fn a_workspace_exports_and_imports_after_a_backup() {
     let one = member.get(&format!("/workspaces/{second}/export?project={}", id(&items.project)));
     assert_eq!(one.header("content-disposition"), Some("attachment; filename=\"OpenBoard-WEB.json\""));
     assert_eq!(one.json()["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_import_leaves_the_backups_alone() {
+    let server = TestServer::start();
+    let mut owner = server.owner();
+    let workspace = owner.workspace();
+    let export = owner.get(&format!("/workspaces/{workspace}/export")).text;
+    let folder = server.workspace_file(&workspace).with_file_name("Backups");
+    let backups = || {
+        let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    for _ in 0..10 {
+        import(&mut owner, &workspace, "?mode=merge", &export).ok();
+    }
+    let good = backups();
+    assert_eq!(good.len(), 10);
+    for _ in 0..3 {
+        import(&mut owner, &workspace, "?mode=merge", "{}").refused("import");
+    }
+    assert_eq!(backups(), good);
+    import(&mut owner, &workspace, "?mode=merge", &export).ok();
+    assert_eq!(backups()[..9], good[1..]);
+    assert_eq!(backups().len(), 10);
+}
+
+#[test]
+fn refusals_carry_the_revision_for_members_only() {
+    let server = TestServer::start();
+    let mut owner = server.owner();
+    let workspace = owner.workspace();
+    let projects = json!({ "include_archived": true });
+    let header = "x-openboard-revision";
+    let expected = owner.call(&workspace, "projects", projects).header(header).unwrap().to_string();
+    let json = [("Content-Type", "application/json")];
+    let call = format!("/api/v1/workspaces/{workspace}/call/projects");
+    let mut member = owner.bring(&workspace, "bo", "member");
+    let expected: u64 = expected.parse().unwrap();
+    let mut early = vec![
+        owner.send("POST", &call, &json, "{"),
+        import(&mut owner, &workspace, "", "{}"),
+        import(&mut owner, &workspace, "?mode=merge&mode=merge", "{}"),
+        owner.send("POST", &format!("/api/v1/workspaces/{workspace}/import?mode=merge"), &json, "\u{0}"),
+        import(&mut member, &workspace, "?mode=merge", "{}"),
+    ];
+    early.push(owner.send("POST", &call, &json, &"x".repeat(2 * 1024 * 1024 + 1)));
+    for reply in early {
+        assert_ne!(reply.kind(), "ok");
+        let revision: u64 = reply.header(header).unwrap_or_else(|| panic!("no revision: {reply:?}")).parse().unwrap();
+        assert!(revision >= expected);
+    }
+    let second = id(&owner.post("/workspaces", json!({ "name": "Second" })).ok()).to_string();
+    let path = format!("/api/v1/workspaces/{second}/call/projects");
+    for reply in [
+        member.send("POST", &path, &json, "{"),
+        import(&mut member, &second, "", "{}"),
+        server.client().send("POST", &call, &json, "{"),
+    ] {
+        assert_ne!(reply.kind(), "ok");
+        assert_eq!(reply.header(header), None, "{reply:?}");
+    }
+}
+
+/// The harness gives the server 8 threads for blocking work.
+#[test]
+fn a_busy_workspace_does_not_hold_up_another() {
+    let server = TestServer::start();
+    let mut owner = server.owner();
+    let busy = owner.workspace();
+    let free = id(&owner.post("/workspaces", json!({ "name": "Free" })).ok()).to_string();
+    let list = json!({ "include_archived": true });
+    for workspace in [&busy, &free] {
+        owner.call(workspace, "projects", list.clone()).ok();
+    }
+    // A write waits up to 5 seconds for this lock, and has the workspace meanwhile.
+    let file = rusqlite::Connection::open(server.workspace_file(&busy)).unwrap();
+    file.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let mut writer = owner.clone();
+        let writing = {
+            let busy = busy.clone();
+            scope.spawn(move || writer.call(&busy, "create_project", json!({ "name": "Late" })))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let waiting: Vec<_> = (0..40)
+            .map(|_| {
+                let (mut reader, busy, list) = (owner.clone(), busy.clone(), list.clone());
+                scope.spawn(move || reader.call(&busy, "projects", list))
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!writing.is_finished(), "the workspace isn't busy");
+        let start = Instant::now();
+        owner.call(&free, "projects", list.clone()).ok();
+        owner.get("/me").ok();
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        file.execute_batch("ROLLBACK").unwrap();
+        writing.join().unwrap().ok();
+        for reader in waiting {
+            assert_eq!(reader.join().unwrap().ok().as_array().unwrap().len(), 1);
+        }
+    });
 }
 
 #[test]

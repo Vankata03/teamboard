@@ -3,16 +3,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::body::Bytes;
+use axum::extract::State;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::App;
-use crate::api::Caller;
+use crate::api::{Caller, Path};
 use crate::error::ApiError;
+use crate::serving::Connection;
 
 const PING: Duration = Duration::from_secs(30);
 /// How often a socket checks its session and membership without being told: for an expiry, and for
@@ -33,9 +36,15 @@ pub(crate) async fn events(
     State(app): State<Arc<App>>,
     Path(workspace_id): Path<String>,
     caller: Result<Caller, ApiError>,
-    upgrade: WebSocketUpgrade,
+    connection: Option<Extension<Connection>>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    let Ok(upgrade) = upgrade else {
+        return ApiError::bad_call("Open this address as a WebSocket.").into_response();
+    };
     upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(async move |mut socket| {
+        // The socket goes on counting as one of the server's connections.
+        let _connection = connection;
         let code = match caller {
             Ok(caller) => follow(&app, &mut socket, caller.session, workspace_id).await,
             Err(_) => Some(SIGNED_OUT),
@@ -67,14 +76,11 @@ async fn follow(app: &Arc<App>, socket: &mut WebSocket, session: String, workspa
     if let Some(code) = refused().await {
         return Some(code);
     }
-    let id = workspace_id.clone();
-    let opened = app.blocking(move |app| app.workspace(&id)).await;
-    let Ok(workspace) = opened else { return Some(GOING_AWAY) };
+    let Ok(workspace) = app.workspace(&workspace_id).await else { return Some(GOING_AWAY) };
     // Follow first, then look for changes made while nobody did: the revision sent is up to date.
     let mut revisions = workspace.follow();
     workspace.poll();
-    let current = workspace.clone();
-    let _ = app.blocking(move |_| current.lock().map(drop)).await;
+    workspace.look().await;
     revisions.mark_changed();
 
     let start = Instant::now();

@@ -1,12 +1,15 @@
 //! The HTTP API (`docs/architecture/SERVER-API.md`): what each request takes and answers.
 
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -24,29 +27,27 @@ use crate::accounts::{
 };
 use crate::error::ApiError;
 use crate::limits::{
-    INVITE_ACCOUNT, INVITE_ADDRESS, PASSWORD_ACCOUNT, Rule, SETUP_ADDRESS, SIGN_IN_ADDRESS, address_key,
+    INVITE_ACCOUNT, INVITE_ADDRESS, PASSWORD_ACCOUNT, PASSWORD_PAIR, Rule, SETUP_ADDRESS, SIGN_IN_ADDRESS, address_key,
 };
 use crate::secrets::{check_new_password, hash_password, new_token, password_matches, token_hash};
 use crate::workspace::Workspace;
-use crate::{App, calls, commands, live, web};
+use crate::{App, calls, commands, live, slot, web};
 
 pub(crate) const ROOT: &str = "/api/v1";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_IMPORT: usize = 256 * 1024 * 1024;
-/// How long an import's file may take to arrive; until then no other import starts.
-const IMPORT_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long an import whose file has arrived waits for another workspace's to end.
+const IMPORT_WAIT: Duration = Duration::from_secs(2 * 60);
 const COOKIE: &str = "openboard_session";
 const REVISION: HeaderName = HeaderName::from_static("x-openboard-revision");
 /// Copies of a workspace file kept from before imports; older ones go.
 const KEPT_BACKUPS: usize = 10;
-/// How long a sign-in waits for its turn to hash before the server says it's busy.
-const HASH_WAIT: Duration = Duration::from_secs(10);
 
 type Shared = State<Arc<App>>;
 type Answer = Result<Response, ApiError>;
-type Body = Result<Bytes, BytesRejection>;
 
 pub(crate) fn router(app: Arc<App>) -> Router {
+    let revised = || from_fn_with_state(app.clone(), with_revision);
     let api = Router::new()
         .route("/health", get(async || ok(json!({ "status": "ok" }))))
         .route("/server", get(server))
@@ -62,9 +63,9 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/workspaces/{id}/grants/{user_id}/{project_id}", put(set_grant))
         .route("/workspaces/{id}/invites", get(invites).post(create_invite))
         .route("/workspaces/{id}/invites/{invite_id}", delete(delete_invite))
-        .route("/workspaces/{id}/call/{method}", post(call))
+        .route("/workspaces/{id}/call/{method}", post(call).layer(revised()))
         .route("/workspaces/{id}/export", get(export))
-        .route("/workspaces/{id}/import", post(import).layer(DefaultBodyLimit::max(MAX_IMPORT)))
+        .route("/workspaces/{id}/import", post(import).layer(DefaultBodyLimit::max(MAX_IMPORT)).layer(revised()))
         .route("/workspaces/{id}/events", get(live::events))
         .route("/invites/look", post(look_at_invite))
         .route("/invites/accept", post(accept_invite))
@@ -106,6 +107,52 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
         parts.extensions.get::<Caller>().cloned().ok_or_else(ApiError::signed_out)
+    }
+}
+
+/// The parts of a request's path. axum refuses one it can't read in plain text; this answers like the
+/// rest of the API. `Query` too.
+pub(crate) struct Path<T>(pub T);
+
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Path<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let path = axum::extract::Path::from_request_parts(parts, state).await;
+        path.map(|axum::extract::Path(path)| Self(path)).map_err(|_| ApiError::bad_call("The request's path is wrong."))
+    }
+}
+
+struct Query<T>(T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Query<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let query = axum::extract::Query::from_request_parts(parts, state).await;
+        query
+            .map(|axum::extract::Query(query)| Self(query))
+            .map_err(|_| ApiError::bad_call("What follows the ? in the request's address is wrong."))
+    }
+}
+
+/// A request's body, or why it didn't arrive; the handler decides when that matters.
+struct Body(Result<Bytes, ApiError>);
+
+impl FromRequest<Arc<App>> for Body {
+    type Rejection = Infallible;
+
+    async fn from_request(request: Request, app: &Arc<App>) -> Result<Self, Infallible> {
+        Ok(Self(arriving(request, app.bounds.body).await))
+    }
+}
+
+async fn arriving(request: Request, wait: Duration) -> Result<Bytes, ApiError> {
+    match tokio::time::timeout(wait, Bytes::from_request(request, &())).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(rejection)) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::too_large()),
+        Ok(Err(_)) => Err(ApiError::bad_call("The request's body didn't arrive whole.")),
+        Err(_) => Err(ApiError::bad_call("The request's body took too long to arrive.")),
     }
 }
 
@@ -219,34 +266,51 @@ fn signed_in(app: &App, me: impl Serialize, token: &str) -> Answer {
     Ok(response)
 }
 
-fn bytes(body: Body) -> Result<Bytes, ApiError> {
-    body.map_err(|rejection| match rejection.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large(),
-        _ => ApiError::bad_call("The request's body didn't arrive whole."),
-    })
-}
-
 /// The body as `T`; an empty one counts as `{}`.
 fn read<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
-    let bytes = bytes(body)?;
+    let bytes = body.0?;
     let bytes: &[u8] = if bytes.is_empty() { b"{}" } else { &bytes };
     serde_json::from_slice(bytes).map_err(|error| ApiError::bad_call(format!("The request's body is wrong: {error}.")))
 }
 
-/// Counts attempts against each rule and key, refusing when one is used up.
-fn limited(app: &App, rules: &[(&Rule, &str)]) -> Result<(), ApiError> {
-    rules.iter().try_for_each(|(rule, key)| app.limits.take(rule, key))
+/// Failed passwords count together for sign-in and for changing one: a stolen session gets no extra
+/// guesses.
+struct PasswordAttempt {
+    account: String,
+    pair: String,
+}
+
+impl PasswordAttempt {
+    fn new(email: &str, address: &str) -> Self {
+        // The hash bounds what a made-up email takes in memory.
+        let account = token_hash(email);
+        Self { pair: format!("{account} {address}"), account }
+    }
+
+    fn rules(&self) -> [(&Rule, &str); 2] {
+        [(&PASSWORD_PAIR, &self.pair), (&PASSWORD_ACCOUNT, &self.account)]
+    }
+
+    /// The password was right. Failures from other addresses still count, or whoever makes them would
+    /// start afresh each time the account's owner signs in.
+    fn succeeded(&self, app: &App) {
+        app.limits.refund(&PASSWORD_ACCOUNT, &self.account);
+        app.limits.clear(&PASSWORD_PAIR, &self.pair);
+    }
 }
 
 impl App {
     /// Hashes or checks a password when it's this request's turn.
-    async fn hashing<T: Send + 'static>(
+    pub(crate) async fn hashing<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        let turn = tokio::time::timeout(HASH_WAIT, self.hashing.acquire()).await;
-        let _turn = turn.map_err(|_| ApiError::rate_limited(HASH_WAIT.as_secs()))?.map_err(ApiError::internal)?;
-        self.blocking(move |_| work()).await
+        let turn = slot(&self.hashing, self.bounds.turn).await?;
+        self.blocking(move |_| {
+            let _turn = turn;
+            work()
+        })
+        .await
     }
 
     async fn new_user(self: &Arc<Self>, account: AccountBody) -> Result<NewUser, ApiError> {
@@ -284,7 +348,7 @@ struct SetupBody {
 
 async fn set_up(State(app): Shared, Extension(Address(address)): Extension<Address>, body: Body) -> Answer {
     let SetupBody { code, workspace, account } = read(body)?;
-    limited(&app, &[(&SETUP_ADDRESS, &address)])?;
+    app.limits.take(&SETUP_ADDRESS, &address)?;
     let needed = app.blocking(|app| app.accounts.setup_needed()).await?;
     let Some(expected) = app.setup_code.as_ref().filter(|_| needed) else { return Err(setup_done()) };
     if token_hash(code.trim()) != *expected {
@@ -314,9 +378,9 @@ async fn sign_in(
 ) -> Answer {
     let SignInBody { email, password } = read(body)?;
     let email = normalized_email(&email);
-    // The hash bounds what a made-up email takes in memory.
-    let account = token_hash(&email);
-    limited(&app, &[(&SIGN_IN_ADDRESS, &address), (&PASSWORD_ACCOUNT, &account)])?;
+    let attempt = PasswordAttempt::new(&email, &address);
+    let [pair, account] = attempt.rules();
+    app.limits.take_all(&[(&SIGN_IN_ADDRESS, &address), pair, account])?;
     let stored = app.blocking(move |app| app.accounts.password_of(&email)).await?;
     let checked = stored.clone();
     let matches =
@@ -327,20 +391,27 @@ async fn sign_in(
     let session = token_hash(&token);
     let old = old.ok().map(|caller| caller.session);
     let me = app
-        .blocking(move |app| app.accounts.sign_in(&user_id, &hash, &session, old.as_deref()))
+        .blocking(move |app| {
+            let me = app.accounts.sign_in(&user_id, &hash, &session, old.as_deref())?;
+            app.access_changed();
+            Ok(me)
+        })
         .await?
         .ok_or_else(wrong)?;
     app.limits.refund(&SIGN_IN_ADDRESS, &address);
-    app.limits.clear(&PASSWORD_ACCOUNT, &account);
-    app.access_changed();
+    attempt.succeeded(&app);
     signed_in(&app, me, &token)
 }
 
 async fn sign_out(State(app): Shared, caller: Result<Caller, ApiError>) -> Answer {
     // Signing out twice is fine: the browser forgets the cookie either way.
     if let Ok(caller) = caller {
-        app.blocking(move |app| app.accounts.sign_out(&caller.session)).await?;
-        app.access_changed();
+        app.blocking(move |app| {
+            app.accounts.sign_out(&caller.session)?;
+            app.access_changed();
+            Ok(())
+        })
+        .await?;
     }
     let mut response = ok(Value::Null);
     response.headers_mut().insert(header::SET_COOKIE, cookie(&app, "", 0)?);
@@ -367,13 +438,17 @@ struct PasswordBody {
     password: String,
 }
 
-async fn change_password(State(app): Shared, caller: Caller, body: Body) -> Answer {
+async fn change_password(
+    State(app): Shared,
+    Extension(Address(address)): Extension<Address>,
+    caller: Caller,
+    body: Body,
+) -> Answer {
     let PasswordBody { current, password } = read(body)?;
     check_new_password(&password)?;
     let email = caller.user.email.clone();
-    // The same count as for signing in: a stolen session gets no extra guesses.
-    let account = token_hash(&email);
-    limited(&app, &[(&PASSWORD_ACCOUNT, &account)])?;
+    let attempt = PasswordAttempt::new(&email, &address);
+    app.limits.take_all(&attempt.rules())?;
     let stored = app.blocking(move |app| app.accounts.password_of(&email)).await?;
     let hash = stored.map(|(_, hash)| hash);
     let checked = hash.clone();
@@ -382,14 +457,16 @@ async fn change_password(State(app): Shared, caller: Caller, body: Body) -> Answ
     if !matches {
         return Err(wrong());
     }
-    app.limits.clear(&PASSWORD_ACCOUNT, &account);
+    attempt.succeeded(&app);
     let new_hash = app.hashing(move || hash_password(&password)).await?;
     let changed = app
         .blocking(move |app| {
-            app.accounts.set_password(&caller.user.id, hash.as_deref(), &new_hash, Some(&caller.session))
+            let changed =
+                app.accounts.set_password(&caller.user.id, hash.as_deref(), &new_hash, Some(&caller.session))?;
+            app.access_changed();
+            Ok(changed)
         })
         .await?;
-    app.access_changed();
     if changed { Ok(ok(Value::Null)) } else { Err(wrong()) }
 }
 
@@ -440,18 +517,14 @@ impl App {
         id: String,
         change: impl FnOnce(&App, &str, &str) -> Result<T, ApiError> + Send + 'static,
     ) -> Answer {
-        let answer = self
-            .blocking(move |app| {
-                let changed = app.in_workspace(&caller.session, &id, |held, _| {
-                    let answer = change(app, &caller.session, &id)?;
-                    held.bump();
-                    Ok(answer)
-                });
-                changed.0
-            })
-            .await?;
-        self.access_changed();
-        Ok(ok(answer))
+        let (session, workspace) = (caller.session.clone(), id.clone());
+        let changing = self.in_workspace(&session, &workspace, move |app, held, _| {
+            let answer = change(app, &caller.session, &id)?;
+            held.bump();
+            app.access_changed();
+            Ok(answer)
+        });
+        changing.await.0.map(ok)
     }
 }
 
@@ -476,20 +549,16 @@ async fn remove_member(State(app): Shared, Path((id, user_id)): Path<(String, St
 }
 
 async fn grants(State(app): Shared, Path(id): Path<String>, caller: Caller) -> Answer {
-    let grants = app
-        .blocking(move |app| {
-            let (grants, _) = app.in_workspace(&caller.session, &id, |held, _| {
-                let mut grants = app.accounts.grants(&caller.session, &id)?;
-                // A deleted project's grants stay, in case an import brings it back, but there's
-                // nothing to show for them.
-                let projects = held.store().projects(true)?;
-                grants.retain(|grant| projects.iter().any(|project| project.id == grant.project_id));
-                Ok(grants)
-            });
-            grants
-        })
-        .await?;
-    Ok(ok(grants))
+    let (session, workspace) = (caller.session.clone(), id.clone());
+    let reading = app.in_workspace(&session, &workspace, move |app, held, _| {
+        let mut grants = app.accounts.grants(&caller.session, &id)?;
+        // A deleted project's grants stay, in case an import brings it back, but there's nothing to
+        // show for them.
+        let projects = held.store().projects(true)?;
+        grants.retain(|grant| projects.iter().any(|project| project.id == grant.project_id));
+        Ok(grants)
+    });
+    reading.await.0.map(ok)
 }
 
 #[derive(Deserialize)]
@@ -507,20 +576,17 @@ async fn set_grant(
     let GrantBody { role } = read(body)?;
     let role: Option<ProjectRole> = serde_json::from_value(role)
         .map_err(|_| ApiError::bad_call("A grant's role is member, viewer, none, or null."))?;
-    app.blocking(move |app| {
-        let (done, _) = app.in_workspace(&caller.session, &id, |held, access| {
-            access.require(Role::Admin)?;
-            if role.is_some() {
-                calls::check_item(held.store(), access, ItemKind::Project, &project_id, Role::Admin)?;
-            }
-            app.accounts.set_grant(&caller.session, &id, &user_id, &project_id, role)?;
-            held.bump();
-            Ok(())
-        });
-        done
-    })
-    .await
-    .map(ok)
+    let (session, workspace) = (caller.session.clone(), id.clone());
+    let granting = app.in_workspace(&session, &workspace, move |app, held, access| {
+        access.require(Role::Admin)?;
+        if role.is_some() {
+            calls::check_item(held.store(), access, ItemKind::Project, &project_id, Role::Admin)?;
+        }
+        app.accounts.set_grant(&caller.session, &id, &user_id, &project_id, role)?;
+        held.bump();
+        Ok(())
+    });
+    granting.await.0.map(ok)
 }
 
 async fn invites(State(app): Shared, Path(id): Path<String>, caller: Caller) -> Answer {
@@ -558,14 +624,12 @@ impl App {
     async fn trying_invite<T: Send + 'static>(
         self: &Arc<Self>,
         rules: &[(&Rule, &str)],
-        work: impl FnOnce(&App) -> Result<T, ApiError> + Send + 'static,
+        work: impl FnOnce(&Arc<App>) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        limited(self, rules)?;
+        self.limits.take_all(rules)?;
         let answer = self.blocking(work).await;
         if !matches!(&answer, Err(error) if error.kind == "not_found") {
-            for (rule, key) in rules {
-                self.limits.refund(rule, key);
-            }
+            self.limits.refund_all(rules);
         }
         answer
     }
@@ -585,7 +649,14 @@ async fn accept_invite(
     let TokenBody { token } = read(body)?;
     let rules = [(&INVITE_ADDRESS, address.as_str()), (&INVITE_ACCOUNT, caller.user.id.as_str())];
     let session = caller.session.clone();
-    app.trying_invite(&rules, move |app| app.accounts.accept_invite(&session, &token)).await.map(ok)
+    let accepting = app.trying_invite(&rules, move |app| {
+        let (me, joined) = app.accounts.accept_invite(&session, &token)?;
+        if let Some(workspace) = joined {
+            app.joined(&workspace);
+        }
+        Ok(me)
+    });
+    accepting.await.map(ok)
 }
 
 #[derive(Deserialize)]
@@ -605,14 +676,39 @@ async fn join(State(app): Shared, Extension(Address(address)): Extension<Address
     let user = app.new_user(account).await?;
     let token = new_token()?;
     let session = token_hash(&token);
-    let me = app.trying_invite(&rules, move |app| app.accounts.join(&invite, &user, &session)).await?;
+    let joining = app.trying_invite(&rules, move |app| {
+        let (me, workspace) = app.accounts.join(&invite, &user, &session)?;
+        app.joined(&workspace);
+        Ok(me)
+    });
+    let me = joining.await?;
     signed_in(&app, me, &token)
 }
 
 // The workspace's data
 
+/// Goes around the requests whose answers carry the workspace's revision. One that got to the workspace
+/// has the revision it ended at; this adds the current one to those refused before that.
+async fn with_revision(
+    State(app): Shared,
+    path: Result<Path<HashMap<String, String>>, ApiError>,
+    caller: Result<Caller, ApiError>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    if !response.headers().contains_key(REVISION)
+        && let (Ok(Path(path)), Ok(caller)) = (path, caller)
+        && let Some(id) = path.get("id")
+        && let Some(revision) = app.revision(&caller.session, id).await
+    {
+        response.headers_mut().insert(REVISION, HeaderValue::from(revision));
+    }
+    response
+}
+
 /// An answer, or a refusal, with the workspace's revision.
-fn with_revision((answer, revision): (Result<Value, ApiError>, Option<u64>)) -> Response {
+fn at_revision((answer, revision): (Result<Value, ApiError>, Option<u64>)) -> Response {
     let mut response = answer.map(ok).into_response();
     if let Some(revision) = revision {
         response.headers_mut().insert(REVISION, HeaderValue::from(revision));
@@ -622,12 +718,9 @@ fn with_revision((answer, revision): (Result<Value, ApiError>, Option<u64>)) -> 
 
 async fn call(State(app): Shared, Path((id, method)): Path<(String, String)>, caller: Caller, body: Body) -> Answer {
     let arguments: Value = read(body)?;
-    let answer = app
-        .blocking(move |app| {
-            Ok(app.in_workspace(&caller.session, &id, |held, access| calls::run(held, access, &method, &arguments)))
-        })
-        .await?;
-    Ok(with_revision(answer))
+    let calling =
+        app.in_workspace(&caller.session, &id, move |_, held, access| calls::run(held, access, &method, &arguments));
+    Ok(at_revision(calling.await))
 }
 
 #[derive(Deserialize)]
@@ -641,22 +734,18 @@ async fn export(
     Query(ExportQuery { project }): Query<ExportQuery>,
     caller: Caller,
 ) -> Answer {
-    let (file, name) = app
-        .blocking(move |app| {
-            let (exported, _) = app.in_workspace(&caller.session, &id, |held, access| {
-                let store = held.store();
-                let Some(project) = project else {
-                    access.require(Role::Admin)?;
-                    return Ok((store.export_json()?, "OpenBoard".to_string()));
-                };
-                calls::check_item(store, access, ItemKind::Project, &project, Role::Viewer)?;
-                let key = store.projects(true)?.into_iter().find(|other| other.id == project).map(|found| found.key);
-                let file = store.export_project_json_hiding(project, &access.hidden())?;
-                Ok((file, format!("OpenBoard-{}", key.unwrap_or_default())))
-            });
-            exported
-        })
-        .await?;
+    let exporting = app.in_workspace(&caller.session, &id, |_, held, access| {
+        let store = held.store();
+        let Some(project) = project else {
+            access.require(Role::Admin)?;
+            return Ok((store.export_json()?, "OpenBoard".to_string()));
+        };
+        calls::check_item(store, access, ItemKind::Project, &project, Role::Viewer)?;
+        let key = store.projects(true)?.into_iter().find(|other| other.id == project).map(|found| found.key);
+        let file = store.export_project_json_hiding(project, &access.hidden())?;
+        Ok((file, format!("OpenBoard-{}", key.unwrap_or_default())))
+    });
+    let (file, name) = exporting.await.0?;
     // A key is letters and digits, but an old store may hold anything.
     let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let headers = [
@@ -686,39 +775,64 @@ async fn import(
     // Before the file is read, which may be large.
     let (session, checked) = (caller.session.clone(), id.clone());
     app.blocking(move |app| app.accounts.access(&session, &checked)?.require(Role::Admin)).await?;
-    let _turn = app.importing.acquire().await.map_err(ApiError::internal)?;
-    let arriving = tokio::time::timeout(IMPORT_WAIT, Bytes::from_request(request, &())).await;
-    let file = bytes(arriving.map_err(|_| ApiError::bad_call("The file took too long to arrive."))?)?;
-    let answer = app
-        .blocking(move |app| {
-            let json =
-                String::from_utf8(file.into()).map_err(|_| ApiError::bad_call("An export file is text in UTF-8."))?;
-            Ok(app.in_workspace(&caller.session, &id, |held, access| {
-                access.require(Role::Admin)?;
-                back_up(&*app.workspace(&id)?)?;
-                held.store().set_actor(access.handle.as_str());
-                Ok(json!(held.changing(|store| store.import_json(json, mode))?))
-            }))
-        })
-        .await?;
-    Ok(with_revision(answer))
+    let workspace = app.workspace(&id).await?;
+    // A file that never ends keeps only its own workspace from importing.
+    let uploading = slot(&workspace.importing, app.bounds.turn).await?;
+    let file = arriving(request, app.bounds.file).await?;
+    let json = String::from_utf8(file.into()).map_err(|_| ApiError::bad_call("An export file is text in UTF-8."))?;
+    let importing = slot(&app.importing, IMPORT_WAIT).await?;
+    let answer = app.in_workspace(&caller.session, &id, move |_, held, access| {
+        let _slots = (uploading, importing);
+        access.require(Role::Admin)?;
+        let copy = back_up(held.path())?;
+        held.store().set_actor(access.handle.as_str());
+        match held.changing(|store| store.import_json(json, mode)) {
+            Ok(summary) => {
+                drop_old_backups(&copy);
+                Ok(json!(summary))
+            }
+            Err(error) => {
+                // Nothing changed, so the copy is of no use, and must not push out one that is.
+                remove_backup(&copy);
+                Err(error.into())
+            }
+        }
+    });
+    Ok(at_revision(answer.await))
 }
 
-/// Copies the workspace's file into `Backups` beside it, and drops the oldest copies.
-fn back_up(workspace: &Workspace) -> Result<(), ApiError> {
-    let folder = workspace.path.with_file_name("Backups");
-    let prefix = "before-import-";
-    let copy = folder.join(format!("{prefix}{}.sqlite", now_millis()));
-    commands::copy_database(&workspace.path, &copy).map_err(ApiError::storage)?;
-    let mut copies: Vec<_> = std::fs::read_dir(&folder)?
+const BACKUP_PREFIX: &str = "before-import-";
+
+/// Copies the workspace's file into `Backups` beside it. Answers the copy.
+fn back_up(workspace: &FilePath) -> Result<PathBuf, ApiError> {
+    let copy = workspace.with_file_name("Backups").join(format!("{BACKUP_PREFIX}{}.sqlite", now_millis()));
+    commands::copy_database(workspace, &copy).map_err(|error| {
+        remove_backup(&copy);
+        ApiError::storage(error)
+    })?;
+    Ok(copy)
+}
+
+/// Keeps the newest copies, `newest` among them. The import is done by now, so what goes wrong here is
+/// only logged.
+fn drop_old_backups(newest: &FilePath) {
+    let Some(entries) = newest.parent().and_then(|folder| std::fs::read_dir(folder).ok()) else { return };
+    let mut copies: Vec<_> = entries
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(BACKUP_PREFIX))
         .map(|entry| entry.path())
         .collect();
     // Milliseconds have the same number of digits for the next centuries, so names sort by time.
     copies.sort();
     for old in copies.iter().rev().skip(KEPT_BACKUPS) {
-        std::fs::remove_file(old)?;
+        remove_backup(old);
     }
-    Ok(())
+}
+
+fn remove_backup(copy: &FilePath) {
+    if let Err(error) = std::fs::remove_file(copy)
+        && error.kind() != ErrorKind::NotFound
+    {
+        crate::log(format_args!("can't remove {}: {error}", copy.display()));
+    }
 }

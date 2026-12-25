@@ -17,6 +17,9 @@ path = "src/main.rs"
 [dependencies]
 openboard-core = { path = "../core" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+# What axum serves with, used directly: its own `serve` has no timeouts and no cap on connections.
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # The same version as the core's, which decides how SQLite is linked on each platform.
 rusqlite = "0.43"
