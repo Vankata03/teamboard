@@ -91,7 +91,7 @@ async function launch(name, env) {
   if (!browser) throw new Error("the app's web view never opened its debugging port");
   let page;
   for (let attempt = 0; attempt < 40 && !page; attempt++) {
-    page = browser.contexts()[0]?.pages().find((p) => !p.url().startsWith("devtools"));
+    page = browser.contexts()[0]?.pages().find((p) => /^(https?|tauri):/.test(p.url())); // not DevTools, nor the blank page before the app's
     if (!page) await sleep(250);
   }
   await page.waitForLoadState("domcontentloaded");
@@ -108,6 +108,7 @@ async function launch(name, env) {
   current = page;
   return {
     page,
+    pid: child.pid,
     stop: async () => {
       await browser.close().catch(() => {});
       child.kill();
@@ -182,6 +183,7 @@ async function shoot(page, name) {
   const appdata = join(out, "setup", "appdata", "OpenBoard");
   await check("setup shows on a fresh machine", async () => {
     await page.getByText("Welcome to OpenBoard").waitFor({ timeout: 10000 });
+    expect(await page.locator(".app-mark").evaluate((image) => image.decode().then(() => image.naturalWidth > 0)), "the app's mark didn't load");
     await shoot(page, "setup");
   });
   await check("Just me creates a local workspace on the default store", async () => {
@@ -965,6 +967,47 @@ async function shoot(page, name) {
     await settings.getByRole("button", { name: "Done" }).click();
   });
 
+  await check("Settings turn the interface and the cards glass or solid, and less transparency wins", async () => {
+    await page.keyboard.press("Escape");
+    // The system's Reduce transparency setting, which the machine running this may have on.
+    const cdp = await page.context().newCDPSession(page);
+    const reduce = (value) => cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value }] });
+    /** Whether the element's background lets what is behind it through. */
+    const clear = (query) =>
+      page.locator(query).first().evaluate((element) => {
+        const context = document.createElement("canvas").getContext("2d");
+        context.fillStyle = getComputedStyle(element).backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+        return context.getImageData(0, 0, 1, 1).data[3] < 255;
+      });
+    const looks = async () => `${await clear(".dialog")} ${await clear(".lane")} ${await clear(".card")}`;
+    try {
+      await reduce("no-preference");
+      const settings = await openSettings("Appearance");
+      const pick = (group, name) => settings.getByRole("radiogroup", { name: group }).getByRole("radio", { name }).click();
+      const open = (pane) => settings.getByRole("navigation").getByRole("button", { name: pane, exact: true }).click();
+      expect((await looks()) === "true true true", `glass by default (dialog, lane, card): ${await looks()}`);
+      await pick("Interface style", "Solid");
+      expect((await looks()) === "false false true", `solid interface: ${await looks()}`);
+      await shoot(page, "settings-solid");
+      await open("Board");
+      await pick("Cards", "Solid");
+      expect((await looks()) === "false false false", `solid cards: ${await looks()}`);
+      await pick("Cards", "Glass");
+      await open("Appearance");
+      await pick("Interface style", "Glass");
+      await reduce("reduce");
+      await settings.getByText("your system is set to reduce transparency").waitFor();
+      expect((await looks()) === "false false false", `reduced transparency: ${await looks()}`);
+      await reduce("no-preference");
+      expect((await looks()) === "true true true", `transparency back: ${await looks()}`);
+      await settings.getByRole("button", { name: "Done" }).click();
+      await shoot(page, "board-glass");
+    } finally {
+      await cdp.detach();
+    }
+  });
+
   await check("Settings search finds a control, opens its pane and points it out", async () => {
     await page.keyboard.press("Escape");
     const settings = await openSettings("General");
@@ -1716,6 +1759,71 @@ else if (settings.title === "slow") {
   });
 
   await stop();
+}
+
+// 3. The app icon: picked in Settings, on the window at once and again after a restart.
+{
+  /** The window's own icon as Windows has it (the small one, or the big one of the taskbar), as RGBA averages. */
+  const windowIcon = (pid, big) => {
+    const file = join(out, "icon", `window-${big ? "big" : "small"}.png`);
+    const script = `
+      Add-Type -AssemblyName System.Drawing
+      Add-Type -Namespace E2E -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);'
+      $handle = [E2E.Native]::SendMessage((Get-Process -Id ${pid}).MainWindowHandle, 0x7F, [IntPtr]${big ? 1 : 0}, [IntPtr]0)
+      if ($handle -eq 0) { 'null'; exit }
+      $bitmap = [System.Drawing.Icon]::FromHandle($handle).ToBitmap()
+      $bitmap.Save('${file}')
+      $side = $bitmap.Width
+      # Between the glyph and the edge: the tile's own color.
+      $tile = $bitmap.GetPixel([int]($side / 2), [int]($side * 0.12))
+      ConvertTo-Json -Compress @{ side = $side; red = $tile.R; blue = $tile.B; alpha = $tile.A }`;
+    return JSON.parse(execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, stdio: "pipe" }));
+  };
+  const expectTile = (pid, dark) => {
+    for (const big of [false, true]) {
+      const icon = windowIcon(pid, big);
+      const right = icon && icon.alpha > 250 && Math.abs(icon.red - icon.blue) < 5 && (dark ? icon.red < 60 : icon.red > 220);
+      expect(right, `the ${big ? "taskbar" : "title bar"} icon isn't the ${dark ? "dark" : "light"} tile: ${JSON.stringify(icon)}`);
+    }
+  };
+  const store = join(out, "icon", "store.sqlite");
+  const saved = join(out, "icon", "appdata", "OpenBoard", "app-icon.txt");
+  let app = await launch("icon", { OPENBOARD_STORE: store });
+  const openIcons = async () => {
+    // Not the shortcut: a key pressed right after a launch can be lost before the web view has focus.
+    await app.page.locator(".sidebar-footer").getByRole("button", { name: "Settings" }).click();
+    const settings = app.page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("navigation").getByRole("button", { name: "Icon", exact: true }).click();
+    return settings;
+  };
+  const picked = (settings) => settings.getByRole("radiogroup", { name: "App icon" }).locator("[aria-checked=true]");
+  await check("the app icon is picked with its look and shows on the window at once", async () => {
+    const settings = await openIcons();
+    const icons = settings.getByRole("radiogroup", { name: "App icon" });
+    await picked(settings).getByText("OpenBoard").waitFor();
+    expect((await icons.getByRole("radio").count()) === 11, "not eleven icons");
+    const broken = await icons.locator("img").evaluateAll(async (images) => (await Promise.allSettled(images.map((image) => image.decode()))).filter((each) => each.status === "rejected").length);
+    expect(broken === 0, `${broken} thumbnails don't load`);
+    await icons.getByRole("radio", { name: "Stack" }).click();
+    await picked(settings).getByText("Stack").waitFor();
+    expectTile(app.pid, false);
+    await settings.getByRole("radiogroup", { name: "Look" }).getByRole("radio", { name: "Dark" }).click();
+    for (let tries = 0; readFileSync(saved, "utf8") !== "stack-dark" && tries < 30; tries++) await sleep(100);
+    expectTile(app.pid, true);
+    await shoot(app.page, "settings-icon");
+  });
+  await app.stop();
+  app = await launch("icon", { OPENBOARD_STORE: store });
+  await check("the app icon is there again after a restart, and the default comes back", async () => {
+    expectTile(app.pid, true);
+    const settings = await openIcons();
+    await picked(settings).getByText("Stack").waitFor();
+    await settings.getByRole("radio", { name: "OpenBoard" }).click();
+    await picked(settings).getByText("OpenBoard").waitFor();
+    const icon = windowIcon(app.pid, true);
+    expect(icon.blue > icon.red + 50, `the default isn't the indigo tile: ${JSON.stringify(icon)}`);
+  });
+  await app.stop();
 }
 
 console.log(failures ? `${failures} check(s) failed; screenshots in ${out}` : `all checks passed; screenshots in ${out}`);

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AppMark } from "../icons/AppMark";
 import { useModel } from "../model";
 
 /**
@@ -20,6 +21,7 @@ export function Setup({ onCancel }: { onCancel?(): void }) {
   return (
     <div className="setup">
       <div className="setup-box">
+        <AppMark />
         <h1>{onCancel ? "Add a workspace" : "Welcome to OpenBoard"}</h1>
         <p className="setup-lead">How do you want to work?</p>
         <div className="setup-choices">
