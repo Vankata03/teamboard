@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Priority, Task, TaskKind } from "../backend/types";
 import { addDays } from "../dates";
 import { today } from "../display";
 import { MarkdownEditor } from "../editor/MarkdownEditor";
-import { desktop, TaskDraft, useModel } from "../model";
+import { Begun, desktop, TaskDraft, useModel } from "../model";
 import { Modal } from "./Dialogs";
 import { DueDatePicker } from "./DueDatePicker";
 
@@ -48,8 +48,8 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
     dueDate: null,
     commitId: null,
   });
-  /** The item as the sheet opened: only what was changed here is saved. */
-  const [opened] = useState(task);
+  /** The item as the sheet opened, with what has been saved from here: only what was changed here is. */
+  const begun = useRef<Begun>({ task });
   const [draft, setDraft] = useState<TaskDraft>(() => (task ? editing(task) : blank()));
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -61,10 +61,11 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
     if (!draft.title.trim() || busy) return;
     setBusy(true);
     const clean = { ...draft, title: draft.title.trim(), commitId: draft.commitId?.trim() || null };
-    const created = opened ? await saveTaskFrom(opened, clean) : await createTaskFrom(clean);
+    const created = task ? await saveTaskFrom(begun.current, clean) : await createTaskFrom(clean, begun.current);
     setBusy(false);
     if (!created) return;
     if (more && !task) {
+      begun.current = {};
       setDraft({ ...draft, title: "", notes: "" });
       setRound(round + 1);
     } else present(null);

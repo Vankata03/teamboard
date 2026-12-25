@@ -27,7 +27,7 @@ export function LabelEditor({ task }: { task: Task }) {
 }
 
 function LabelChoices({ task }: { task: Task }) {
-  const { labels, setTaskLabels, createLabel, present } = useModel();
+  const { labels, changeLabels, addNewLabel, present } = useModel();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const name = typed.trim();
@@ -38,16 +38,12 @@ function LabelChoices({ task }: { task: Task }) {
   const toggle = (id: string) => {
     // The newest copy, so two quick changes both stay.
     const now = useModel.getState().tasks.find((each) => each.id === task.id) ?? task;
-    return setTaskLabels(now, now.label_ids.includes(id) ? now.label_ids.filter((other) => other !== id) : [...now.label_ids, id]);
+    return now.label_ids.includes(id) ? changeLabels(task.id, [], [id]) : changeLabels(task.id, [id], []);
   };
   const create = async () => {
     if (!name || busy) return;
     setBusy(true);
-    const label = await createLabel(name, LABEL_COLORS[labels.length % LABEL_COLORS.length]);
-    if (label) {
-      setTyped("");
-      await toggle(label.id);
-    }
+    if (await addNewLabel(task, name, LABEL_COLORS[labels.length % LABEL_COLORS.length])) setTyped("");
     setBusy(false);
   };
 

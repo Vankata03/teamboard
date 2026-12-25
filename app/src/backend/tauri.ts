@@ -26,6 +26,9 @@ export class TauriBackend extends BridgeBackend {
   protected call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
     return bridge<T>("store_call", method, args);
   }
+  within() {
+    return this;
+  }
   dataVersion() {
     return this.call<number>("data_version");
   }

@@ -28,11 +28,13 @@ import { DRAG_REGION, followFullScreen, OVERLAY_TITLE_BAR } from "./window";
 import { commandKey, connectMenu, withShortcut } from "./commands";
 import { ArchivedView } from "./views/ArchivedView";
 import { desktop, server, TABS, useModel } from "./model";
-import { retryNow, startSession } from "./session";
+import { startSession } from "./session";
 import { Entrance, NoWorkspace } from "./setup/Entrance";
 import { LaunchFailure } from "./setup/LaunchFailure";
 import { Setup } from "./setup/Setup";
-import { hasUnsavedText, TaskPanel } from "./TaskPanel";
+import { Notices } from "./components/Notices";
+import { TaskPanel } from "./TaskPanel";
+import { hasUnsavedText } from "./unsaved";
 import { ThemeEditor } from "./components/ThemeEditor";
 import { useWindowTint } from "./theme";
 import { ListView } from "./views/ListView";
@@ -73,6 +75,7 @@ export default function App() {
       {gate && <Entrance gate={gate} />}
       <div className={`app${gate ? " behind-entrance" : ""}`} inert={gate !== null}>
         {(!gate || waiting) && <Main />}
+        <Notices />
       </div>
     </>
   );
@@ -90,7 +93,7 @@ function Main() {
   /** The items open in the panel and in the sheet as last seen: typing in them outlives them. */
   const seen = useRef<{ panel?: Task; kept?: boolean; sheet?: Task }>({});
 
-  if (!workspaces) return error ? <LaunchFailure failure={null} /> : <div className="window" />;
+  if (!workspaces) return error && desktop ? <LaunchFailure failure={null} /> : <div className="window" />;
   if (workspaces.failure) return <LaunchFailure failure={workspaces.failure} />;
   if (!workspaces.current) return server ? <NoWorkspace /> : <Setup />;
   if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
@@ -243,18 +246,6 @@ function Main() {
       {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "members" && <MembersDialog />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
-      {server && (
-        <div role="status">
-          {model.offline && (
-            <div className="connection-notice">
-              Not connected to the server. Trying again…
-              <button className="button small" onClick={retryNow}>
-                Try now
-              </button>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

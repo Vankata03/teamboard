@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import { Priority, Task, TaskChange, TaskKind } from "./backend/types";
 import { withShortcut } from "./commands";
@@ -7,24 +7,20 @@ import { LabelEditor } from "./components/LabelEditor";
 import { shortDate } from "./display";
 import { ADD_LINK, Links } from "./components/Links";
 import { MarkdownEditor } from "./editor/MarkdownEditor";
-import { backend, desktop, server, useModel } from "./model";
+import { backend, desktop, useModel } from "./model";
+import { keepText, saveText, useUnsavedText } from "./unsaved";
 
 const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
 const KINDS: TaskKind[] = ["task", "bug", "feature", "improvement"];
 
-/** Title and notes the store didn't take before the panel closed, by work item, to go on with. */
-const unsaved = new Map<string, { title: string; notes: string }>();
-/** The item whose title or notes hold typing that isn't saved yet. */
-let typingIn: string | null = null;
-export const hasUnsavedText = (id: string) => typingIn === id;
-
 /**
  * The selected work item. Title and notes save after a 2 s pause, on Return in the title, or on
- * leaving the field, or with the ✓ that shows while they're unsaved, as in the Mac app; every other property saves at once.
+ * leaving the field, or with the ✓ that shows until the store has them, as in the Mac app; every other
+ * property saves at once.
  * `gone`: the item left the page while something was being typed here.
  */
 export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: string; gone?: boolean }) {
-  const { lanes, modules, pins, editTask, moveTask, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version, offline, gate } = useModel();
+  const { lanes, modules, pins, editTask, moveTask, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version } = useModel();
   const mayType = useModel((state) => state.may("edit", task.project_id));
   /** An item that's gone takes no more changes; its text can still be typed in and copied. */
   const may = mayType && !gone;
@@ -37,71 +33,19 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
     window.setTimeout(() => setCopied(false), 1200);
   };
   const [tab, setTab] = useState<"details" | "history">("details");
-  const kept = unsaved.get(task.id);
-  const [title, setTitle] = useState(kept?.title ?? task.title);
-  const [notes, setNotes] = useState(kept?.notes ?? task.notes);
-  /** Which of the two the user has typed in since it was last saved. */
-  const typed = useRef({ title: kept !== undefined && kept.title !== task.title, notes: kept !== undefined && kept.notes !== task.notes });
-  const timer = useRef<number>(undefined);
-  const latest = useRef({ title, notes, task });
-  latest.current = { title, notes, task };
-
-  // The text changed elsewhere (another connection, the title field on the card): show the new text,
-  // unless this field holds an edit of its own. An unedited field with the caret in it takes the new
-  // text too, or leaving it would save the old text back.
-  useEffect(() => {
-    if (!typed.current.title) setTitle(task.title);
-  }, [task.title]);
-  useEffect(() => {
-    if (!typed.current.notes) setNotes(task.notes);
-  }, [task.notes]);
-
-  const settle = useCallback((id: string) => {
-    if (!typed.current.title && !typed.current.notes && typingIn === id) typingIn = null;
-  }, []);
-  const saveText = useCallback(async () => {
-    window.clearTimeout(timer.current);
-    const { title, notes, task } = latest.current;
-    const trimmed = title.trim() || task.title;
-    const patch = { ...(trimmed !== task.title ? { title: trimmed } : {}), ...(notes !== task.notes ? { notes } : {}) };
-    // What isn't saved stays typed: here, or in `unsaved` once the panel has closed.
-    const saved = Object.keys(patch).length === 0 || (await editTask(task.id, patch, task));
-    if (saved) {
-      unsaved.delete(task.id);
-      if (latest.current.title === title) typed.current.title = false;
-      if (latest.current.notes === notes) typed.current.notes = false;
-    } else unsaved.set(task.id, { title: latest.current.title, notes: latest.current.notes });
-    settle(task.id);
-  }, [editTask, settle]);
-
-  const later = (field: "title" | "notes") => {
-    typed.current[field] = true;
-    typingIn = task.id;
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(saveText, 2000);
-  };
+  const unsavedTitle = useUnsavedText(task.id, "title");
+  const unsavedNotes = useUnsavedText(task.id, "notes");
+  const notes = unsavedNotes?.value ?? task.notes;
+  /**
+   * The title as it stands in the field while the user types: with spaces at its ends, or empty,
+   * neither of which is saved. Another title, from the card or somebody else, shows instead of it.
+   */
+  const [typed, setTyped] = useState<string | null>(null);
+  const current = unsavedTitle?.value ?? task.title;
+  const title = typed !== null && (typed.trim() === current || typed.trim() === "") ? typed : current;
+  const save = () => void saveText(task.id);
   // Leaving the item saves what's pending.
-  useEffect(() => () => void saveText(), [saveText]);
-  // Back on the server: what it didn't take is sent again.
-  useEffect(() => {
-    if (!offline && !gate && unsaved.has(task.id)) void saveText();
-  }, [offline, gate, saveText, task.id]);
-  // A browser tab can go at any moment; the desktop app's window closes through the app.
-  useEffect(() => {
-    if (!server) return;
-    const hide = () => document.visibilityState === "hidden" && hasUnsavedText(task.id) && void saveText();
-    const leave = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedText(task.id)) return;
-      void saveText();
-      event.preventDefault();
-    };
-    document.addEventListener("visibilitychange", hide);
-    window.addEventListener("beforeunload", leave);
-    return () => {
-      document.removeEventListener("visibilitychange", hide);
-      window.removeEventListener("beforeunload", leave);
-    };
-  }, [saveText, task.id]);
+  useEffect(() => () => void saveText(task.id), [task.id]);
 
   // The Add link form is on Details.
   useEffect(() => {
@@ -109,16 +53,6 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
     window.addEventListener(ADD_LINK, show);
     return () => window.removeEventListener(ADD_LINK, show);
   }, []);
-
-  // An empty title is never saved, and the store trims the ends.
-  const titleUnsaved = title.trim() !== "" && title.trim() !== task.title;
-  const leaveTitle = () => {
-    if (!title.trim()) {
-      setTitle(task.title);
-      latest.current = { ...latest.current, title: task.title };
-    }
-    void saveText();
-  };
 
   return (
     <aside className="panel" aria-label="Work item">
@@ -159,11 +93,11 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
           aria-label="Title"
           readOnly={!mayType}
           value={title}
-          onChange={(event) => (setTitle(event.target.value), later("title"))}
-          onBlur={leaveTitle}
-          onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && saveText()}
+          onChange={(event) => (setTyped(event.target.value), keepText(task, "title", event.target.value))}
+          onBlur={() => (setTyped(null), save())}
+          onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && save()}
         />
-        {titleUnsaved && <SaveButton what="title" onSave={saveText} />}
+        {unsavedTitle && <SaveButton what="title" onSave={save} />}
       </div>
       <div className="tabs panel-tabs" role="tablist">
         {(["details", "history"] as const).map((each) => (
@@ -256,9 +190,9 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
       <div hidden={tab !== "details"}>
         <div className="notes-header">
           <span>Notes</span>
-          {notes !== task.notes && <SaveButton what="notes" onSave={saveText} />}
+          {unsavedNotes && <SaveButton what="notes" onSave={save} />}
         </div>
-        <MarkdownEditor value={notes} placeholder={may ? "Add notes…" : "No notes."} onChange={(text) => (setNotes(text), later("notes"))} onBlur={saveText} readOnly={!mayType} />
+        <MarkdownEditor value={notes} placeholder={may ? "Add notes…" : "No notes."} onChange={(text) => keepText(task, "notes", text)} onBlur={save} readOnly={!mayType} />
       </div>
     </aside>
   );

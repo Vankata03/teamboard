@@ -8,6 +8,10 @@
   --text-2: #55555f;
   --text-3: #8a8a95;
   --accent: var(--accent-light, #4f5bd5);
+  /* What a prominent button is filled with, and its text: 4.5:1 or more for every accent. */
+  --accent-fill: color-mix(in srgb, var(--accent) 90%, #000);
+  --on-accent-fill: #fff;
+  --error-text: #b4282e;
   --code-bg: #eeeef2;
   /* Code in the notes' fenced blocks (MarkdownEditor's codeStyle). */
   --syntax-keyword: #c2185b;
@@ -37,6 +41,9 @@
     --text-2: #b0b0bb;
     --text-3: #7c7c88;
     --accent: var(--accent-dark, #8b93f5);
+    --accent-fill: var(--accent);
+    --on-accent-fill: #16161a;
+    --error-text: #ff8a8e;
     --code-bg: #2a2a31;
     --syntax-keyword: #ff6b93;
     --syntax-string: #ff8a7a;
@@ -60,6 +67,9 @@
   --text-2: #b0b0bb;
   --text-3: #7c7c88;
   --accent: var(--accent-dark, #8b93f5);
+  --accent-fill: var(--accent);
+  --on-accent-fill: #16161a;
+  --error-text: #ff8a8e;
   --code-bg: #2a2a31;
   --syntax-keyword: #ff6b93;
   --syntax-string: #ff8a7a;
@@ -215,8 +225,8 @@ button {
   margin: 0 18px 8px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #e5484d22;
-  color: #c0373c;
+  background: color-mix(in srgb, #e5484d 13%, var(--surface));
+  color: var(--error-text);
 }
 
 .empty {
@@ -570,9 +580,9 @@ button {
 }
 
 .button.prominent {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent-fill);
 }
 
 .button:disabled {
@@ -950,6 +960,12 @@ select {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* They hold the focus when nothing in them does. */
+.dialog:focus,
+.entrance:focus {
+  outline: none;
 }
 
 .dialog h2 {
@@ -2952,6 +2968,10 @@ kbd {
   --text-2: #55555f;
   --text-3: #8a8a95;
   --accent: var(--accent-light, #4f5bd5);
+  /* What a prominent button is filled with, and its text: 4.5:1 or more for every accent. */
+  --accent-fill: color-mix(in srgb, var(--accent) 90%, #000);
+  --on-accent-fill: #fff;
+  --error-text: #b4282e;
   --code-bg: #eeeef2;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06);
   --lift: 0 12px 28px rgb(0 0 0 / 0.18);
@@ -2968,6 +2988,9 @@ kbd {
   --text-2: #b0b0bb;
   --text-3: #7c7c88;
   --accent: var(--accent-dark, #8b93f5);
+  --accent-fill: var(--accent);
+  --on-accent-fill: #16161a;
+  --error-text: #ff8a8e;
   --code-bg: #2a2a31;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
   --lift: 0 12px 28px rgb(0 0 0 / 0.5);
@@ -3608,13 +3631,25 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-.connection-notice {
+.notices {
   position: fixed;
   left: 50%;
   bottom: 16px;
   transform: translateX(-50%);
   z-index: 40;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  max-height: 40%;
+  overflow-y: auto;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 6px 8px 6px 14px;

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useKeptFocus } from "../components/focus";
 import { AppMark } from "../icons/AppMark";
 import { Gate, useModel } from "../model";
 import { enter, refreshAccess, setUp, signIn, signOut } from "../session";
@@ -18,8 +19,9 @@ export function Entrance({ gate }: { gate: Gate }) {
 
 /** The app's mark, a heading, and one form or question under it. */
 export function EntranceBox({ title, lead, children }: { title: string; lead?: React.ReactNode; children: React.ReactNode }) {
+  const main = useKeptFocus<HTMLElement>();
   return (
-    <main className="setup entrance">
+    <main ref={main} tabIndex={-1} className="setup entrance">
       <div className="setup-box">
         <AppMark />
         <h1>{title}</h1>

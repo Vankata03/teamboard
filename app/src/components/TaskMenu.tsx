@@ -26,7 +26,7 @@ function Keys({ of }: { of: string }) {
  */
 export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: number }) {
   const model = useModel();
-  const { home, projects, openTask, select, moveTask, editTask, setTaskLabels, renameTask, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = model;
+  const { home, projects, openTask, select, moveTask, editTask, changeLabels, renameTask, releaseTask, archiveTask, deleteTask, pinItem, unpinItem, present } = model;
   const root = useRef<HTMLDivElement>(null);
   const task = (home ? model.everything : model.tasks).find((each) => each.id === taskId);
   const projectId = task?.project_id;
@@ -152,7 +152,7 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
                 role="menuitemcheckbox"
                 aria-checked={on}
                 className="menu-item"
-                onClick={run(() => setTaskLabels(task, on ? task.label_ids.filter((id) => id !== label.id) : [...task.label_ids, label.id]))}
+                onClick={run(() => changeLabels(task.id, on ? [] : [label.id], on ? [label.id] : []))}
               >
                 <span className="menu-check">{on ? "✓" : ""}</span>
                 <span className={`swatch color-${label.color}`} />

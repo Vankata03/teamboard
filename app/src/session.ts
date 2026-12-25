@@ -1,6 +1,7 @@
 import { Joined, Me, StoreError, Workspace } from "./backend/types";
-import { server, useModel } from "./model";
+import { editsSettled, server, useModel } from "./model";
 import { remember } from "./storage";
+import { forgetAllText, saveAllText, useUnsaved, watchUnsaved } from "./unsaved";
 
 // Being signed in to a team server, in the browser: who the user is, which screen stands in for the
 // app until they are in a workspace (`Gate`), and the live connection that says when somebody changed
@@ -11,11 +12,13 @@ const set = useModel.setState;
 
 /** Starts the app. Returns a cleanup. */
 export function startSession(): () => void {
+  const stopWatching = watchUnsaved();
   if (!server) {
     void model().start();
-    return () => {};
+    return stopWatching;
   }
   server.whenSignedOut(sessionEnded);
+  server.whenAnotherUser(startAnew);
   takeInvite();
   void enter();
   const stopFollowing = useModel.subscribe(follow);
@@ -23,6 +26,7 @@ export function startSession(): () => void {
   window.addEventListener("hashchange", linked);
   document.addEventListener("visibilitychange", seenAgain);
   return () => {
+    stopWatching();
     stopFollowing();
     window.removeEventListener("hashchange", linked);
     document.removeEventListener("visibilitychange", seenAgain);
@@ -40,7 +44,12 @@ let invite: string | null = null;
 function takeInvite(): boolean {
   const [, token] = /^#\/join\/([^/?#]+)/.exec(window.location.hash) ?? [];
   if (!token) return false;
-  invite = decodeURIComponent(token);
+  try {
+    invite = decodeURIComponent(token);
+  } catch {
+    // A mangled link: the server says that it doesn't work.
+    invite = token;
+  }
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
   return true;
 }
@@ -68,6 +77,18 @@ async function askWho() {
   }
 }
 
+/**
+ * The browser is somebody else's now. Nothing of the last user's stays in this page, and nothing they
+ * typed is sent; an invite they were following is still there, unless it was how they came in.
+ */
+function startAnew(joined: boolean) {
+  live?.connection.stop();
+  live = null;
+  forgetAllText();
+  if (invite && !joined) window.history.replaceState(null, "", `#/join/${encodeURIComponent(invite)}`);
+  window.location.reload();
+}
+
 /** Puts an invite aside: back to the app, or to the sign-in form. */
 export async function leaveInvite() {
   invite = null;
@@ -86,16 +107,16 @@ async function open(me: Me, workspaceId?: string) {
   else if (waiting) {
     await refreshAccess();
     await model().reload();
-  } else await model().start();
+  } else {
+    await model().start();
+    // The desktop app's screen for this speaks of files.
+    if (!model().workspaces && !model().gate) set({ error: null, gate: { kind: "unreachable" } });
+  }
 }
 
 export async function signIn(email: string, password: string) {
-  const { me } = model();
   const found = await server!.signIn(email, password);
-  const another = me !== null && me.user.id !== found.user.id;
-  // Somebody else: nothing of the last user's stays in this page.
-  if (another && !invite) return window.location.reload();
-  if (invite) set({ me: found, gate: { kind: "join", token: invite }, ...(another ? { workspaces: null } : {}) });
+  if (invite) set({ me: found, gate: { kind: "join", token: invite } });
   else await open(found);
 }
 
@@ -106,9 +127,15 @@ export const join = ({ workspace_id, ...me }: Joined) => open(me, workspace_id);
 
 /** Signs out and starts the page anew, so nothing of this user's is left in it. */
 export async function signOut() {
-  // What is being typed is saved first.
+  // What is being typed and what is on its way is saved first, or it would be gone.
   (document.activeElement as HTMLElement | null)?.blur();
   await new Promise((saved) => window.setTimeout(saved));
+  const arriving = Promise.all([editsSettled(), server!.changesArrived()]);
+  await saveAllText();
+  const arrived = [...(await arriving), await editsSettled()];
+  const [left] = Object.values(useUnsaved.getState().texts);
+  if (left) throw new Error(`You are still signed in: the ${left.field} you typed for ${left.name} couldn't be saved. Try again, or discard it first.`);
+  if (arrived.includes(false)) throw new Error("You are still signed in: your last change couldn't be saved. Check it, then sign out again.");
   live?.connection.stop();
   live = null;
   try {
@@ -126,6 +153,8 @@ export async function signOut() {
 function sessionEnded() {
   if (!model().me || model().gate) return;
   set({ gate: { kind: "signIn", ended: true } });
+  // Another tab may have signed in since: as somebody else, which starts this page anew, or again.
+  void server!.me().then(enter, () => undefined);
 }
 
 // MARK: What the user may open and do

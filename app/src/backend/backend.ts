@@ -8,6 +8,11 @@ import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, Connector
  */
 export interface Backend {
   /**
+   * The same store calls, which stay with this workspace when the user opens another one between them.
+   * The desktop app has one store open at a time: there a change of workspace waits for them instead.
+   */
+  within(workspaceId: string | null): Backend;
+  /**
    * Changes whenever something else (an agent, the command, another member) wrote to the store. Asked
    * every second, so it must be cheap: the browser answers with the last revision it heard of.
    */
@@ -109,6 +114,14 @@ export interface DataFiles {
 export interface TeamServer {
   /** Calls `tell` when any request finds that the session has ended. */
   whenSignedOut(tell: () => void): void;
+  /**
+   * Calls `tell` when the server knows the browser as somebody else than when the page started, from
+   * here or from another tab. What asked gets no answer: the page has to start anew. `joined`: they
+   * came in through an invite, which is used up.
+   */
+  whenAnotherUser(tell: (joined: boolean) => void): void;
+  /** Waits for the changes on their way to the server; false when one of them failed. */
+  changesArrived(): Promise<boolean>;
   /** `setup_needed` while the server has no account at all. */
   info(): Promise<{ version: string; setup_needed: boolean }>;
   /** Refused with `signed_out` when nobody is signed in. */
@@ -246,6 +259,7 @@ export interface Workspaces {
 export abstract class BridgeBackend implements Backend {
   protected abstract call<T>(method: string, args?: Record<string, unknown>): Promise<T>;
   abstract dataVersion(): Promise<number>;
+  abstract within(workspaceId: string | null): Backend;
 
   projects(includeArchived = false) {
     return this.call<Project[]>("projects", { include_archived: includeArchived });

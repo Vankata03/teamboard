@@ -12,6 +12,26 @@ const NO_ANSWER = "Can't reach the server. Check the connection and try again.";
 
 /** Told when a request finds that the session has ended. */
 let onSignedOut = () => {};
+/** Told when the browser's session turns out to be another user's. */
+let onAnotherUser = (_joined: boolean) => {};
+
+/**
+ * The user this page works for, from the first answer that names one until the page is gone. A tab
+ * shares its cookie with every other, so each request says for whom it was meant (`X-OpenBoard-User`)
+ * and the server refuses it when somebody else has signed in meanwhile.
+ */
+let user: string | null = null;
+
+/** Passes on who is signed in. For somebody new it never answers, so nothing goes on as them here. */
+function known<T extends Me>(me: T, joined = false): T | Promise<never> {
+  user ??= me.user.id;
+  if (user === me.user.id) return me;
+  onAnotherUser(joined);
+  return new Promise<never>(() => {});
+}
+
+/** Changes on their way, and how many have failed. */
+const changes = { running: new Set<Promise<unknown>>(), failed: 0 };
 
 /** The open workspace, and its newest revision that a request or the live connection told of. */
 const open = { workspace: null as string | null, revision: 0 };
@@ -41,13 +61,13 @@ const PATIENCE = 3;
  * Sends a request and checks how it went. The body is JSON, or a file that holds it. A read that finds
  * the server busy waits as long as the server says and tries again; a change is the user's to repeat.
  */
-async function send(method: string, path: string, body?: unknown, reads = method === "GET", tries = PATIENCE): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, reads = method === "GET", as = user, tries = PATIENCE): Promise<Response> {
   let answer: Response;
   try {
     answer = await fetch(API + path, {
       method,
       credentials: "same-origin",
-      headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
+      headers: { ...(method === "GET" ? {} : { "Content-Type": "application/json" }), ...(as ? { "X-OpenBoard-User": as } : {}) },
       body: method === "GET" ? undefined : body instanceof Blob ? body : JSON.stringify(body ?? {}),
     });
   } catch {
@@ -61,7 +81,7 @@ async function send(method: string, path: string, body?: unknown, reads = method
     // A little later than asked, and not all at the same moment.
     const seconds = Number(answer.headers.get("Retry-After")) || 1;
     await new Promise((later) => window.setTimeout(later, seconds * 1000 * (1 + Math.random() / 4)));
-    return send(method, path, body, reads, tries - 1);
+    return send(method, path, body, reads, as, tries - 1);
   }
   throw new StoreError(error.kind, error.message);
 }
@@ -72,7 +92,11 @@ async function answerOf<T>(answer: Response): Promise<T> {
   return body.ok as T;
 }
 
-const ask = async <T>(method: string, path: string, body?: unknown) => answerOf<T>(await send(method, path, body));
+const ask = async <T>(method: string, path: string, body?: unknown, as = user) => answerOf<T>(await send(method, path, body, method === "GET", as));
+/** What anybody may ask, or asks to become somebody. */
+const askAsNobody = <T>(method: string, path: string, body?: unknown) => ask<T>(method, path, body, null);
+/** Who the browser's session belongs to, whoever the page was for. */
+const askWho = async () => known(await signedIn(askAsNobody<Me>("GET", "/me")));
 
 /** For what only a signed-in user asks: the end of the session is noticed wherever it shows first. */
 async function signedIn<T>(work: Promise<T>): Promise<T> {
@@ -83,18 +107,36 @@ async function signedIn<T>(work: Promise<T>): Promise<T> {
     throw failure;
   }
 }
-const askSignedIn = <T>(method: string, path: string, body?: unknown) => signedIn(ask<T>(method, path, body));
+const askSignedIn = <T>(method: string, path: string, body?: unknown) => {
+  const asked = signedIn(ask<T>(method, path, body));
+  return method === "GET" ? asked : counted(asked);
+};
+
+/** Keeps count of a change until it's answered. */
+function counted<T>(change: Promise<T>): Promise<T> {
+  changes.running.add(change);
+  change.catch(() => void changes.failed++).finally(() => changes.running.delete(change));
+  return change;
+}
 
 /** A request about the store: its answer says which revision the workspace has reached. */
 async function askStore<T>(workspaceId: string, path: string, body: unknown, reads = false): Promise<T> {
-  const answer = await signedIn(send("POST", at(workspaceId) + path, body, reads));
+  const asked = signedIn(send("POST", at(workspaceId) + path, body, reads));
+  const answer = await (reads ? asked : counted(asked));
   heard(workspaceId, Number(answer.headers.get("X-OpenBoard-Revision")) || 0);
   return answerOf<T>(answer);
 }
 
 export class HttpBackend extends BridgeBackend {
+  /** Without a workspace it speaks to the one that's open at each call. */
+  constructor(private readonly workspace: string | null = null) {
+    super();
+  }
+  within(workspaceId: string | null) {
+    return new HttpBackend(workspaceId);
+  }
   protected async call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-    return askStore<T>(openWorkspace(), `/call/${method}`, args, READS.has(method));
+    return askStore<T>(this.workspace ?? openWorkspace(), `/call/${method}`, args, READS.has(method));
   }
   async dataVersion() {
     return open.revision;
@@ -104,7 +146,7 @@ export class HttpBackend extends BridgeBackend {
 /** The workspaces of the signed-in user, and the one open in this browser. */
 export class HttpWorkspaces implements Workspaces {
   async list(): Promise<WorkspaceList> {
-    const { workspaces } = await askSignedIn<Me>("GET", "/me");
+    const { workspaces } = await askWho();
     const wanted = open.workspace ?? recall("workspace");
     const current = workspaces.find((each) => each.id === wanted)?.id ?? workspaces[0]?.id ?? null;
     this.show(current);
@@ -131,17 +173,25 @@ export class HttpServer implements TeamServer {
   whenSignedOut(tell: () => void) {
     onSignedOut = tell;
   }
+  whenAnotherUser(tell: (joined: boolean) => void) {
+    onAnotherUser = tell;
+  }
+  async changesArrived() {
+    const { failed } = changes;
+    while (changes.running.size) await Promise.allSettled(changes.running);
+    return failed === changes.failed;
+  }
   info() {
-    return ask<{ version: string; setup_needed: boolean }>("GET", "/server");
+    return askAsNobody<{ version: string; setup_needed: boolean }>("GET", "/server");
   }
   me() {
-    return askSignedIn<Me>("GET", "/me");
+    return askWho();
   }
-  setUp(account: Parameters<TeamServer["setUp"]>[0]) {
-    return ask<Me>("POST", "/setup", account);
+  async setUp(account: Parameters<TeamServer["setUp"]>[0]) {
+    return known(await askAsNobody<Me>("POST", "/setup", account));
   }
-  signIn(email: string, password: string) {
-    return ask<Me>("POST", "/session", { email, password });
+  async signIn(email: string, password: string) {
+    return known(await askAsNobody<Me>("POST", "/session", { email, password }));
   }
   async signOut() {
     await ask("DELETE", "/session");
@@ -184,13 +234,13 @@ export class HttpServer implements TeamServer {
     await askSignedIn("DELETE", `${at(workspaceId)}/invites/${encodeURIComponent(id)}`);
   }
   lookAtInvite(token: string) {
-    return ask<InviteOffer>("POST", "/invites/look", { token });
+    return askAsNobody<InviteOffer>("POST", "/invites/look", { token });
   }
   acceptInvite(token: string) {
     return askSignedIn<Joined>("POST", "/invites/accept", { token });
   }
-  joinWithInvite(account: Parameters<TeamServer["joinWithInvite"]>[0]) {
-    return ask<Joined>("POST", "/invites/join", account);
+  async joinWithInvite(account: Parameters<TeamServer["joinWithInvite"]>[0]) {
+    return known(await askAsNobody<Joined>("POST", "/invites/join", account), true);
   }
 
   listen(workspaceId: string, events: LiveEvents) {

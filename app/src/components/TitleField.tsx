@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useModel } from "../model";
+import { Begun, useModel } from "../model";
 import { Lane, Task } from "../backend/types";
+import { holdText, keepText, saveText, saveTextSoon, unsavedText } from "../unsaved";
 
 /** Grows a text area to its text, up to the height its style allows. */
 function useAutoHeight(text: string) {
@@ -21,43 +22,39 @@ const oneLine = (text: string) => text.replace(/\s*[\r\n]+\s*/g, " ");
 const isEnter = (event: React.KeyboardEvent) => event.key === "Enter" && !event.nativeEvent.isComposing;
 
 /**
- * What a title field held when its card was drawn anew, because somebody else moved the item to
- * another lane: the field on the new card goes on with it.
- */
-let interrupted: { id: string; opened: string; text: string; at: number } | null = null;
-
-/**
  * A work item's title edited in place, on its card or row. Enter or leaving the field saves, Escape
- * cancels, and an empty title changes nothing.
+ * cancels, and an empty title changes nothing. What is typed is kept until it's saved (`unsaved.ts`):
+ * the field opens with it again after a save that failed, and goes on with it when the card is drawn
+ * anew because somebody else moved the item to another lane.
  */
 export function TitleField({ task, onClose }: { task: Task; onClose(): void }) {
-  const editTask = useModel((state) => state.editTask);
-  const [resumed] = useState(() => (interrupted?.id === task.id && performance.now() - interrupted.at < 1000 ? interrupted : null));
-  const [text, setText] = useState(resumed?.text ?? task.title);
-  /** The title the edit started from: one that wasn't touched here is left alone. */
-  const [opened] = useState(resumed?.opened ?? task.title);
+  const [kept] = useState(() => unsavedText(task.id, "title")?.value);
+  const [text, setText] = useState(kept ?? task.title);
   const field = useAutoHeight(text);
   const done = useRef(false);
-  const latest = useRef(text);
-  latest.current = text;
 
   useEffect(() => {
+    holdText(task.id, "title");
     field.current?.focus();
-    if (resumed) field.current?.setSelectionRange(resumed.text.length, resumed.text.length);
+    if (kept !== undefined) field.current?.setSelectionRange(kept.length, kept.length);
     else field.current?.select();
     return () => {
-      if (!done.current) interrupted = { id: task.id, opened, text: latest.current, at: performance.now() };
+      if (!done.current) saveTextSoon(task.id, "title");
     };
     // Once, when the field opens and closes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const type = (typed: string) => {
+    setText(typed);
+    keepText(task, "title", typed, false);
+  };
   // Closing takes the focus away, which would end the edit a second time.
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
-    const title = text.trim();
-    if (save && title && title !== opened) editTask(task.id, { title });
+    if (save) void saveText(task.id);
+    else keepText(task, "title", "");
     onClose();
   };
 
@@ -68,7 +65,7 @@ export function TitleField({ task, onClose }: { task: Task; onClose(): void }) {
       aria-label="Rename"
       rows={1}
       value={text}
-      onChange={(event) => setText(oneLine(event.target.value))}
+      onChange={(event) => type(oneLine(event.target.value))}
       onBlur={() => finish(true)}
       // Pressing in the field places the caret; it doesn't drag the card or select the row.
       onPointerDown={(event) => event.stopPropagation()}
@@ -91,10 +88,14 @@ export function TitleField({ task, onClose }: { task: Task; onClose(): void }) {
 export function NewTaskField({ lane, onClose }: { lane: Lane; onClose(): void }) {
   const addTask = useModel((state) => state.addTask);
   const [text, setText] = useState("");
+  const latest = useRef(text);
+  latest.current = text;
   const field = useAutoHeight(text);
   const card = useRef<HTMLDivElement>(null);
   // One at a time, so items typed quickly land in the order they were typed.
   const adding = useRef<Promise<void>>(Promise.resolve());
+  /** What the title that came back into the field had already made. */
+  const returned = useRef<Begun>({});
 
   useEffect(() => {
     field.current?.focus();
@@ -105,10 +106,15 @@ export function NewTaskField({ lane, onClose }: { lane: Lane; onClose(): void })
     const title = text.trim();
     if (!title) return;
     setText("");
+    const begun = returned.current;
+    returned.current = {};
     adding.current = adding.current.then(async () => {
-      const added = await addTask(lane.id, title);
+      const added = await addTask(lane.id, title, begun);
       // Refused: the title comes back, unless the next one is being typed.
-      if (!added) setText((current) => current || title);
+      if (!added && !latest.current) {
+        returned.current = begun;
+        setText(title);
+      }
       window.requestAnimationFrame(() => card.current?.scrollIntoView({ block: "nearest" }));
     });
   };

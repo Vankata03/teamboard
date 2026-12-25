@@ -1,0 +1,192 @@
+import { create } from "zustand";
+import { Task } from "./backend/types";
+import { server, useModel } from "./model";
+
+// What is typed into a work item's title and notes, from the first key until the store has it. The
+// fields that edit them (the panel, the title in place, the rename question) keep their text here, so
+// closing one, a refused save, a lost connection or another workspace loses nothing. An entry goes
+// only when the store has answered with exactly its text, or when the user discards it.
+
+export type TextField = "title" | "notes";
+
+export interface Unsaved {
+  /** Whose text it is: no other user's session ever sends it. Null in the desktop app. */
+  user: string | null;
+  workspace: string;
+  /** The item as it was when the typing began. */
+  task: Task;
+  /** Its id as people read it, `WEB-12`. */
+  name: string;
+  field: TextField;
+  value: string;
+  /** Set once a save didn't go through: `waiting` is tried again, `refused` only when asked. */
+  trouble: null | "waiting" | "refused";
+}
+
+/** How long typing rests before it saves. */
+const PAUSE_MS = 2000;
+/** How long a save that didn't get through waits for the next try. */
+const RETRY_MS = 5000;
+
+export const useUnsaved = create<{ texts: Record<string, Unsaved> }>(() => ({ texts: {} }));
+
+// Asked at each use: the two modules load each other.
+const model = () => useModel.getState();
+const texts = () => useUnsaved.getState().texts;
+const user = () => model().me?.user.id ?? null;
+const keyOf = (text: Unsaved) => [text.user, text.workspace, text.task.id, text.field].join("|");
+const keyHere = (taskId: string, field: TextField) => [user(), model().workspaces?.current, taskId, field].join("|");
+
+function put(key: string, text: Unsaved | null) {
+  const { [key]: _, ...rest } = texts();
+  useUnsaved.setState({ texts: text ? { ...texts(), [key]: text } : rest });
+}
+
+/** The unsaved text of a field of an item in the open workspace. */
+export const useUnsavedText = (taskId: string, field: TextField): Unsaved | undefined => {
+  // Another user or workspace has other keys.
+  useModel((state) => `${state.me?.user.id} ${state.workspaces?.current}`);
+  return useUnsaved((state) => state.texts[keyHere(taskId, field)]);
+};
+
+export const unsavedText = (taskId: string, field: TextField): Unsaved | undefined => texts()[keyHere(taskId, field)];
+export const hasUnsavedText = (taskId: string) => Boolean(unsavedText(taskId, "title") ?? unsavedText(taskId, "notes"));
+const ofUser = () => Object.values(texts()).filter((text) => text.user === user());
+
+const timers = new Map<string, number>();
+function clearTimer(key: string) {
+  window.clearTimeout(timers.get(key));
+  timers.delete(key);
+}
+function saveAfter(key: string, ms: number, quiet = false) {
+  clearTimer(key);
+  timers.set(key, window.setTimeout(() => void send(key, quiet), ms));
+}
+
+/**
+ * Keeps what a field now holds. It saves after a pause, or only when asked with `pause` false. A title
+ * is kept without the spaces around it, and an empty one is none: the item keeps the title it has.
+ */
+export function keepText(task: Task, field: TextField, typed: string, pause = true) {
+  const workspace = model().workspaces?.current;
+  if (!workspace) return;
+  const key = keyHere(task.id, field);
+  const before = texts()[key];
+  const value = field === "title" ? typed.trim() : typed;
+  clearTimer(key);
+  // While a save runs, the page shows its text before the store has it, so nothing is known to be saved.
+  if ((field === "title" && !value) || (value === task[field] && !saving.has(key))) {
+    if (before) put(key, null);
+    return;
+  }
+  const project = model().projects.find((each) => each.id === task.project_id);
+  const name = before?.name ?? (project ? `${project.key}-${task.number}` : `#${task.number}`);
+  put(key, { user: user(), workspace, task: before?.task ?? task, name, field, value, trouble: before?.trouble ?? null });
+  if (pause) saveAfter(key, PAUSE_MS);
+}
+
+/** Saves the text of one of the item's fields soon, unless a field takes it up again before. */
+export const saveTextSoon = (taskId: string, field: TextField) => {
+  const key = keyHere(taskId, field);
+  if (texts()[key]) saveAfter(key, 1000);
+};
+export const holdText = (taskId: string, field: TextField) => clearTimer(keyHere(taskId, field));
+
+/** Saves an item's title and notes now; true when nothing is left unsaved. */
+export async function saveText(taskId: string): Promise<boolean> {
+  const saved = await Promise.all((["title", "notes"] as const).map((field) => send(keyHere(taskId, field))));
+  return saved.every(Boolean);
+}
+
+/** Saves everything this user has typed; true when nothing is left unsaved. */
+export async function saveAllText(): Promise<boolean> {
+  await Promise.all(ofUser().map((text) => send(keyOf(text))));
+  return ofUser().length === 0;
+}
+
+export function discardText(text: Unsaved) {
+  clearTimer(keyOf(text));
+  put(keyOf(text), null);
+}
+export const discardTextOf = (taskId: string) => ofUser().filter((text) => text.task.id === taskId).forEach(discardText);
+
+/** Before the page starts anew for somebody else: nothing is left to send or to ask about. */
+export function forgetAllText() {
+  Object.keys(texts()).forEach(clearTimer);
+  useUnsaved.setState({ texts: {} });
+}
+
+/** Whether this page may send the text now: its user is signed in, and its workspace can be reached. */
+function sendable(text: Unsaved) {
+  const { gate, workspaces } = model();
+  return !gate && text.user === user() && (server !== null || text.workspace === workspaces?.current);
+}
+
+/** Saves that run, and whether another was asked for meanwhile. */
+const saving = new Map<string, { done: Promise<boolean>; again: boolean }>();
+
+/** One save of a text at a time: one asked for meanwhile sends what was typed since. */
+function send(key: string, quiet = false): Promise<boolean> {
+  clearTimer(key);
+  const running = saving.get(key);
+  if (running) {
+    running.again = true;
+    return running.done;
+  }
+  if (!texts()[key]) return Promise.resolve(true);
+  const mine = { done: Promise.resolve(false), again: false };
+  saving.set(key, mine);
+  mine.done = sendUntilSaved(key, quiet, mine).finally(() => saving.delete(key));
+  return mine.done;
+}
+
+async function sendUntilSaved(key: string, quiet: boolean, turn: { again: boolean }): Promise<boolean> {
+  for (;;) {
+    const text = texts()[key];
+    if (!text) return true;
+    turn.again = false;
+    const result = sendable(text) ? await model().saveTextOf(text, quiet) : "waiting";
+    const now = texts()[key];
+    if (!now) return true;
+    if (result !== "saved") {
+      put(key, { ...now, trouble: result });
+      // Typing that goes on has its own pause running.
+      if (result === "waiting" && sendable(now) && !timers.has(key)) saveAfter(key, RETRY_MS, true);
+      return false;
+    }
+    if (now.value === text.value) {
+      clearTimer(key);
+      put(key, null);
+      return true;
+    }
+    put(key, { ...now, trouble: null });
+    if (!turn.again) return false;
+  }
+}
+
+/** Sends again what didn't get through, when this page can reach the store once more. */
+function resume() {
+  for (const text of ofUser()) if (text.trouble === "waiting" && sendable(text)) void send(keyOf(text), true);
+}
+
+/** Follows the page: back online, signed in again or in another workspace. Returns a cleanup. */
+export function watchUnsaved(): () => void {
+  const stop = useModel.subscribe((now, before) => {
+    if (now.gate !== before.gate || now.offline !== before.offline || now.workspaces?.current !== before.workspaces?.current) if (!now.gate && !now.offline) resume();
+  });
+  if (!server) return stop;
+  // A browser tab can go at any moment; the desktop app's window closes through the app.
+  const hide = () => document.visibilityState === "hidden" && void saveAllText();
+  const leave = (event: BeforeUnloadEvent) => {
+    if (Object.keys(texts()).length === 0) return;
+    void saveAllText();
+    event.preventDefault();
+  };
+  document.addEventListener("visibilitychange", hide);
+  window.addEventListener("beforeunload", leave);
+  return () => {
+    stop();
+    document.removeEventListener("visibilitychange", hide);
+    window.removeEventListener("beforeunload", leave);
+  };
+}
