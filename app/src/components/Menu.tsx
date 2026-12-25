@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useModel } from "../model";
 
 export interface MenuItem {
   label: string;
@@ -72,7 +73,10 @@ export function useMenuKeys(open: boolean, root: React.RefObject<HTMLDivElement 
   }, [open, root]);
 }
 
-/** True when what opens under `root` would be cut off by the window, dialog or panel, and fits above. */
+/**
+ * True when what opens under `root` would be cut off by the window, dialog or panel, and fits above.
+ * One taller than the window's room for it gets that height and scrolls; a dialog or panel scrolls itself.
+ */
 export function useOpensUp(open: boolean, root: React.RefObject<HTMLElement | null>, list: React.RefObject<HTMLElement | null>): boolean {
   const [up, setUp] = useState(false);
   useLayoutEffect(() => {
@@ -81,7 +85,12 @@ export function useOpensUp(open: boolean, root: React.RefObject<HTMLElement | nu
     const button = root.current.getBoundingClientRect();
     const height = list.current.offsetHeight + 8;
     const below = (box?.bottom ?? window.innerHeight) - button.bottom;
-    setUp(below < height && button.top - (box?.top ?? 0) >= height);
+    const above = button.top - (box?.top ?? 0);
+    setUp(below < height && above >= height);
+    if (!box && below < height && above < height) {
+      list.current.style.maxHeight = `${below - 12}px`;
+      list.current.style.overflowY = "auto";
+    }
   }, [open, root, list]);
   return up;
 }
@@ -98,6 +107,23 @@ export function usePlaceInside(shown: boolean, menu: React.RefObject<HTMLElement
     });
   }, [shown, menu, x, y]);
   return place;
+}
+
+/**
+ * One thing open at a time: a menu or popover in the page closes when anything opens over the window
+ * (from the keyboard, the menu bar, or a connector's question), and opening one closes what is open.
+ * One inside a dialog belongs to it and leaves the dialog alone.
+ */
+export function useOnlyOpen(open: boolean, root: React.RefObject<HTMLElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    if (!root.current?.closest("[role=dialog]") && useModel.getState().presentation) useModel.getState().present(null);
+    return useModel.subscribe((state, before) => {
+      if (state.presentation && state.presentation !== before.presentation) close();
+    });
+    // `close` only sets the caller's state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 }
 
 /** The items of a menu; a `null` item draws a separator. */
@@ -131,6 +157,7 @@ export function Menu({ label, title, items }: { label: string; title: string; it
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
+  useOnlyOpen(open, root, () => setOpen(false));
   useMenuKeys(open, root);
   const up = useOpensUp(open, root, list);
 

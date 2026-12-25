@@ -4,6 +4,7 @@ import { readyToRun, State, TABS, useModel } from "./model";
 import { IS_MAC } from "./platform";
 import { Swimlanes } from "./display";
 import { ADD_LINK } from "./components/Links";
+import { setFullScreen } from "./window";
 
 // The app's commands in one table, as the Windows app's Commands.cs: the menu bar and the window's
 // keyboard shortcuts both come from it, and both run the same model actions the buttons use.
@@ -114,6 +115,14 @@ export const COMMANDS: Command[] = [
     enabled: (s) => ready(s) && s.projects.length > 0,
     run: (s) => s.stepProject(-1),
   },
+  {
+    id: "all-projects",
+    label: "All Projects…",
+    help: "List all projects",
+    keys: [{ mod: true, code: "KeyP" }],
+    enabled: (s) => ready(s) && s.projects.length > 0,
+    run: (s) => s.toggleProjectList(),
+  },
   ...Array.from(
     { length: 9 },
     (_, index): Command => ({
@@ -142,6 +151,14 @@ export const COMMANDS: Command[] = [
     keys: [{ mod: true, alt: true, code: "KeyD" }],
     enabled: ready,
     run: (s) => s.setSettings({ ...s.settings, showCommitDate: !s.settings.showCommitDate }),
+  },
+  {
+    id: "page-frame",
+    label: (s) => (s.settings.pageFrame ? "Hide Page Frame" : "Show Page Frame"),
+    help: "Hide or show the frame around the page",
+    keys: [{ mod: true, alt: true, code: "KeyF" }],
+    enabled: ready,
+    run: (s) => s.setSettings({ ...s.settings, pageFrame: !s.settings.pageFrame }),
   },
   {
     id: "sidebar",
@@ -275,6 +292,19 @@ export const COMMANDS: Command[] = [
     enabled: free,
     run: (s) => s.deleteTask(selected(s)!),
   },
+  // Window. macOS has its own Full Screen item and key.
+  ...(IS_MAC
+    ? []
+    : [
+        {
+          id: "full-screen",
+          label: (s: State) => (s.fullScreen ? "Exit Full Screen" : "Full Screen"),
+          help: "Fill the screen, or leave full screen",
+          keys: [{ code: "F11" }],
+          enabled: () => true,
+          run: (s: State) => setFullScreen(!s.fullScreen),
+        },
+      ]),
   // Help
   { id: "shortcuts", label: "Keyboard Shortcuts…", keys: [{ mod: true, code: "Slash" }], enabled: () => true, run: (s) => s.present({ kind: "shortcuts" }) },
 ];
@@ -295,10 +325,10 @@ function menus(): { title: string; items: Entry[] }[] {
     ...app,
     { title: "File", items: ["new-task", "new-project", null, "import", "export", null, "back-up", "show-backups", null, "connectors", "run-connectors", ...(IS_MAC ? [] : [null, "settings", null, { native: "quit" }])] },
     ...edit,
-    { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", go, null, swimlanes, "commit-date", "sidebar"] },
+    { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", "all-projects", go, null, swimlanes, "commit-date", "page-frame", "sidebar"] },
     { title: "Project", items: ["project-settings", "edit-theme", "change-icon", "rename-project", null, "new-lane", "new-module", null, "export-project", "archived-items", "manage-projects", null, "archive-project", "delete-project"] },
     { title: "Work Item", items: ["open-task", "rename-task", "copy-id", "pin-task", "add-link", null, "open-commit", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
-    { title: "Window", items: [{ native: "minimize" }, { native: "maximize" }, ...(IS_MAC ? [null, { native: "fullscreen" }] : [])] },
+    { title: "Window", items: [{ native: "minimize" }, { native: "maximize" }, null, IS_MAC ? { native: "fullscreen" } : "full-screen"] },
     { title: "Help", items: ["shortcuts", ...(IS_MAC ? [] : [null, { native: "about" }])] },
   ];
 }

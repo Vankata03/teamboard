@@ -1,5 +1,6 @@
 import { ConnectorInfo } from "./backend/types";
 import { CARD_FIELDS } from "./display";
+import { APP_ICON_STYLES } from "./icons/appIcons";
 import { IS_MAC } from "./platform";
 import { ACCENTS } from "./settings";
 
@@ -7,11 +8,12 @@ import { ACCENTS } from "./settings";
 // Settings and Ctrl+K (⌘K) list the matches; picking one opens its pane and points out its row
 // (`SettingRow` with the same id). A new setting gets an entry here.
 
-export type SettingsPane = "general" | "appearance" | "board" | "data" | "connectors" | "agents";
+export type SettingsPane = "general" | "appearance" | "icon" | "board" | "data" | "connectors" | "agents";
 
 export const PANES: { pane: SettingsPane; label: string }[] = [
   { pane: "general", label: "General" },
   { pane: "appearance", label: "Appearance" },
+  { pane: "icon", label: "Icon" },
   { pane: "board", label: "Board" },
   { pane: "data", label: "Data" },
   { pane: "connectors", label: "Connectors" },
@@ -38,9 +40,19 @@ const SETTINGS: SettingEntry[] = [
   { id: "commitDestination", pane: "general", title: "Open commits in", keywords: `git repository openboard github viewer${IS_MAC ? " gitnav" : ""}` },
   { id: "showCommitDate", pane: "general", title: "Show commit dates", keywords: "git committed time hide work item" },
   { id: "confirmDelete", pane: "general", title: "Ask before deleting a work item", keywords: "confirm delete warning alert task" },
+  { id: "sidebarPeeks", pane: "general", title: "Show the hidden sidebar when pointing at the left edge", section: "Sidebar", keywords: "peek hover auto hide reveal mouse" },
+  { id: "swipeProjects", pane: "general", title: "Switch projects with a sideways swipe or the mouse's back and forward buttons", section: "Sidebar", keywords: "trackpad touchpad gesture two finger wheel space mouse button" },
   { id: "appearance", pane: "appearance", title: "Theme", keywords: "appearance mode dark light night system" },
   { id: "accent", pane: "appearance", title: "Accent color", keywords: `colour tint highlight ${ACCENTS.map((each) => each.token).join(" ")}` },
   { id: "themeTint", pane: "appearance", title: "Project theme", keywords: "color colour tint gradient sidebar window off" },
+  { id: "interfaceStyle", pane: "appearance", title: "Interface style", keywords: "buttons menus dialogs panels glass solid transparent translucent transparency blur" },
+  { id: "appIconLook", pane: "icon", title: "Look", section: "App icon", keywords: "dock taskbar light dark white black" },
+  { id: "appIcon", pane: "icon", title: "App icon", keywords: `logo dock taskbar window style ${APP_ICON_STYLES.map((each) => each.title).join(" ")}` },
+  { id: "cardStyle", pane: "board", title: "Cards", keywords: "card style glass solid transparent translucent transparency" },
+  { id: "pageFrame", pane: "appearance", title: "Frame around the page", section: "Page frame", keywords: "border inset window show hide" },
+  { id: "pageFrameWidth", pane: "appearance", title: "Frame width", section: "Page frame", keywords: "border margin inset size" },
+  { id: "pageCorners", pane: "appearance", title: "Page corners", section: "Page frame", keywords: "corner radius rounded round" },
+  { id: "pageFrameInFullScreen", pane: "appearance", title: "In full screen", section: "Page frame", keywords: "fullscreen keep hide frame" },
   { id: "swimlanes", pane: "board", title: "Swimlanes", keywords: "group row kanban none module priority label" },
   ...CARD_FIELDS.map(({ field, label }): SettingEntry => ({ id: `field-${field}`, pane: "board", title: label, section: "Card fields", keywords: `show${field === "due" ? " deadline" : field === "labels" ? " tags" : ""}` })),
   { id: "backlog", pane: "board", title: "Show the backlog on the board", keywords: "lane column hide" },

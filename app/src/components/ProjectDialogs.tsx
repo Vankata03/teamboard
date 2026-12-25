@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Module } from "../backend/types";
-import { backend, useModel } from "../model";
+import { backend, DRAFT_ID, useModel } from "../model";
 import { IconPicker, ProjectIcon } from "./IconPicker";
 import { ProjectConnectors } from "./ProjectConnectors";
 import { LabelEdits, NO_LABEL_EDITS, ProjectLabels } from "./ProjectLabels";
@@ -10,15 +10,15 @@ const COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "
 
 /** Change Icon: a click on an icon saves it and closes. */
 export function ProjectIconDialog({ projectId }: { projectId: string }) {
-  const { projects, setProjectIcon, present } = useModel();
-  const project = projects.find((p) => p.id === projectId);
+  const { projects, projectDraft, setProjectIcon, present } = useModel();
+  const project = projectId === DRAFT_ID ? projectDraft : projects.find((p) => p.id === projectId);
   if (!project) return null;
   const pick = (icon: string) => {
     present(null);
     setProjectIcon(project.id, icon);
   };
   return (
-    <Modal title={`Icon of ${project.name}`}>
+    <Modal title={`Icon of ${project.name || "the new project"}`}>
       <IconPicker icon={project.icon} onPick={pick} />
       <div className="dialog-buttons">
         <button className="button" onClick={() => present(null)}>
@@ -140,60 +140,6 @@ export function ProjectSettingsDialog() {
         </button>
         <button className="button prominent" disabled={!name.trim() || busy} onClick={() => save()}>
           Save
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-/** Every project, archived ones included: reorder, restore, open, or delete for good. */
-export function ManageProjectsDialog() {
-  const { version, projects, openProject, restoreProject, deleteProject, moveProject, present } = useModel();
-  const [all, setAll] = useState<Awaited<ReturnType<typeof backend.projects>>>([]);
-  useEffect(() => {
-    backend.projects(true).then(setAll, () => undefined);
-  }, [version, projects]);
-  return (
-    <Modal title="Projects">
-      <ul className="manage-list">
-        {all.map((project) => (
-          <li key={project.id} className="manage-row">
-            <span className="sidebar-key">{project.key}</span>
-            <span className="manage-name">{project.name}</span>
-            {!project.archived && (
-              <>
-                <button className="button small icon" aria-label={`Move ${project.name} up`} title="Move up" disabled={projects[0]?.id === project.id} onClick={() => moveProject(project.id, -1)}>
-                  ↑
-                </button>
-                <button className="button small icon" aria-label={`Move ${project.name} down`} title="Move down" disabled={projects[projects.length - 1]?.id === project.id} onClick={() => moveProject(project.id, 1)}>
-                  ↓
-                </button>
-              </>
-            )}
-            {project.archived ? (
-              <button className="button small" onClick={() => restoreProject(project.id)}>
-                Restore
-              </button>
-            ) : (
-              <button
-                className="button small"
-                onClick={() => {
-                  openProject(project.id);
-                  present(null);
-                }}
-              >
-                Open
-              </button>
-            )}
-            <button className="button small destructive" onClick={() => deleteProject(project)}>
-              Delete…
-            </button>
-          </li>
-        ))}
-      </ul>
-      <div className="dialog-buttons">
-        <button className="button" onClick={() => present(null)}>
-          Done
         </button>
       </div>
     </Modal>

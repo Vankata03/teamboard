@@ -6,11 +6,13 @@
 //! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`
 //! draws the menu bar the front end describes (`menu.rs`); `command_status` and
 //! `command_set_installed` find the `openboard` command shipped with the app and put it on the
-//! user's PATH (`command.rs`); `connector_call` lists, sets up and runs the workspace's connectors
+//! user's PATH (`command.rs`); `app_icon` and `set_app_icon` keep and show the icon picked in
+//! Settings (`icon.rs`); `connector_call` lists, sets up and runs the workspace's connectors
 //! through the core's `ffi::connector_call`.
 
 mod command;
 mod files;
+mod icon;
 mod menu;
 mod open;
 mod workspaces;
@@ -22,7 +24,7 @@ use openboard_core::ProjectStore;
 use openboard_core::connector::app::ConnectorHub;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use workspaces::{Registry, Workspace};
 
 struct App {
@@ -342,6 +344,14 @@ pub fn run() {
         })
         .manage(app)
         .manage(menu::MenuState::default())
+        // Another screen can need the icon at another size.
+        .on_window_event(|window, event| {
+            if let WindowEvent::ScaleFactorChanged { .. } = event
+                && let Some(window) = window.get_webview_window(window.label())
+            {
+                icon::restore(&window);
+            }
+        })
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             store_call,
@@ -363,6 +373,8 @@ pub fn run() {
             show_backups,
             command_status,
             command_set_installed,
+            icon::app_icon,
+            icon::set_app_icon,
             menu::set_menu,
             menu::menu_items,
             menu::menu_click
@@ -386,6 +398,15 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
         .title("OpenBoard")
         .inner_size(1280.0, 820.0)
         .min_inner_size(800.0, 500.0);
+    // The page draws the title bar on macOS: the window's buttons sit over the sidebar. Windows and
+    // Linux keep the system's, because their menu bar lives in it.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+    }
     if std::env::var("OPENBOARD_TEST_WINDOW").is_ok_and(|value| value == "secondary") {
         // Placed before it's shown: showing a window afterwards would bring it to the front.
         builder = builder.focused(false);
@@ -397,7 +418,8 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
             builder = builder.position(f64::from(at.x) / scale + 40.0, f64::from(at.y) / scale + 40.0);
         }
     }
-    builder.build()?;
+    let window = builder.build()?;
+    icon::restore(&window);
     Ok(())
 }
 

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { LaunchFailure as Failure } from "../backend/types";
+import { AppMark } from "../icons/AppMark";
 import { useModel } from "../model";
+import { DRAG_REGION } from "../window";
 
 /**
  * Shown in place of the window when the workspace used last didn't open on start: why, where its
@@ -18,8 +20,9 @@ export function LaunchFailure({ failure }: { failure: Failure | null }) {
   };
 
   return (
-    <div className="setup">
+    <div className="setup" {...DRAG_REGION}>
       <div className="setup-box launch-failure">
+        <AppMark />
         <h1>Can't open your data</h1>
         <p className="setup-lead">
           {failure?.workspace ? `The workspace “${failure.workspace.name}” didn't open.` : "The list of your workspaces didn't open."}

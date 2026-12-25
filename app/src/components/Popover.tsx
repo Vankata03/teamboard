@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useDismiss, useFocusReturn, useOpensUp } from "./Menu";
+import { useDismiss, useFocusReturn, useOnlyOpen, useOpensUp } from "./Menu";
 
 interface Props {
   label: React.ReactNode;
@@ -19,6 +19,7 @@ export function Popover({ label, title, name, active, fromLeft, children }: Prop
   const panel = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
   useDismiss(open, root, close);
+  useOnlyOpen(open, root, close);
   useFocusReturn(open);
   const up = useOpensUp(open, root, panel);
   // One that starts at the button moves left as far as it must to stay inside the panel or dialog.

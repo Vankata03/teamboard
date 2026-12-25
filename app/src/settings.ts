@@ -5,8 +5,17 @@ export type Appearance = "system" | "light" | "dark";
 /** Where the open project's theme tints the window. */
 export type ThemeTint = "window" | "sidebar" | "off";
 
+/** See-through surfaces that let the project's theme show, or opaque ones. */
+export type SurfaceStyle = "glass" | "solid";
+
 /** Where Open Commit shows a commit. GitNav runs on macOS only, so only there it's offered. */
 export type CommitDestination = "openboard" | "github" | "gitnav";
+
+/** In full screen the page frame stays, or the page fills the screen. */
+export type FullScreenFrame = "keep" | "hide";
+/** The page frame's limits, in pixels, as in the Mac app. */
+export const FRAME_WIDTHS = { min: 2, max: 16 };
+export const PAGE_CORNERS = { min: 0, max: 20 };
 
 export interface Settings {
   appearance: Appearance;
@@ -20,14 +29,45 @@ export interface Settings {
   automaticBackups: boolean;
   /** Where the project theme tints: sidebar and window, the sidebar only, or nowhere. */
   themeTint: ThemeTint;
+  /** Buttons, menus, dialogs and panels everywhere. */
+  interfaceStyle: SurfaceStyle;
+  /** The board's cards, whatever the rest of the app wears. */
+  cardStyle: SurfaceStyle;
   commitDestination: CommitDestination;
   /** The task panel shows when a commit was made. */
   showCommitDate: boolean;
   /** Where a new work item lands in its lane. */
   newTaskPosition: "top" | "bottom";
+  /** The page sits on a rounded card with the project's theme around it. */
+  pageFrame: boolean;
+  pageFrameWidth: number;
+  pageCorners: number;
+  pageFrameInFullScreen: FullScreenFrame;
+  /** The hidden sidebar slides in while the pointer is at the window's left edge. */
+  sidebarPeeks: boolean;
+  /** A sideways swipe, or the mouse's back and forward buttons, over the sidebar switch projects. */
+  swipeProjects: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { appearance: "system", accent: "indigo", confirmDelete: true, openAt: "last", automaticBackups: true, themeTint: "window", commitDestination: "openboard", showCommitDate: true, newTaskPosition: "bottom" };
+export const DEFAULT_SETTINGS: Settings = {
+  appearance: "system",
+  accent: "indigo",
+  confirmDelete: true,
+  openAt: "last",
+  automaticBackups: true,
+  themeTint: "window",
+  interfaceStyle: "glass",
+  cardStyle: "glass",
+  commitDestination: "openboard",
+  showCommitDate: true,
+  newTaskPosition: "bottom",
+  pageFrame: true,
+  pageFrameWidth: 8,
+  pageCorners: 12,
+  pageFrameInFullScreen: "keep",
+  sidebarPeeks: true,
+  swipeProjects: true,
+};
 
 export const ACCENTS: { token: string; light: string; dark: string }[] = [
   { token: "indigo", light: "#4f5bd5", dark: "#8b93f5" },
@@ -56,7 +96,13 @@ export function saveSettings(settings: Settings) {
   }
 }
 
-/** Puts the appearance and accent on the page: `data-theme` and the accent variables. */
+/** The system's Reduce transparency setting. Web views that don't know the query never match it. */
+export const reducedTransparency = window.matchMedia("(prefers-reduced-transparency: reduce)");
+
+/**
+ * Puts the look on the page: `data-theme`, the accent variables, and `data-interface` and
+ * `data-cards` (`glass` or `solid`). With Reduce transparency on, everything is solid.
+ */
 export function applySettings(settings: Settings) {
   const root = document.documentElement;
   if (settings.appearance === "system") delete root.dataset.theme;
@@ -64,4 +110,6 @@ export function applySettings(settings: Settings) {
   const accent = ACCENTS.find((each) => each.token === settings.accent) ?? ACCENTS[0];
   root.style.setProperty("--accent-light", accent.light);
   root.style.setProperty("--accent-dark", accent.dark);
+  root.dataset.interface = reducedTransparency.matches ? "solid" : settings.interfaceStyle;
+  root.dataset.cards = reducedTransparency.matches ? "solid" : settings.cardStyle;
 }

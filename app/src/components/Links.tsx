@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isWebLink } from "../backend/backend";
 import { ItemLink, LinkKind, OutsideLink, Task } from "../backend/types";
 import { backend, useModel } from "../model";
-import { ContextMenu } from "./Menu";
+import { ContextMenu, useOnlyOpen } from "./Menu";
 
 type Choice = "blocks" | "blocked-by" | "relates" | "evidence";
 
@@ -29,6 +29,8 @@ export function Links({ task }: { task: Task }) {
   const [elsewhere, setElsewhere] = useState<Record<string, Task | null>>({});
   /** The outside link whose copy menu is open, and where. */
   const [copying, setCopying] = useState<{ link: OutsideLink; x: number; y: number } | null>(null);
+  const root = useRef<HTMLElement>(null);
+  useOnlyOpen(copying !== null, root, () => setCopying(null));
   const [adding, setAdding] = useState(false);
   const [choice, setChoice] = useState<Choice>("blocks");
   const [target, setTarget] = useState<Task | null>(null);
@@ -112,7 +114,7 @@ export function Links({ task }: { task: Task }) {
   };
 
   return (
-    <section className="links" aria-label="Links">
+    <section ref={root} className="links" aria-label="Links">
       <div className="links-header">
         <span>Links</span>
         {!adding && (
