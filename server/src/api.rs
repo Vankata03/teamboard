@@ -40,6 +40,9 @@ const MAX_IMPORT: usize = 256 * 1024 * 1024;
 const IMPORT_WAIT: Duration = Duration::from_secs(2 * 60);
 const COOKIE: &str = "openboard_session";
 const REVISION: HeaderName = HeaderName::from_static("x-openboard-revision");
+/// The user a request is meant for. Every tab of a browser has the same cookie, so after another user
+/// signs in, a tab left open would act as them.
+const USER: HeaderName = HeaderName::from_static("x-openboard-user");
 /// Copies of a workspace file kept from before imports; older ones go.
 const KEPT_BACKUPS: usize = 10;
 
@@ -222,6 +225,9 @@ async fn find_caller(app: &Arc<App>, request: &mut Request) -> Result<Option<Hea
     let used = session.clone();
     let found = app.blocking(move |app| app.accounts.use_session(&used)).await?;
     let Some((user, moved)) = found else { return Ok(None) };
+    if request.headers().get_all(USER).iter().any(|meant| meant.as_bytes() != user.id.as_bytes()) {
+        return Err(ApiError::signed_out());
+    }
     request.extensions_mut().insert(Caller { user, session });
     Ok(if moved { Some(cookie(app, &token, SESSION_DAYS)?) } else { None })
 }

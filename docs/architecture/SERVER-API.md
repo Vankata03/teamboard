@@ -8,12 +8,13 @@ The contract between `openboard-server` (`server/`) and the browser client (`Htt
 - A success answers with status 200 and `{"ok": <value>}`. A failure answers with `{"error": {"kind", "message"}}`, where `message` is a sentence that can be shown to the user.
 - A request that changes something must send `Content-Type: application/json`, with `{}` when there is nothing to say. When it carries an `Origin` header, that origin must be the server's own.
 - Sign-in sets the cookie `openboard_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when the public URL is https). There are no other credentials yet.
+- A request may carry `X-OpenBoard-User`, the id of the user it is meant for. When the session belongs to somebody else, the server answers `signed_out` and does nothing. All tabs of a browser share one cookie, so without it a tab left open would write as whoever signed in last in another tab.
 
 | Kind | Status | Meaning |
 | --- | --- | --- |
 | `bad_call` | 400 | An unknown method, or a missing or malformed argument |
 | `invalid_input`, `import` | 422 | A rule refused it, or an email or password is wrong |
-| `signed_out` | 401 | No session, or one that ended |
+| `signed_out` | 401 | No session, one that ended, or not the one of the user in `X-OpenBoard-User` |
 | `forbidden` | 403 | The role does not allow it, the origin is wrong, or the setup code is |
 | `not_found` | 404 | It does not exist, or the user may not know that it does |
 | `conflict` | 409 | Taken or used up: an email, a handle, setup that is already done |
@@ -58,7 +59,7 @@ An invite's `created_by` is the handle of who made it.
 
 The setup code is printed in the server's log on each start while there are no users. It keeps a stranger who finds a fresh server from becoming its owner. The first user is the server's administrator and the owner of the first workspace.
 
-Passwords have at least 10 characters. A wrong email and a wrong password get the same answer, `invalid_input`; `signed_out` always means that there is no session. A session ends 30 days after it was last used.
+Passwords have at least 10 characters. A wrong email and a wrong password get the same answer, `invalid_input`; `signed_out` always means that there is no session for the user who asks. A session ends 30 days after it was last used.
 
 ## Workspaces, members and invites
 

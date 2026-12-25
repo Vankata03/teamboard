@@ -49,6 +49,36 @@ fn only_one_of_many_setups_at_once_wins() {
 }
 
 #[test]
+fn a_request_meant_for_another_user_does_nothing() {
+    let server = TestServer::start();
+    let mut ana = server.owner();
+    let team = ana.workspace();
+    let mut bob = ana.bring(&team, "bob", "member");
+    let (ana_id, bob_id) = (ana.user_id(), bob.user_id());
+    let project = ana.call(&team, "create_project", json!({ "name": "Website" })).ok();
+
+    // A tab that Ana left open, after Bob signed in with the same browser.
+    let mut tab = bob.clone();
+    tab.extra = vec![("X-OpenBoard-User".into(), ana_id.clone())];
+    let rename = json!({ "id": project["id"], "name": "Changed" });
+    tab.call(&team, "rename_project", rename.clone()).refused("signed_out");
+    tab.patch("/me", json!({ "name": "Changed" })).refused("signed_out");
+    tab.get("/me").refused("signed_out");
+    tab.delete("/session").refused("signed_out");
+    assert_eq!(ana.call(&team, "projects", json!({ "include_archived": false })).ok()[0]["name"], "Website");
+    assert_eq!(bob.get("/me").ok()["user"]["name"], "bob", "Bob is still signed in, with his name");
+
+    // For the session's own user it's as if it weren't there, and signing in needs no user yet.
+    tab.extra = vec![("X-OpenBoard-User".into(), bob_id)];
+    tab.call(&team, "rename_project", rename).ok();
+    let mut fresh = server.client();
+    fresh.extra = vec![("X-OpenBoard-User".into(), ana_id)];
+    fresh.get("/me").refused("signed_out");
+    fresh.sign_in("ana@example.com", PASSWORD).ok();
+    fresh.get("/me").ok();
+}
+
+#[test]
 fn signing_in_and_out() {
     let server = TestServer::start();
     let mut owner = server.owner();
