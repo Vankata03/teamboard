@@ -2416,7 +2416,8 @@ else if (settings.title === "slow") {
     await page.getByRole("button", { name: "Connectors need a look" }).click();
     await row.getByRole("button", { name: "Send", exact: true }).click();
     await row.getByText("Send it?").first().waitFor({ state: "detached" });
-    expect(probeNow().last_run.status === "Sent", JSON.stringify(probeNow().last_run));
+    // The question goes as the action starts; the run is on record once it ends.
+    await until("the action ended", () => probeNow().last_run?.status === "Sent");
   });
 
   await check("a connector's item shows its outside link", async () => {
