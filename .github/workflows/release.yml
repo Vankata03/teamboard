@@ -1,14 +1,17 @@
-# Push a tag like v0.2.0 and this builds the app on a Mac, attaches the DMG to
-# a GitHub release with notes written from the merged pull requests, and
-# redeploys the site so it shows the new version.
+# Push a tag like v0.2.0 and this builds and checks the installers for Windows, macOS and Linux
+# (desktop.yml), attaches them to a GitHub release with notes written from the merged pull
+# requests, and redeploys the site so it shows the new version.
 #
 #   git tag v0.2.0 && git push origin v0.2.0
 #
-# The DMG is attached twice: OpenBoard-0.2.0.dmg, and OpenBoard.dmg, which the
-# site's download links point at through releases/latest, so they never change.
-# The Linux app goes beside it the same way: OpenBoard-0.2.0-linux-x86_64.tar.gz and
-# OpenBoard-linux-x86_64.tar.gz. Unpack it and run ./install.sh; the font and icons are inside.
-# The Windows zips (x64 and arm64) attach the same way after the DMG job creates the release.
+# Each installer is attached twice: with the version in its name (OpenBoard-0.2.0.dmg), and without
+# (OpenBoard.dmg), which download links point at through releases/latest, so they never change:
+#
+#   OpenBoard.dmg                        macOS, Apple silicon
+#   OpenBoard-windows-x64-setup.exe      Windows
+#   OpenBoard-windows-arm64-setup.exe    Windows on ARM
+#   OpenBoard-linux-amd64.deb            Debian and Ubuntu
+#   OpenBoard-linux-x86_64.rpm           Fedora and openSUSE
 name: Release
 
 on:
@@ -21,130 +24,56 @@ permissions:
   contents: read
 
 jobs:
-  dmg:
-    runs-on: macos-26
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        run: |
+          # Installers take three numbers only.
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Run this on a tag like v0.2.0 (Use workflow from › Tags)."
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  # Only when every platform's packages were built and passed, so a release is never half there.
+  publish:
+    needs: [version, packages]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      # The runner's default Xcode can be older than the one the app is written against, and an older
-      # Swift compiler crashed building it (signal 11). Use the newest Xcode the image has.
-      - name: Use the newest Xcode
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: OpenBoard-*
+          path: dist
+          merge-multiple: true
+      - name: Add the names with the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          xcode=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          echo "$xcode"
-          swift --version
-          echo "::notice title=Toolchain::$(basename "$xcode"), $(swift --version 2>&1 | head -1)"
-      - name: Test the core
-        working-directory: core
-        run: cargo test --locked
-      - name: Build the app and the DMG
-        run: |
-          [[ "$GITHUB_REF_TYPE" == tag ]] || { echo "Run this on a tag (Use workflow from › Tags), like v0.1.0."; exit 1; }
-          version="${GITHUB_REF_NAME#v}"
-          VERSION="$version" mac/build.sh --dmg
-          cp "dist/OpenBoard-$version.dmg" dist/OpenBoard.dmg
+          set -euo pipefail
+          cd dist
+          for file in OpenBoard.dmg OpenBoard-windows-x64-setup.exe OpenBoard-windows-arm64-setup.exe OpenBoard-linux-amd64.deb OpenBoard-linux-x86_64.rpm; do
+            cp "$file" "OpenBoard-$VERSION${file#OpenBoard}"
+          done
+          ls -l
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.dmg --title "OpenBoard ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
-
-  linux:
-    needs: dmg
-    # The oldest Ubuntu with GTK 4.12, so the binary runs on it and everything newer.
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - name: GTK 4
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev
-      - name: Test and build
-        working-directory: linux
-        run: cargo test --locked && cargo build --release --locked
-      - name: Pack
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          mkdir -p dist/OpenBoard
-          cp linux/target/release/openboard linux/install.sh linux/fonts/Inter-LICENSE.txt LICENSE dist/OpenBoard/
-          cp site/shared/icons/columns-dark.png dist/OpenBoard/openboard.png
-          tar -C dist -czf "dist/OpenBoard-$version-linux-x86_64.tar.gz" OpenBoard
-          cp "dist/OpenBoard-$version-linux-x86_64.tar.gz" dist/OpenBoard-linux-x86_64.tar.gz
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz
-
-  windows:
-    needs: dmg
-    runs-on: windows-latest
-    timeout-minutes: 40
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-      - name: Rust tests
-        working-directory: core
-        run: cargo test --locked
-      - name: Build the core (x64)
-        working-directory: core
-        run: cargo build --release --locked --lib --bin openboard
-      - name: Build the core (ARM64)
-        working-directory: core
-        run: |
-          rustup target add aarch64-pc-windows-msvc
-          cargo build --release --locked --lib --bin openboard --target aarch64-pc-windows-msvc
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 8.0.x
-      # dotnet runs from windows/, where global.json pins the SDK.
-      - name: Test the C# core against the Rust DLL
-        working-directory: windows
-        run: dotnet test tests/OpenBoard.Core.Tests -c Release --logger "console;verbosity=normal"
-      - name: Publish the app (x64 and ARM64)
-        working-directory: windows
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
-          $root = (Resolve-Path ..).Path
-          dotnet publish src/OpenBoard.App -c Release -r win-x64 -p:Platform=x64 `
-            -p:Version=$version -p:CoreLibraryDir="$root/target/release/" -o "$root/dist/OpenBoard-windows-x64"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          dotnet publish src/OpenBoard.App -c Release -r win-arm64 -p:Platform=ARM64 `
-            -p:Version=$version -p:CoreLibraryDir="$root/target/aarch64-pc-windows-msvc/release/" -o "$root/dist/OpenBoard-windows-arm64"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Check the published files
-        shell: pwsh
-        run: |
-          foreach ($arch in 'x64', 'arm64') {
-            foreach ($file in 'OpenBoard.exe', 'bin/openboard.exe', 'openboard_core.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri') {
-              $path = "dist/OpenBoard-windows-$arch/$file"
-              if (-not (Test-Path $path)) { Write-Host "missing $path"; exit 1 }
-            }
-          }
-          $guide = & dist/OpenBoard-windows-x64/bin/openboard.exe help 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $guide -notmatch 'Working with OpenBoard tasks') { Write-Host $guide; exit 1 }
-      - name: Pack
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          Compress-Archive -Path dist/OpenBoard-windows-x64/* -DestinationPath "artifacts/OpenBoard-$version-windows-x64.zip"
-          Copy-Item "artifacts/OpenBoard-$version-windows-x64.zip" artifacts/OpenBoard-windows-x64.zip
-          Compress-Archive -Path dist/OpenBoard-windows-arm64/* -DestinationPath "artifacts/OpenBoard-$version-windows-arm64.zip"
-          Copy-Item "artifacts/OpenBoard-$version-windows-arm64.zip" artifacts/OpenBoard-windows-arm64.zip
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: gh release upload "$env:GITHUB_REF_NAME" artifacts/*.zip --clobber
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "OpenBoard $VERSION" --generate-notes --verify-tag
 
   site:
-    needs: dmg
+    needs: publish
     uses: ./.github/workflows/pages.yml
     permissions:
       contents: read
