@@ -12,8 +12,9 @@ the app's theme editor that recolors a small window.
   release.
 - `shared/clips/`: the motion clips, light and dark, as MP4 with a still. `shared/clips.js` plays
   them (only on screen, never with reduced motion).
-- `shared/shots/`: app screenshots from `mac/tools/snap.sh`, as JPEG at 2000 px wide.
-- `shared/icons/`: the ten app icons as light and dark tiles, from `mac/tools/make_icon --tiles`.
+- `shared/shots/`: screenshots of the native Mac app, as JPEG at 2000 px wide.
+- `shared/icons/`: the ten app icons as light and dark tiles, drawn by the native Mac app's
+  `mac/tools/make_icon.swift` (see `docs/legacy/NATIVE-APPS.md` for where that is).
 
 ## Preview
 
