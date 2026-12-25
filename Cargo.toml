@@ -1,7 +1,8 @@
-# The Rust workspace. New crates (sync, server) join `members` as they're added.
+# The Rust workspace: the core, the team server, and the desktop shell. The sync crate joins `members`
+# when it's added.
 [workspace]
 resolver = "3"
-members = ["core", "app/src-tauri"]
+members = ["core", "server", "app/src-tauri"]
 
 [profile.release]
 codegen-units = 1

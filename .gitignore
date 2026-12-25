@@ -1,6 +1,8 @@
 .DS_Store
 /dist/
 /target/
+# The team server's data when it runs from here with its defaults
+/data/
 .idea/
 
 # The maintainer's own files, kept out of the repository (they stay on disk)
