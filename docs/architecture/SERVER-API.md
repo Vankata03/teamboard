@@ -29,11 +29,15 @@ type ProjectRole = "member" | "viewer" | "none";
 
 interface User { id: string; email: string; name: string; handle: string; server_admin: boolean }
 interface WorkspaceInfo { id: string; name: string; role: Role }
-interface Me { user: User; workspaces: WorkspaceInfo[] }
+interface MyWorkspace extends WorkspaceInfo { read_only: string[] }
+interface Me { user: User; workspaces: MyWorkspace[] }
+interface Joined extends Me { workspace_id: string }
 interface Member { user_id: string; email: string; name: string; handle: string; role: Role; joined_at: number }
 interface Invite { id: string; role: Role; created_by: string; created_at: number; expires_at: number }
 interface Grant { user_id: string; project_id: string; role: ProjectRole }
 ```
+
+`read_only` has the ids of the projects that a grant makes read-only for this user, so that a client can leave out what they can't do there. It is empty for everybody but members: a viewer reads everywhere, and owners and admins are not narrowed. It never names a project that is hidden from the user. The id of a project that was deleted may stay in it. Every change to a grant or a role moves the workspace's revision, so a client that reads `GET /me` again at each new revision is up to date.
 
 An invite's `created_by` is the handle of who made it.
 
@@ -73,12 +77,13 @@ Passwords have at least 10 characters. A wrong email and a wrong password get th
 | `POST W/invites` | `{ role, days? }` | admin | `{ invite: Invite, token }`; the token is shown this once |
 | `DELETE W/invites/{id}` | `{}` | admin | `null` |
 | `POST /invites/look` | `{ token }` | anyone | `{ workspace, role, invited_by }`, with names |
-| `POST /invites/accept` | `{ token }` | signed in | `Me` |
-| `POST /invites/join` | `{ token, email, name, handle?, password }` | anyone | `Me`, signed in to a new account |
+| `POST /invites/accept` | `{ token }` | signed in | `Joined` |
+| `POST /invites/join` | `{ token, email, name, handle?, password }` | anyone | `Joined`, signed in to a new account |
 
 - An invite works once and expires after 7 days unless `days` (1 to 30) says otherwise. The link is `<server>/#/join/<token>`; the part after `#` is never sent to a server, so tokens stay out of access logs.
 - Only an owner can make, change or remove an owner or an admin. A workspace always keeps at least one owner.
 - Accepting an invite never changes the role of somebody who is a member already. The invite isn't used up then.
+- `workspace_id` in `Joined` is the workspace the invite leads to, also for somebody who was in it already.
 - When a member is removed or gets a lower role, the invites they made that they could no longer make stop working.
 - `GET W/grants` leaves out grants for projects that were deleted, and those of people who left. They are kept, so a project that an import brings back is still narrowed, and so is a member who returns through another invite.
 

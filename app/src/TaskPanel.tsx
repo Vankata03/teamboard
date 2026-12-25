@@ -306,7 +306,7 @@ function History({ task, version }: { task: Task; version: number | null }) {
       await useModel.getState().reload();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
-      useModel.getState().noteRefusal(failure, task.project_id);
+      useModel.getState().noteRefusal(failure);
     }
     setRestoring(null);
   };

@@ -1,6 +1,6 @@
 import { BridgeBackend, DataFiles, LiveEvents, Shell, TeamServer, Workspaces } from "./backend";
 import { listen } from "./live";
-import { Grant, ImportSummary, Invite, InviteOffer, Me, Member, ProjectRole, Role, StoreError, Workspace, WorkspaceList } from "./types";
+import { Grant, ImportSummary, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, StoreError, Workspace, WorkspaceList } from "./types";
 import { recall, remember } from "../storage";
 
 // The browser's side of the interfaces in `backend.ts`: requests to the team server that served the
@@ -187,10 +187,10 @@ export class HttpServer implements TeamServer {
     return ask<InviteOffer>("POST", "/invites/look", { token });
   }
   acceptInvite(token: string) {
-    return askSignedIn<Me>("POST", "/invites/accept", { token });
+    return askSignedIn<Joined>("POST", "/invites/accept", { token });
   }
   joinWithInvite(account: Parameters<TeamServer["joinWithInvite"]>[0]) {
-    return ask<Me>("POST", "/invites/join", account);
+    return ask<Joined>("POST", "/invites/join", account);
   }
 
   listen(workspaceId: string, events: LiveEvents) {

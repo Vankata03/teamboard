@@ -1,4 +1,4 @@
-import { Me, StoreError, Workspace } from "./backend/types";
+import { Joined, Me, StoreError, Workspace } from "./backend/types";
 import { server, useModel } from "./model";
 import { remember } from "./storage";
 
@@ -101,12 +101,8 @@ export async function signIn(email: string, password: string) {
 
 export const setUp = async (account: Parameters<NonNullable<typeof server>["setUp"]>[0]) => open(await server!.setUp(account));
 
-/** Opens the workspace an invite led to: a new one, or by its name one the user was in already. */
-export async function join(accepted: Me, name: string) {
-  const before = model().me?.workspaces.map((each) => each.id) ?? [];
-  const added = accepted.workspaces.find((each) => !before.includes(each.id)) ?? accepted.workspaces.find((each) => each.name === name);
-  await open(accepted, added?.id);
-}
+/** Opens the workspace an invite led to. */
+export const join = ({ workspace_id, ...me }: Joined) => open(me, workspace_id);
 
 /** Signs out and starts the page anew, so nothing of this user's is left in it. */
 export async function signOut() {
@@ -137,12 +133,11 @@ function sessionEnded() {
 const asWorkspaces = (me: Me): Workspace[] => me.workspaces.map((each) => ({ ...each, kind: "server", path: "" }));
 
 /**
- * Reads the user's workspaces and roles, and the members, again. `forgive` forgets which projects were
- * found to be read-only, so a grant that was lifted is noticed. One at a time, or two that find a
- * workspace gone would both open the next.
+ * Reads the user's workspaces, roles and read-only projects, and the members, again. One at a time, or
+ * two that find a workspace gone would both open the next.
  */
-export function refreshAccess(forgive = true): Promise<void> {
-  const reading = lastRead.then(() => readAccess(forgive));
+export function refreshAccess(): Promise<void> {
+  const reading = lastRead.then(readAccess);
   lastRead = reading.catch(() => undefined);
   return reading;
 }
@@ -155,16 +150,16 @@ async function accessMayHaveChanged() {
   accessDue = true;
   await lastRead;
   accessDue = false;
-  await refreshAccess(false).catch(() => undefined);
+  await refreshAccess().catch(() => undefined);
 }
 
-async function readAccess(forgive: boolean) {
+async function readAccess() {
   const me = await server!.me();
   const { workspaces, gate } = model();
   if (!workspaces || gate) return set({ me });
   const open = workspaces.workspaces.find((each) => each.id === workspaces.current);
   const lost = open && !me.workspaces.some((each) => each.id === open.id);
-  set({ me, ...(forgive ? { readOnly: [] } : {}), workspaces: { ...workspaces, workspaces: asWorkspaces(me), current: lost && me.workspaces.length === 0 ? null : workspaces.current } });
+  set({ me, workspaces: { ...workspaces, workspaces: asWorkspaces(me), current: lost && me.workspaces.length === 0 ? null : workspaces.current } });
   if (!lost) return void loadMembers();
   const next = me.workspaces[0];
   const gone = `You no longer have access to ${open.name}.`;
@@ -200,7 +195,7 @@ export async function renameWorkspace(name: string) {
   const id = model().workspaces?.current;
   if (!id) return;
   await server!.renameWorkspace(id, name);
-  await refreshAccess(false);
+  await refreshAccess();
 }
 
 // MARK: Live updates
@@ -236,7 +231,7 @@ function follow() {
   }
   if (counted !== refusals) {
     refusals = counted;
-    void refreshAccess(false).catch(() => undefined);
+    void refreshAccess().catch(() => undefined);
   }
 }
 

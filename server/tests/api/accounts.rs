@@ -194,11 +194,16 @@ fn invites_are_listed_revoked_and_accepted_by_people_with_an_account() {
     server.client().post("/invites/accept", accept(&token)).refused("signed_out");
     let me = bo.post("/invites/accept", accept(&token)).ok();
     assert_eq!(me["workspaces"].as_array().unwrap().len(), 2);
+    assert_eq!(me["workspace_id"], json!(second));
     // Somebody who is in already keeps their role, and the invite stays for whom it was meant.
     let token = owner.invite(&second, "owner");
     let me = bo.post("/invites/accept", accept(&token)).ok();
     assert_eq!(me["workspaces"][1]["role"], "member");
+    assert_eq!(me["workspace_id"], json!(second));
     server.client().post("/invites/look", accept(&token)).ok();
+    // A new account learns it too.
+    let joined = server.client().post("/invites/join", new_account(&token, "cy")).ok();
+    assert_eq!((&joined["workspace_id"], &joined["user"]["handle"]), (&json!(second), &json!("cy")));
 }
 
 #[test]

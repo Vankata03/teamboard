@@ -56,7 +56,7 @@ export function AccountPane() {
           autoComplete="name"
           save={async (name) => {
             await server!.rename(name);
-            await refreshAccess(false);
+            await refreshAccess();
           }}
         />
       </SettingRow>

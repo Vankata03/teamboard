@@ -1,4 +1,4 @@
-import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, Grant, Invite, InviteOffer, Me, Member, ProjectRole, Role, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, Grant, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -135,8 +135,8 @@ export interface TeamServer {
   createInvite(workspaceId: string, role: Role, days: number): Promise<{ invite: Invite; link: string }>;
   revokeInvite(workspaceId: string, id: string): Promise<void>;
   lookAtInvite(token: string): Promise<InviteOffer>;
-  acceptInvite(token: string): Promise<Me>;
-  joinWithInvite(account: { token: string; email: string; name: string; handle?: string; password: string }): Promise<Me>;
+  acceptInvite(token: string): Promise<Joined>;
+  joinWithInvite(account: { token: string; email: string; name: string; handle?: string; password: string }): Promise<Joined>;
 
   /** Listens for changes to a workspace until the returned function is called. */
   listen(workspaceId: string, events: LiveEvents): { stop(): void; retryNow(): void };

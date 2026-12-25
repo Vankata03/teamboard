@@ -230,6 +230,38 @@ fn a_viewer_grant_leaves_reading() {
 }
 
 #[test]
+fn people_learn_which_projects_a_grant_makes_read_only() {
+    let mut team = team();
+    let workspace = team.workspace.clone();
+    let mut project = |name: &str| team.owner.call(&workspace, "create_project", json!({ "name": name })).ok();
+    let (read, hidden, open) = (project("Read"), project("Hidden"), project("Open"));
+    let mut member = team.owner.bring(&workspace, "bo", "member");
+    let read_only = |client: &mut Client| client.get("/me").ok()["workspaces"][0]["read_only"].clone();
+    assert_eq!(read_only(&mut member), json!([]));
+    team.grant(&mut member, &read, json!("viewer"));
+    team.grant(&mut member, &hidden, json!("none"));
+    team.grant(&mut member, &open, json!("member"));
+    assert_eq!(read_only(&mut member), json!([read["id"]]));
+    // Nothing in the answer tells of a hidden project, nor of other people's grants.
+    assert!(!member.get("/me").text.contains(id(&hidden)));
+    assert_eq!(read_only(&mut team.owner), json!([]));
+    assert_eq!(read_only(&mut team.owner.bring(&workspace, "cy", "member")), json!([]));
+
+    // Every answer with a `Me` has it, and it follows the grant and the role.
+    let again = member.sign_in("bo@example.com", crate::support::PASSWORD).ok();
+    assert_eq!(again["workspaces"][0]["read_only"], json!([read["id"]]));
+    team.grant(&mut member, &hidden, json!("viewer"));
+    assert_eq!(read_only(&mut member).as_array().unwrap().len(), 2);
+    let path = format!("/workspaces/{workspace}/members/{}", member.user_id());
+    team.owner.patch(&path, json!({ "role": "admin" })).ok();
+    assert_eq!(read_only(&mut member), json!([]));
+    team.owner.patch(&path, json!({ "role": "member" })).ok();
+    team.grant(&mut member, &hidden, Value::Null);
+    team.grant(&mut member, &read, Value::Null);
+    assert_eq!(read_only(&mut member), json!([]));
+}
+
+#[test]
 fn ids_of_another_project_carry_nothing_past_a_grant() {
     let mut team = team();
     let workspace = team.workspace.clone();

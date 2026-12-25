@@ -650,11 +650,11 @@ async fn accept_invite(
     let rules = [(&INVITE_ADDRESS, address.as_str()), (&INVITE_ACCOUNT, caller.user.id.as_str())];
     let session = caller.session.clone();
     let accepting = app.trying_invite(&rules, move |app| {
-        let (me, joined) = app.accounts.accept_invite(&session, &token)?;
-        if let Some(workspace) = joined {
-            app.joined(&workspace);
+        let (joined, new) = app.accounts.accept_invite(&session, &token)?;
+        if new {
+            app.joined(&joined.workspace_id);
         }
-        Ok(me)
+        Ok(joined)
     });
     accepting.await.map(ok)
 }
@@ -677,12 +677,12 @@ async fn join(State(app): Shared, Extension(Address(address)): Extension<Address
     let token = new_token()?;
     let session = token_hash(&token);
     let joining = app.trying_invite(&rules, move |app| {
-        let (me, workspace) = app.accounts.join(&invite, &user, &session)?;
-        app.joined(&workspace);
-        Ok(me)
+        let joined = app.accounts.join(&invite, &user, &session)?;
+        app.joined(&joined.workspace_id);
+        Ok(joined)
     });
-    let me = joining.await?;
-    signed_in(&app, me, &token)
+    let joined = joining.await?;
+    signed_in(&app, joined, &token)
 }
 
 // The workspace's data

@@ -72,7 +72,7 @@ async function saveTheme(original: Project, edited: Project) {
     await useModel.getState().reload();
   } catch (failure) {
     useModel.setState({ error: failure instanceof Error ? failure.message : String(failure) });
-    useModel.getState().noteRefusal(failure, edited.id);
+    useModel.getState().noteRefusal(failure);
   }
   useThemePreview.setState({ project: null });
 }
