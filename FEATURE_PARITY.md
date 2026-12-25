@@ -211,7 +211,7 @@ Headline gaps:
 | Export all data to JSON | ✅ ⇧⌘E | ✅ Ctrl+Shift+E | ✅ Ctrl+Shift+E | ✅ Ctrl+Shift+E (⇧⌘E), Settings, palette |
 | Export one project | ✅ Project menu | ✅ Project menu | ✅ Project menu | ✅ Project menu |
 | Import with Merge / Replace All | ✅ mode alert, summary alert | ✅ mode dialog, summary dialog | ✅ confirm dialog (merge default); Replace writes a safety backup first; summary in a generic message dialog | ✅ Merge or Replace All dialog, summary dialog; Replace writes a backup to `Backups/` first; checked end to end |
-| Import older export versions (v1–13) | ✅ same core importer | ✅ | ✅ | ✅ same core importer |
+| Import older export versions (v1–14) | ✅ same core importer | ✅ | ✅ | ✅ same core importer |
 | Automatic daily backup, keep newest 14, Back Up Now | ✅ launch check + Data pane | ✅ hourly timer + Data pane button | ◐ startup/hourly check, keeps 14 (pre-import backups count, and one skips that day's automatic backup); no Back Up Now, no on/off setting | ✅ on start and hourly while open, keeps 14 (import backups don't count), on/off setting, Back up now |
 | Open data file / backups folder in file manager | ✅ "Show in Finder" | ✅ Explorer select/open | ❌ store path shown, no open action | ✅ Settings and palette: Show data file, Show backups |
 

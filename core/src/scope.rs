@@ -208,8 +208,9 @@ fn projects_of_change(connection: &Connection, change: &str) -> Result<Vec<Strin
 }
 
 /// Drops the History entries that name an item the caller must not know. Only `links` entries name an
-/// item of another project, as text: `blocks WEB-12`. One whose project key no visible project has now
-/// goes too, since a renamed or deleted project can't be told from a hidden one.
+/// item of another project, as text: `blocks WEB-12`, with that project's id beside it. The key in the
+/// text decides nothing, since a visible project may have taken it over. An entry without the id, from
+/// before it was kept, goes too, and so does one whose project is deleted: it may have been hidden.
 pub(crate) fn retain_shown(
     connection: &Connection,
     history: &mut Vec<TaskChange>,
@@ -218,21 +219,17 @@ pub(crate) fn retain_shown(
     if hidden.is_empty() {
         return Ok(());
     }
-    let keys: HashSet<String> = db::projects(connection, true)?
+    let visible: HashSet<String> = db::projects(connection, true)?
         .into_iter()
         .filter(|project| !hidden.contains(&project.id))
-        .map(|project| project.key)
+        .map(|project| project.id)
         .collect();
-    let names_shown = |text: &str| {
-        text.is_empty()
-            || text.starts_with("evidence ")
-            || text
-                .split_once(' ')
-                .and_then(|(_, item)| item.rsplit_once('-'))
-                .is_some_and(|(key, _)| keys.contains(key))
-    };
-    history
-        .retain(|change| change.field != "links" || (names_shown(&change.old_value) && names_shown(&change.new_value)));
+    let names_no_item = |text: &str| text.is_empty() || text.starts_with("evidence ");
+    history.retain(|change| {
+        change.field != "links"
+            || visible.contains(&change.target_project)
+            || (names_no_item(&change.old_value) && names_no_item(&change.new_value))
+    });
     Ok(())
 }
 
@@ -378,15 +375,55 @@ mod tests {
         shown.sort();
         assert_eq!(shown, [format!("blocks {}-1", open.key), "evidence https://x".to_string()]);
         assert_eq!(values(store.task_history(other.id.clone()).unwrap()).len(), 3);
-        // After a rename the old key is no visible project's, so the entry still doesn't show.
+        // The hidden project gives up its key and a visible one takes it: the entry stays hidden.
         store.update_project(Project { key: "NEW".into(), ..secret.clone() }).unwrap();
-        assert_eq!(values(store.task_history_hiding(other.id, &hidden).unwrap()).len(), 2);
+        let taker = store.create_project("Taker".into()).unwrap();
+        store.update_project(Project { key: secret.key.clone(), ..taker }).unwrap();
+        assert_eq!(values(store.task_history_hiding(other.id.clone(), &hidden).unwrap()).len(), 2);
 
         let whole = store.export_project_json(open.id.clone()).unwrap();
         assert!(whole.contains(&format!("relates {}-1", secret.key)));
         let narrowed = store.export_project_json_hiding(open.id, &hidden).unwrap();
         assert!(!narrowed.contains(&format!("relates {}-1", secret.key)));
         assert!(narrowed.contains("evidence https://x"));
+
+        // The project's id goes along in an export file.
+        let copy = ProjectStore::open(IN_MEMORY.into()).unwrap();
+        copy.import_json(store.export_json().unwrap(), crate::ImportMode::Merge).unwrap();
+        assert_eq!(values(copy.task_history_hiding(other.id.clone(), &hidden).unwrap()).len(), 2);
+
+        // Entries from before the id was kept show only to who sees every project.
+        store.tests_connection().execute("UPDATE task_change SET target_project = ''", []).unwrap();
+        assert_eq!(values(store.task_history_hiding(other.id.clone(), &hidden).unwrap()), ["evidence https://x"]);
+        assert_eq!(values(store.task_history_hiding(other.id, &Hidden::new()).unwrap()).len(), 3);
+    }
+
+    #[test]
+    fn a_blocking_loop_through_a_hidden_item_is_refused_without_naming_it() {
+        let Fixture { store, secret, open_task, secret_task, .. } = fixture();
+        let hidden = hiding(&secret);
+        let other = store.create_task(open_task.lane_id.clone(), "Other".into(), false).unwrap();
+        let link = |source: &TaskItem, target: &TaskItem, hidden: &Hidden| {
+            store.create_item_link_hiding(source.id.clone(), LinkKind::Blocks, Some(target.id.clone()), None, hidden)
+        };
+        let neutral = "That link can't be added.";
+        let named = "That link would create a blocking cycle.";
+        let everything = Hidden::new();
+        let back = link(&other, &open_task, &everything).unwrap();
+        store.delete_item_link(back.id).unwrap();
+        let deleted: i64 =
+            store.tests_connection().query_row("SELECT max(seq) FROM entity_change", [], |row| row.get(0)).unwrap();
+        link(&open_task, &secret_task, &everything).unwrap();
+        link(&secret_task, &other, &everything).unwrap();
+        assert_eq!(link(&other, &open_task, &hidden).unwrap_err().to_string(), neutral);
+        assert_eq!(link(&other, &open_task, &everything).unwrap_err().to_string(), named);
+        // Bringing a deleted link back makes the same check.
+        let restored = |hidden| store.restore_change_hiding(format!("e{deleted}"), hidden).unwrap_err().to_string();
+        assert_eq!(restored(&hidden), neutral);
+        assert_eq!(restored(&everything), named);
+        // A loop the caller can see is named, also when a hidden one is there too.
+        link(&open_task, &other, &everything).unwrap();
+        assert_eq!(link(&other, &open_task, &hidden).unwrap_err().to_string(), named);
     }
 
     #[test]

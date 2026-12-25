@@ -136,14 +136,15 @@ fn dispatch(
         )),
         "archived_tasks" => to_json(store.archived_tasks(a.get("project_id")?)),
         "task_history" => to_json(store.task_history_hiding(a.get("task_id")?, hidden)),
-        "restore_change" => to_json(store.restore_change(a.get("change")?)),
+        "restore_change" => to_json(store.restore_change_hiding(a.get("change")?, hidden)),
 
         "item_links" => to_json(store.item_links_hiding(a.get("task_id")?, hidden)),
-        "create_item_link" => to_json(store.create_item_link(
+        "create_item_link" => to_json(store.create_item_link_hiding(
             a.get("source_item")?,
             a.get::<LinkKind>("kind")?,
             a.get("target_item")?,
             a.get("target_ref")?,
+            hidden,
         )),
         "delete_item_link" => to_json(store.delete_item_link(a.get("id")?)),
         "blocked_task_ids" => to_json(store.blocked_task_ids_hiding(a.get("project_id")?, hidden)),

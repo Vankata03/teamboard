@@ -365,6 +365,11 @@ pub struct TaskChange {
     /// `renumbered`.
     #[serde(default)]
     pub outcome: String,
+    /// For a `links` entry between items, the id of the target's project when it was made. The text
+    /// names the target only by its key, which another project can have later. Empty for evidence, and
+    /// for entries made before this was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_project: String,
     /// This entry's number in this store, for restoring it (`t<seq>`). Export files leave it out.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seq: i64,

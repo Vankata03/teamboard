@@ -911,7 +911,12 @@ impl ProjectStore {
     /// (`TaskChange::seq`), `e<seq>` for one of a project, lane, label, cycle, module, or pin. It gets
     /// a new clock, so it wins over what other devices have and syncs out like any edit.
     pub fn restore_change(&self, change: String) -> Result<(), CoreError> {
-        crate::restore::restore(self, &change)
+        self.restore_change_hiding(change, &Hidden::new())
+    }
+
+    /// `restore_change` for a caller who must not learn about the `hidden` projects.
+    pub fn restore_change_hiding(&self, change: String, hidden: &Hidden) -> Result<(), CoreError> {
+        crate::restore::restore(self, &change, hidden)
     }
 
     /// Links involving `task_id` (as source or target), or every link in the store when `None`.
@@ -928,11 +933,24 @@ impl ProjectStore {
         target_item: Option<String>,
         target_ref: Option<String>,
     ) -> Result<ItemLink, CoreError> {
+        self.create_item_link_hiding(source_item, kind, target_item, target_ref, &Hidden::new())
+    }
+
+    /// `create_item_link` for a caller who must not learn about the `hidden` projects: a refusal
+    /// because of links between items there doesn't say so.
+    pub fn create_item_link_hiding(
+        &self,
+        source_item: String,
+        kind: LinkKind,
+        target_item: Option<String>,
+        target_ref: Option<String>,
+        hidden: &Hidden,
+    ) -> Result<ItemLink, CoreError> {
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
         db::task(&transaction, &source_item)?;
 
-        let (target_item, target_ref, label) = match kind {
+        let (target_item, target_ref, label, target_project) = match kind {
             LinkKind::Blocks | LinkKind::Relates => {
                 if target_ref.as_deref().is_some_and(|r| !r.trim().is_empty()) {
                     return Err(CoreError::invalid(format!(
@@ -950,11 +968,11 @@ impl ProjectStore {
                 if db::item_link_exists(&transaction, &source_item, kind, Some(&target_id), None)? {
                     return Err(CoreError::invalid("That link already exists."));
                 }
-                if kind == LinkKind::Blocks && creates_blocks_cycle(&transaction, &source_item, &target_id)? {
-                    return Err(CoreError::invalid("That link would create a blocking cycle."));
+                if kind == LinkKind::Blocks {
+                    check_no_cycle(&transaction, &source_item, &target_id, hidden)?;
                 }
                 let label = format!("{} {}", kind.as_str(), task_key(&transaction, &target));
-                (Some(target_id), None, label)
+                (Some(target_id), None, label, target.project_id)
             }
             LinkKind::Evidence => {
                 if target_item.as_deref().is_some_and(|id| !id.trim().is_empty()) {
@@ -965,7 +983,7 @@ impl ProjectStore {
                     return Err(CoreError::invalid("That link already exists."));
                 }
                 let label = format!("evidence {reference}");
-                (None, Some(reference), label)
+                (None, Some(reference), label, String::new())
             }
         };
 
@@ -978,7 +996,7 @@ impl ProjectStore {
             created_at: db::now_millis(),
         };
         db::upsert_item_link(&transaction, &link)?;
-        record(&transaction, &source_item, "links", "", &label, &self.current_actor())?;
+        record_link(&transaction, &source_item, "", &label, target_project, &self.current_actor())?;
         transaction.commit()?;
         Ok(link)
     }
@@ -988,20 +1006,16 @@ impl ProjectStore {
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
         let link = db::item_link(&transaction, &id)?;
-        let label = match link.kind {
+        let (label, target_project) = match link.kind {
             LinkKind::Blocks | LinkKind::Relates => {
-                let target = link
-                    .target_item
-                    .as_deref()
-                    .and_then(|tid| db::task(&transaction, tid).ok())
-                    .map(|t| task_key(&transaction, &t))
-                    .unwrap_or_default();
-                format!("{} {target}", link.kind.as_str())
+                let target = link.target_item.as_deref().and_then(|tid| db::task(&transaction, tid).ok());
+                let key = target.as_ref().map(|t| task_key(&transaction, t)).unwrap_or_default();
+                (format!("{} {key}", link.kind.as_str()), target.map(|t| t.project_id).unwrap_or_default())
             }
-            LinkKind::Evidence => format!("evidence {}", link.target_ref.as_deref().unwrap_or("")),
+            LinkKind::Evidence => (format!("evidence {}", link.target_ref.as_deref().unwrap_or("")), String::new()),
         };
         db::delete_item_link(&transaction, &id)?;
-        record(&transaction, &link.source_item, "links", &label, "", &self.current_actor())?;
+        record_link(&transaction, &link.source_item, &label, "", target_project, &self.current_actor())?;
         transaction.commit()?;
         Ok(())
     }
@@ -1302,10 +1316,9 @@ fn task_key(connection: &Connection, task: &TaskItem) -> String {
         .unwrap_or_else(|_| task.title.clone())
 }
 
-/// Adding `source -> target` creates a cycle iff `source` is already reachable from `target` via `blocks`.
 /// The checks `create_item_link` makes, for a link that comes whole (from another device, or brought
 /// back from History): both tasks here, the kind's target, no copy of it, and no loop of `blocks`.
-pub(crate) fn check_new_link(connection: &Connection, link: &ItemLink) -> Result<(), CoreError> {
+pub(crate) fn check_new_link(connection: &Connection, link: &ItemLink, hidden: &Hidden) -> Result<(), CoreError> {
     db::task(connection, &link.source_item)?;
     match link.kind {
         LinkKind::Blocks | LinkKind::Relates => {
@@ -1321,8 +1334,8 @@ pub(crate) fn check_new_link(connection: &Connection, link: &ItemLink) -> Result
             if db::item_link_exists(connection, &link.source_item, link.kind, Some(target), None)? {
                 return Err(CoreError::invalid("That link already exists."));
             }
-            if link.kind == LinkKind::Blocks && creates_blocks_cycle(connection, &link.source_item, target)? {
-                return Err(CoreError::invalid("That link would create a blocking cycle."));
+            if link.kind == LinkKind::Blocks {
+                check_no_cycle(connection, &link.source_item, target, hidden)?;
             }
         }
         LinkKind::Evidence => {
@@ -1336,7 +1349,26 @@ pub(crate) fn check_new_link(connection: &Connection, link: &ItemLink) -> Result
     Ok(())
 }
 
-fn creates_blocks_cycle(connection: &Connection, source: &str, target: &str) -> Result<bool, CoreError> {
+/// Refuses `source` blocking `target` when that closes a loop. A loop that goes only through items of
+/// `hidden` projects is refused in words that don't tell of it.
+fn check_no_cycle(connection: &Connection, source: &str, target: &str, hidden: &Hidden) -> Result<(), CoreError> {
+    if creates_blocks_cycle(connection, source, target, hidden)? {
+        return Err(CoreError::invalid("That link would create a blocking cycle."));
+    }
+    if !hidden.is_empty() && creates_blocks_cycle(connection, source, target, &Hidden::new())? {
+        return Err(CoreError::invalid("That link can't be added."));
+    }
+    Ok(())
+}
+
+/// Adding `source -> target` creates a cycle iff `source` is already reachable from `target` via
+/// `blocks`. Items of a project in `without` aren't followed.
+fn creates_blocks_cycle(
+    connection: &Connection,
+    source: &str,
+    target: &str,
+    without: &Hidden,
+) -> Result<bool, CoreError> {
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     queue.push_back(target.to_string());
@@ -1345,6 +1377,9 @@ fn creates_blocks_cycle(connection: &Connection, source: &str, target: &str) -> 
             return Ok(true);
         }
         if !visited.insert(current.clone()) {
+            continue;
+        }
+        if !without.is_empty() && without.contains(&db::task(connection, &current)?.project_id) {
             continue;
         }
         for next in db::blocks_targets(connection, &current)? {
@@ -1372,10 +1407,35 @@ fn record(
             new_value: new.into(),
             actor: actor.into(),
             outcome: String::new(),
+            target_project: String::new(),
             seq: 0,
         },
         true,
     )
+}
+
+/// A history entry about a link, with the project of the item the text names (see
+/// [`TaskChange::target_project`]).
+fn record_link(
+    connection: &Connection,
+    task_id: &str,
+    old: &str,
+    new: &str,
+    target_project: String,
+    actor: &str,
+) -> Result<(), CoreError> {
+    let change = TaskChange {
+        task_id: task_id.into(),
+        at: db::now_millis(),
+        field: "links".into(),
+        old_value: old.into(),
+        new_value: new.into(),
+        actor: actor.into(),
+        outcome: String::new(),
+        target_project,
+        seq: 0,
+    };
+    db::record_change(connection, &change, true)
 }
 
 /// A history entry that keeps the raw values too (see `db::record_change_raw`).
@@ -1396,6 +1456,7 @@ fn record_raw(
         new_value: new.into(),
         actor: actor.into(),
         outcome: String::new(),
+        target_project: String::new(),
         seq: 0,
     };
     db::record_change_raw(connection, &change, &old_raw, &new_raw)
@@ -3158,7 +3219,9 @@ mod tests {
             let conn = rusqlite::Connection::open(&path).unwrap();
             conn.execute_batch("ALTER TABLE task DROP COLUMN agent; ALTER TABLE task DROP COLUMN agent_session;")
                 .unwrap();
-            conn.pragma_update(None, "user_version", (db::MIGRATIONS.len() - 1) as i64).unwrap();
+            let ensure = db::ensure_task_agent as *const ();
+            let stop = db::MIGRATIONS.iter().position(|m| *m as *const () == ensure).unwrap();
+            conn.pragma_update(None, "user_version", stop as i64).unwrap();
         }
 
         let store = ProjectStore::open(path).unwrap();

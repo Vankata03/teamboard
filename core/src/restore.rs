@@ -15,6 +15,7 @@ use crate::feed::{self, Target};
 use crate::model::{
     Cycle, ItemLink, Lane, Module, OutsideLink, Pin, Priority, Project, TaskItem, TaskKind, TaskLabel, TaskStatus,
 };
+use crate::scope::Hidden;
 use crate::store::ProjectStore;
 
 struct Entry {
@@ -28,10 +29,10 @@ fn raw(text: String) -> Value {
     if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::Null) }
 }
 
-pub(crate) fn restore(store: &ProjectStore, change: &str) -> Result<(), CoreError> {
+pub(crate) fn restore(store: &ProjectStore, change: &str, hidden: &Hidden) -> Result<(), CoreError> {
     match entry_number(change)? {
         (false, seq) => restore_task_entry(store, seq),
-        (true, seq) => restore_item_entry(store, seq),
+        (true, seq) => restore_item_entry(store, seq, hidden),
     }
 }
 
@@ -147,7 +148,7 @@ fn named_id(store: &ProjectStore, entry: &Entry, project_id: &str, entity: &str)
     }
 }
 
-fn restore_item_entry(store: &ProjectStore, seq: i64) -> Result<(), CoreError> {
+fn restore_item_entry(store: &ProjectStore, seq: i64, hidden: &Hidden) -> Result<(), CoreError> {
     let found = store
         .connection()
         .query_row(
@@ -176,7 +177,7 @@ fn restore_item_entry(store: &ProjectStore, seq: i64) -> Result<(), CoreError> {
         ("project" | "task", "deleted") => {
             Err(CoreError::invalid(format!("A {entity} deleted here is gone for good; archiving keeps them.")))
         }
-        (_, "deleted") => recreate(store, &entity, entry.old_raw),
+        (_, "deleted") => recreate(store, &entity, entry.old_raw, hidden),
         _ if !exists => Err(CoreError::invalid(format!("That {entity} isn't here any more."))),
         (_, field) => set_field(store, &entity, &id, field, &entry.raw),
     }
@@ -237,7 +238,7 @@ fn set_field(store: &ProjectStore, entity: &str, id: &str, field: &str, value: &
 }
 
 /// A lane, label, cycle, module, pin, or link deleted here, from the copy its History entry kept.
-fn recreate(store: &ProjectStore, entity: &str, row: Value) -> Result<(), CoreError> {
+fn recreate(store: &ProjectStore, entity: &str, row: Value, hidden: &Hidden) -> Result<(), CoreError> {
     if row.is_null() {
         return Err(CoreError::invalid("This entry kept no copy to bring back."));
     }
@@ -273,7 +274,7 @@ fn recreate(store: &ProjectStore, entity: &str, row: Value) -> Result<(), CoreEr
         }
         "link" => {
             let link: ItemLink = from_value(row, "link")?;
-            crate::store::check_new_link(&connection, &link)?;
+            crate::store::check_new_link(&connection, &link, hidden)?;
             db::upsert_item_link(&connection, &link)
         }
         "outside" => {
@@ -304,6 +305,7 @@ fn bring_back_task(store: &ProjectStore, task: TaskItem) -> Result<(), CoreError
             new_value: String::new(),
             actor: actor.clone(),
             outcome: String::new(),
+            target_project: String::new(),
             seq: 0,
         };
         db::record_change(&connection, &change, true)
