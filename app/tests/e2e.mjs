@@ -13,6 +13,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright-core";
 import { image, screens } from "./screens.mjs";
 
@@ -53,6 +54,19 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 process.env.OPENBOARD_SECRETS = "file";
 const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
+/** Makes the store refuse edits of a work item's title and notes, as a full disk would, until the answer is called. */
+function refuseEdits(store) {
+  const change = (sql) => {
+    const database = new DatabaseSync(store);
+    try {
+      database.exec(`PRAGMA busy_timeout = 5000; ${sql}`);
+    } finally {
+      database.close();
+    }
+  };
+  change("CREATE TRIGGER e2e_refuse BEFORE UPDATE OF title, notes ON task WHEN new.title <> old.title OR new.notes <> old.notes BEGIN SELECT RAISE(ABORT, 'refused by the test'); END");
+  return () => change("DROP TRIGGER e2e_refuse");
+}
 
 // OPENBOARD_E2E_PORT moves the debugging ports, so two runs (two worktrees) can go at once.
 let port = Number(process.env.OPENBOARD_E2E_PORT) || 9300;
@@ -241,6 +255,14 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
     return read();
   };
 
+  const eventually = async (what, read, test) => {
+    let seen = await read();
+    for (let tries = 0; !test(seen) && tries < 40; tries++) {
+      await sleep(100);
+      seen = await read();
+    }
+    expect(test(seen), `${what}: ${JSON.stringify(seen)}`);
+  };
   await check("live reload shows imported data", async () => {
     await page.locator(".sidebar-row", { hasText: "OpenBoard App" }).click({ timeout: 10000 });
     await page.locator(".card", { hasText: "OB-7" }).waitFor();
@@ -331,6 +353,81 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
     await page.getByLabel("Title").fill("Drag lanes to reorder them (edited)");
     await page.keyboard.press("Enter");
     await settled(() => ob(store, "show", "OB-8").title, "Drag lanes to reorder them (edited)");
+  });
+
+  await check("a title and notes the store refuses stay typed, also with the panel closed, and save once it takes them", async () => {
+    const [was, noted] = [ob(store, "show", "OB-8").title, ob(store, "show", "OB-8").notes];
+    const waiting = page.locator(".notice", { hasText: "OB-8" });
+    const field = page.locator(".panel").getByLabel("Title", { exact: true });
+    const takeAgain = refuseEdits(store);
+    try {
+      await field.fill("Refused at first");
+      await field.press("Enter");
+      await field.press("Tab");
+      await waiting.filter({ hasText: "title" }).waitFor({ timeout: 5000 });
+      expect((await field.inputValue()) === "Refused at first", `the field went back to ${await field.inputValue()}`);
+      await page.locator(".panel .cm-content").click();
+      await page.keyboard.insertText("Refused notes. ");
+      await field.focus();
+      await waiting.filter({ hasText: "notes" }).waitFor({ timeout: 5000 });
+      await shoot(page, "unsaved-notice");
+      await page.locator(".panel").getByRole("button", { name: "Close", exact: true }).click();
+      await waiting.first().getByRole("button", { name: "Open OB-8" }).click();
+      expect((await field.inputValue()) === "Refused at first", "the panel opened again without the title");
+      expect((await page.locator(".panel .cm-content").innerText()).includes("Refused notes."), "the panel opened again without the notes");
+      expect(ob(store, "show", "OB-8").title === was, "the store took it");
+    } finally {
+      takeAgain();
+    }
+    await eventually("saved by itself", () => ob(store, "show", "OB-8").title, (title) => title === "Refused at first");
+    await eventually("the notes saved too", () => ob(store, "show", "OB-8").notes, (notes) => notes.includes("Refused notes."));
+    await waiting.first().waitFor({ state: "detached" });
+    run(["--store", store, "edit", "OB-8", "--title", was, "--notes", noted]);
+    await eventually("the panel follows", () => field.inputValue(), (title) => title === was);
+    await page.getByRole("alert").waitFor({ state: "detached" });
+  });
+
+  await check("a refused rename on a card keeps the typed title, and Escape drops it", async () => {
+    const card = page.locator(".card", { hasText: "OB-8" });
+    const field = card.getByLabel("Rename");
+    const was = ob(store, "show", "OB-8").title;
+    const takeAgain = refuseEdits(store);
+    try {
+      await card.locator(".card-title").click();
+      await field.fill("Refused rename");
+      await field.press("Enter");
+      await page.locator(".notice", { hasText: "OB-8" }).waitFor({ timeout: 5000 });
+      await card.locator(".card-title").click();
+      expect((await field.inputValue()) === "Refused rename", `the field opened with ${await field.inputValue()}`);
+      await field.press("Escape");
+      await page.locator(".notice").waitFor({ state: "detached" });
+    } finally {
+      takeAgain();
+    }
+    expect(ob(store, "show", "OB-8").title === was, "the dropped title was saved");
+  });
+
+  await check("a new item the store takes only half of is finished by Create, not made again", async () => {
+    const takeAgain = refuseEdits(store);
+    const sheet = page.getByRole("dialog", { name: "New work item" });
+    try {
+      await page.keyboard.press("Control+N");
+      await sheet.getByLabel("Title").fill("E2E half made");
+      await sheet.locator(".cm-content").click();
+      await page.keyboard.insertText("its notes");
+      await sheet.getByRole("button", { name: "Create", exact: true }).click();
+      await sheet.getByText("not everything in it was saved").waitFor({ timeout: 5000 });
+    } finally {
+      takeAgain();
+    }
+    await sheet.getByRole("button", { name: "Create", exact: true }).click();
+    await sheet.waitFor({ state: "detached" });
+    const made = ob(store, "tasks", "OB").filter((task) => task.title === "E2E half made");
+    expect(made.length === 1, `${made.length} items made`);
+    expect(ob(store, "show", made[0].id).notes === "its notes", "its notes are missing");
+    run(["--store", store, "delete", made[0].id, "--yes"]);
+    await page.locator(".card", { hasText: "E2E half made" }).waitFor({ state: "detached" });
+    await page.locator(".card", { hasText: "OB-8" }).locator(".card-id").click();
   });
 
   await check("priority saves at once", async () => {
@@ -1505,14 +1602,6 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
   const heading = (name) => page.getByRole("heading", { name, exact: true }).waitFor();
   const projectNames = () => ob(store, "projects").map((project) => project.name);
   /** Waits until `test` holds of what `read` answers. */
-  const eventually = async (what, read, test) => {
-    let seen = await read();
-    for (let tries = 0; !test(seen) && tries < 40; tries++) {
-      await sleep(100);
-      seen = await read();
-    }
-    expect(test(seen), `${what}: ${JSON.stringify(seen)}`);
-  };
   /** Drags from the middle of one element to a point of another with the web view's mouse. */
   const dragTo = async (from, to, { x = 0.5, y = 0.5 } = {}) => {
     const a = await from.boundingBox();

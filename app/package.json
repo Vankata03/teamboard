@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "bundle": "node scripts/bundle.mjs",
     "e2e": "node tests/e2e.mjs",
-    "e2e:web": "node tests/web.mjs"
+    "e2e:web": "node tests/web.mjs",
+    "e2e:web-edits": "node tests/web-edits.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
