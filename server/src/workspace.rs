@@ -4,21 +4,31 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use openboard_core::ProjectStore;
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::accounts::{Accounts, REVISION_BLOCK};
 use crate::error::ApiError;
 
 /// How often a workspace that somebody follows is checked for changes made straight in its file.
 const POLL: Duration = Duration::from_millis(500);
+/// Calls that may wait for their turn in one workspace; more are told that the server is busy. Everybody
+/// reads again after a change, so a team makes many at once.
+pub(crate) const MAX_WAITING: usize = 256;
 
-/// An open workspace. Calls to it run one at a time, under [`Workspace::lock`].
+/// An open workspace. Calls to it run one at a time: each takes its [`turn`](Workspace::turn), which
+/// waits without a thread, and then the [`lock`](Workspace::lock).
 pub(crate) struct Workspace {
     id: String,
-    pub path: PathBuf,
+    path: PathBuf,
     store: Arc<ProjectStore>,
     accounts: Arc<Accounts>,
+    /// Only whoever has the turn takes this lock, so nobody waits for it.
     seen: Mutex<Seen>,
+    /// One permit: the turn.
+    turns: Arc<Semaphore>,
+    waiting: Semaphore,
+    /// One permit: an import into this workspace, from its upload on.
+    pub importing: Arc<Semaphore>,
     /// Moves with every change; sockets follow it.
     revision: watch::Sender<u64>,
     polling: AtomicBool,
@@ -35,6 +45,7 @@ struct Seen {
 pub(crate) struct Held<'a> {
     workspace: &'a Workspace,
     seen: MutexGuard<'a, Seen>,
+    _turn: OwnedSemaphorePermit,
 }
 
 impl Workspace {
@@ -53,6 +64,9 @@ impl Workspace {
             store,
             accounts,
             seen: Mutex::new(seen),
+            turns: Arc::new(Semaphore::new(1)),
+            waiting: Semaphore::new(MAX_WAITING),
+            importing: Arc::new(Semaphore::new(1)),
             revision: watch::Sender::new(first),
             polling: AtomicBool::new(false),
         })
@@ -63,11 +77,39 @@ impl Workspace {
         open_store(path).map(drop)
     }
 
-    pub fn lock(&self) -> Result<Held<'_>, ApiError> {
+    /// Waits for the turn, unless too many wait already.
+    pub async fn turn(&self) -> Result<OwnedSemaphorePermit, ApiError> {
+        let _place = self.waiting.try_acquire().map_err(|_| ApiError::busy())?;
+        self.turns.clone().acquire_owned().await.map_err(ApiError::internal)
+    }
+
+    /// Holds the workspace until the answer is dropped, with the turn, which must be this workspace's.
+    /// Blocks while it reads, so call it where that is fine.
+    pub fn lock(&self, turn: OwnedSemaphorePermit) -> Result<Held<'_>, ApiError> {
         let seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut held = Held { workspace: self, seen };
+        let mut held = Held { workspace: self, seen, _turn: turn };
         held.notice_outside_changes()?;
         Ok(held)
+    }
+
+    pub fn revision(&self) -> u64 {
+        *self.revision.borrow()
+    }
+
+    /// Looks for changes from other processes, unless a call has the workspace: that looked itself.
+    pub async fn look(self: &Arc<Self>) {
+        if let Ok(turn) = self.turns.clone().try_acquire_owned() {
+            let workspace = self.clone();
+            let _ = tokio::task::spawn_blocking(move || workspace.lock(turn).map(drop)).await;
+        }
+    }
+
+    /// Moves the revision for a change outside the store, once the calls under way are done.
+    pub async fn announce(self: &Arc<Self>) {
+        if let Ok(turn) = self.turns.clone().acquire_owned().await {
+            let workspace = self.clone();
+            let _ = tokio::task::spawn_blocking(move || workspace.lock(turn).map(|mut held| held.bump())).await;
+        }
     }
 
     pub fn follow(&self) -> watch::Receiver<u64> {
@@ -91,8 +133,7 @@ impl Workspace {
                         return;
                     }
                 }
-                let checked = workspace.clone();
-                let _ = tokio::task::spawn_blocking(move || checked.lock().map(drop)).await;
+                workspace.look().await;
             }
         });
     }
@@ -109,7 +150,11 @@ impl Held<'_> {
     }
 
     pub fn revision(&self) -> u64 {
-        *self.workspace.revision.borrow()
+        self.workspace.revision()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.workspace.path
     }
 
     /// Runs `change` and moves the revision when it wrote anything, also if it failed halfway. Set the

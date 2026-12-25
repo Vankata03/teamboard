@@ -10,7 +10,7 @@ use crate::error::ApiError;
 
 /// Most keys remembered at once. When it's full, the oldest window goes: filling it takes this many
 /// different addresses, since each address can try only so many accounts.
-const MAX_KEYS: usize = 20_000;
+const MAX_KEYS: usize = 50_000;
 
 pub(crate) struct Rule {
     name: &'static str,
@@ -23,9 +23,13 @@ const MINUTES: u64 = 60;
 /// Failed sign-ins from one address. A team often shares one, so it's higher than the account's.
 pub(crate) const SIGN_IN_ADDRESS: Rule =
     Rule { name: "sign-in address", max: 50, window: Duration::from_secs(15 * MINUTES) };
-/// Failed passwords for one account, from anywhere.
+/// Failed passwords for one account from one address. Counting them together, somebody who guesses
+/// doesn't lock the account's owner out.
+pub(crate) const PASSWORD_PAIR: Rule =
+    Rule { name: "password pair", max: 10, window: Duration::from_secs(15 * MINUTES) };
+/// Failed passwords for one account from anywhere, against guessing from many addresses.
 pub(crate) const PASSWORD_ACCOUNT: Rule =
-    Rule { name: "password account", max: 10, window: Duration::from_secs(15 * MINUTES) };
+    Rule { name: "password account", max: 100, window: Duration::from_secs(15 * MINUTES) };
 pub(crate) const SETUP_ADDRESS: Rule =
     Rule { name: "setup address", max: 10, window: Duration::from_secs(15 * MINUTES) };
 /// Invite tokens that didn't work, from one address.
@@ -50,6 +54,23 @@ impl Limits {
     /// has used up its window.
     pub fn take(&self, rule: &Rule, key: &str) -> Result<(), ApiError> {
         self.take_at(rule, key, Instant::now())
+    }
+
+    /// Counts an attempt against each rule and key, or against none when one of them refuses.
+    pub fn take_all(&self, rules: &[(&Rule, &str)]) -> Result<(), ApiError> {
+        for (index, (rule, key)) in rules.iter().enumerate() {
+            if let Err(refused) = self.take(rule, key) {
+                self.refund_all(&rules[..index]);
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn refund_all(&self, rules: &[(&Rule, &str)]) {
+        for (rule, key) in rules {
+            self.refund(rule, key);
+        }
     }
 
     fn take_at(&self, rule: &Rule, key: &str, now: Instant) -> Result<(), ApiError> {
@@ -124,6 +145,24 @@ mod tests {
         assert!(limits.take_at(&RULE, "a", start + Duration::from_secs(61)).is_ok());
         limits.clear(&RULE, "a");
         assert_eq!(limits.lock().len(), 1);
+    }
+
+    #[test]
+    fn an_attempt_that_one_rule_refuses_counts_for_none() {
+        const WIDE: Rule = Rule { name: "wide", max: 5, window: Duration::from_secs(60) };
+        let limits = Limits::default();
+        let attempt = |key: &str| limits.take_all(&[(&WIDE, "address"), (&RULE, key)]);
+        for _ in 0..2 {
+            attempt("a").unwrap();
+        }
+        for _ in 0..10 {
+            attempt("a").unwrap_err();
+        }
+        // Two of the five are used.
+        for key in ["b", "c", "d"] {
+            attempt(key).unwrap();
+        }
+        attempt("e").unwrap_err();
     }
 
     #[test]

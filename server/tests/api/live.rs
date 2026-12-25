@@ -173,6 +173,29 @@ fn a_new_grant_has_clients_read_again() {
 }
 
 #[test]
+fn somebody_who_joins_shows_up_at_once() {
+    let server = TestServer::start();
+    let mut ana = server.owner();
+    let workspace = ana.workspace();
+    let second = id(&ana.post("/workspaces", json!({ "name": "Second" })).ok()).to_string();
+    let mut socket = connect(&server, &ana, &workspace).unwrap();
+    let first = socket.revision();
+    let mut bo = ana.bring(&workspace, "bo", "member");
+    socket.revision_after(first);
+
+    let mut socket = connect(&server, &ana, &second).unwrap();
+    let first = socket.revision();
+    let token = ana.invite(&second, "member");
+    bo.post("/invites/accept", json!({ "token": token })).ok();
+    let joined = socket.revision_after(first);
+    // Who is in already changes nothing.
+    let token = ana.invite(&second, "member");
+    bo.post("/invites/accept", json!({ "token": token })).ok();
+    let reply = ana.call(&second, "projects", json!({ "include_archived": true }));
+    assert_eq!(reply.header("x-openboard-revision").unwrap().parse::<u64>().unwrap(), joined);
+}
+
+#[test]
 fn stopping_the_server_closes_its_sockets() {
     let mut server = TestServer::start();
     let mut ana = server.owner();

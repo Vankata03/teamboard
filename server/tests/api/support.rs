@@ -40,7 +40,13 @@ impl TestServer {
 
     /// Starts on the data folder: the first time, or again after `stop`, on another port.
     pub fn run(&mut self) {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            // Few, so a request that waits on one shows up in every test, not only under a heavy load.
+            .max_blocking_threads(8)
+            .enable_all()
+            .build()
+            .unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         self.config.listen = listener.local_addr().unwrap();
         if !self.config.public_url.starts_with("https") {

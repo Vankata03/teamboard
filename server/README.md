@@ -28,7 +28,7 @@ OPENBOARD_PUBLIC_URL=https://board.example.com
 OPENBOARD_TRUST_PROXY=1
 ```
 
-Without `OPENBOARD_TRUST_PROXY=1`, everybody behind the proxy counts as one address, and one person's wrong passwords can keep the others from signing in. Set it only behind a proxy: otherwise a client can claim any address.
+Without `OPENBOARD_TRUST_PROXY=1`, everybody behind the proxy counts as one address, and wrong passwords from one person can keep the others from signing in. Set it only behind a proxy: otherwise a client can claim any address.
 
 ## Settings
 
@@ -59,7 +59,7 @@ The commands read the same settings, so give them the server's `OPENBOARD_DATA` 
 data/
   server.sqlite                      accounts, workspaces, roles, grants, sessions, invites
   workspaces/<id>/OpenBoard.sqlite   one store per workspace, the same file the desktop app uses
-  workspaces/<id>/Backups/           copies from before the last 10 imports
+  workspaces/<id>/Backups/           copies from before the last 10 imports that worked
 ```
 
 Don't copy the files of a running server by hand: recent changes may be in the `-wal` file beside them. `backup` makes a copy that is a data folder itself; to restore it, stop the server and point `OPENBOARD_DATA` at the copy.

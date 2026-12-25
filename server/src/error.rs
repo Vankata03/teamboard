@@ -62,6 +62,11 @@ impl ApiError {
         }
     }
 
+    /// Others have the turn this request waited for. It may simply be sent again.
+    pub fn busy() -> Self {
+        Self { retry_after: Some(5), ..Self::new("rate_limited", "The server is busy. Try again in a moment.") }
+    }
+
     /// The server's own data failed. `detail` never holds what a request sent.
     pub fn storage(detail: impl std::fmt::Display) -> Self {
         crate::log(format_args!("storage error: {detail}"));

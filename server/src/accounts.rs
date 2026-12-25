@@ -25,7 +25,8 @@ const INVITE_DAYS: i64 = 7;
 /// How many revisions a workspace sets aside at a time (see `reserve_revisions`).
 pub(crate) const REVISION_BLOCK: u64 = 1_000_000;
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
     CREATE TABLE user (
         id            TEXT PRIMARY KEY,
         email         TEXT NOT NULL UNIQUE,
@@ -75,7 +76,22 @@ const MIGRATIONS: &[&str] = &[r"
         created_at   INTEGER NOT NULL,
         expires_at   INTEGER NOT NULL
     );
-"];
+",
+    // Grants stay when their member leaves, and apply when the member comes back: a spare invite must
+    // not show somebody the projects that were hidden from them.
+    r"
+    CREATE TABLE kept_grant (
+        workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+        user_id      TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+        project_id   TEXT NOT NULL,
+        role         TEXT NOT NULL CHECK (role IN ('member', 'viewer', 'none')),
+        PRIMARY KEY (workspace_id, user_id, project_id)
+    );
+    INSERT INTO kept_grant SELECT workspace_id, user_id, project_id, role FROM project_grant;
+    DROP TABLE project_grant;
+    ALTER TABLE kept_grant RENAME TO project_grant;
+",
+];
 
 /// A member's role. A later one may do all that an earlier one may.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -505,11 +521,14 @@ impl Accounts {
         Ok(())
     }
 
+    /// The members' grants. Those of people who left stay out of the list until they come back.
     pub fn grants(&self, session: &str, workspace_id: &str) -> Result<Vec<Grant>, ApiError> {
         let connection = self.lock();
         admin(&connection, session, workspace_id)?;
         let mut statement = connection.prepare_cached(
-            "SELECT user_id, project_id, role FROM project_grant WHERE workspace_id = ?1 ORDER BY user_id, project_id",
+            "SELECT user_id, project_id, project_grant.role
+             FROM project_grant JOIN membership USING (workspace_id, user_id)
+             WHERE workspace_id = ?1 ORDER BY user_id, project_id",
         )?;
         let grants = statement
             .query_map([workspace_id], |row| {
@@ -627,23 +646,27 @@ impl Accounts {
     }
 
     /// Joins the signed-in user to the invite's workspace. For somebody who is in it already nothing
-    /// changes, and the invite stays for the person it was meant for.
-    pub fn accept_invite(&self, session: &str, token: &str) -> Result<Me, ApiError> {
+    /// changes, and the invite stays for the person it was meant for. Also answers the workspace's id
+    /// when they weren't.
+    pub fn accept_invite(&self, session: &str, token: &str) -> Result<(Me, Option<String>), ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let user = session_user(&transaction, session)?;
         let (workspace_id, role) = use_invite(&transaction, token)?;
-        if member(&transaction, &workspace_id, &user.id).is_ok() {
+        let joined = if member(&transaction, &workspace_id, &user.id).is_ok() {
             transaction.rollback()?;
+            None
         } else {
             insert_member(&transaction, &workspace_id, &user.id, role)?;
             transaction.commit()?;
-        }
-        me(&connection, &user.id)
+            Some(workspace_id)
+        };
+        Ok((me(&connection, &user.id)?, joined))
     }
 
     /// A new account through an invite. When the email or handle is taken, the invite isn't used up.
-    pub fn join(&self, token: &str, user: &NewUser, session: &str) -> Result<Me, ApiError> {
+    /// Also answers the workspace's id.
+    pub fn join(&self, token: &str, user: &NewUser, session: &str) -> Result<(Me, String), ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let (workspace_id, role) = use_invite(&transaction, token)?;
@@ -652,7 +675,7 @@ impl Accounts {
         insert_session(&transaction, session, &user_id)?;
         let me = me(&transaction, &user_id)?;
         transaction.commit()?;
-        Ok(me)
+        Ok((me, workspace_id))
     }
 }
 
@@ -936,6 +959,31 @@ mod tests {
     }
 
     #[test]
+    fn grants_from_before_they_outlived_a_membership_are_kept() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATIONS[0]).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA user_version = 1;
+                 INSERT INTO user VALUES ('u', 'a@x', 'Ana', 'ana', 'hash', 0, 1);
+                 INSERT INTO workspace VALUES ('w', 'Team', 1, 0);
+                 INSERT INTO membership VALUES ('w', 'u', 'member', 1);
+                 INSERT INTO project_grant VALUES ('w', 'u', 'p', 'none');",
+            )
+            .unwrap();
+        let accounts = Accounts::prepare(connection).unwrap();
+        let kept = || -> i64 {
+            let sql = "SELECT COUNT(*) FROM project_grant WHERE project_id = 'p' AND role = 'none'";
+            accounts.lock().query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(kept(), 1);
+        accounts.lock().execute("DELETE FROM membership", []).unwrap();
+        assert_eq!(kept(), 1);
+        accounts.lock().execute("DELETE FROM user", []).unwrap();
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
     fn an_expired_invite_does_not_work() {
         let accounts = accounts();
         accounts.set_up(&user("a@x", "Ana"), "w", "Team", "session").unwrap();
@@ -953,7 +1001,7 @@ mod tests {
         let accounts = accounts();
         accounts.set_up(&user("a@x", "Ana"), "w", "Team", "ana").unwrap();
         accounts.create_invite("ana", "w", Role::Owner, None, "for-bo").unwrap();
-        let bo = accounts.join("for-bo", &user("b@x", "Bo"), "bo").unwrap().user;
+        let bo = accounts.join("for-bo", &user("b@x", "Bo"), "bo").unwrap().0.user;
         let invite = |role, token| accounts.create_invite("bo", "w", role, None, token).unwrap();
         invite(Role::Owner, "owner");
         invite(Role::Member, "member");
