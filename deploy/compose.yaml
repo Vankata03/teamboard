@@ -1,0 +1,41 @@
+# OpenBoard for a team, with HTTPS from Caddy. Put the server's domain in a file named .env beside this
+# one, then run `docker compose up -d`. docs/SELF-HOSTING.md has the whole guide.
+#
+#   OPENBOARD_DOMAIN=board.example.com
+name: openboard
+
+services:
+  openboard:
+    image: ${OPENBOARD_IMAGE:-ghcr.io/vankata03/teamboard-server:latest}
+    restart: unless-stopped
+    environment:
+      OPENBOARD_PUBLIC_URL: https://${OPENBOARD_DOMAIN:?Put OPENBOARD_DOMAIN=board.example.com in .env}
+      # Safe because only Caddy can reach the server: its port isn't published, so keep it that way.
+      OPENBOARD_TRUST_PROXY: "1"
+    volumes:
+      - data:/data
+    # Requests under way get 10 seconds to finish.
+    stop_grace_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - openboard
+    environment:
+      OPENBOARD_DOMAIN: ${OPENBOARD_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates. Kept, so a new container doesn't ask for new ones.
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  data:
+    name: openboard-data
+  caddy-data:
+  caddy-config:

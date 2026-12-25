@@ -2,6 +2,8 @@
 
 OpenBoard for a team: one program that serves the web app, the HTTP API and live updates, and keeps everything in one folder of SQLite files. The API is described in [SERVER-API.md](../docs/architecture/SERVER-API.md), and the reasons behind it in the [plan](../docs/architecture/PLAN.md) and [ADR 0005](../docs/adr/0005-server-calls-core-methods-under-an-allow-list.md).
 
+To run it for a team with Docker, with HTTPS, backups and updates, follow [Running a team server](../docs/SELF-HOSTING.md). This page is about the program itself.
+
 ## Build
 
 The web app is embedded when the server is built, so build it first:
@@ -12,6 +14,8 @@ cargo build --release -p openboard-server
 ```
 
 Without `app/dist` the server still builds and the API works; a browser then gets a page that says the web app isn't in this build.
+
+The [`Dockerfile`](../Dockerfile) at the root does both and makes the image: `docker build -t openboard-server .` there.
 
 ## Run
 
@@ -69,3 +73,5 @@ The `openboard` command works on a workspace's file with `--store`, and browsers
 ## Tests
 
 `cargo test -p openboard-server` starts servers on free ports of `127.0.0.1` with their data in temporary folders.
+
+`node deploy/check.mjs binary target/release/openboard-server`, from the repository root, checks a built server from the outside: the web app, setup, backup, and data that outlives a restart. CI runs it on the Docker image, as `node deploy/check.mjs image <image>`.

@@ -1,6 +1,7 @@
 # Type-checks the front end, checks the Rust workspace's formatting and lints, and runs its tests on
 # every push and pull request. The core holds all the rules, so this catches most mistakes; it runs
-# on Linux because that's fast. desktop.yml tests and packages the app on all three platforms.
+# on Linux because that's fast. desktop.yml tests and packages the app on all three platforms. A second
+# job builds the team server's Docker image and checks a running container of it.
 name: CI
 
 on:
@@ -43,3 +44,21 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --workspace
+
+  # For amd64 only; release.yml builds the image for arm64 too.
+  server-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the server's image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: openboard-server:check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Check a running container
+        run: node deploy/check.mjs image openboard-server:check
