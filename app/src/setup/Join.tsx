@@ -29,19 +29,19 @@ export function Join({ token }: { token: string }) {
 
   const accept = useSubmit(async () => {
     try {
-      await join(await server!.acceptInvite(token));
+      await join(await server!.acceptInvite(token), offer!.workspace);
     } catch (failure) {
       // The session ended meanwhile: the sign-in form comes back, with the invite kept.
       if (failure instanceof StoreError && failure.kind === "signed_out") return enter();
       throw failure;
     }
   });
-  const create = useSubmit(async () => join(await server!.joinWithInvite({ ...accountOf(person), token })));
+  const create = useSubmit(async () => join(await server!.joinWithInvite({ ...accountOf(person), token }), offer!.workspace));
 
   if (failure) {
     const offline = failure.kind === "offline";
     return (
-      <EntranceBox title={offline ? "Can't reach the server" : "This invite doesn't work"} lead={offline ? "It may be restarting, or this computer may be offline." : `${failure.message} Ask for a new link: each one works once and only for a time.`}>
+      <EntranceBox title={offline ? "Can't reach the server" : "This invite doesn't work"} lead={offline ? "It may be restarting, or this computer may be offline." : failure.message}>
         <div className="entrance-buttons">
           {offline && (
             <button className="button prominent" autoFocus onClick={look}>

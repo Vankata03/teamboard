@@ -101,10 +101,10 @@ export async function signIn(email: string, password: string) {
 
 export const setUp = async (account: Parameters<NonNullable<typeof server>["setUp"]>[0]) => open(await server!.setUp(account));
 
-/** Opens the workspace an invite led to: the one that wasn't among the user's before. */
-export async function join(accepted: Me) {
+/** Opens the workspace an invite led to: a new one, or by its name one the user was in already. */
+export async function join(accepted: Me, name: string) {
   const before = model().me?.workspaces.map((each) => each.id) ?? [];
-  const added = accepted.workspaces.find((each) => !before.includes(each.id));
+  const added = accepted.workspaces.find((each) => !before.includes(each.id)) ?? accepted.workspaces.find((each) => each.name === name);
   await open(accepted, added?.id);
 }
 
@@ -137,10 +137,28 @@ function sessionEnded() {
 const asWorkspaces = (me: Me): Workspace[] => me.workspaces.map((each) => ({ ...each, kind: "server", path: "" }));
 
 /**
- * Reads the user's roles again, which can change without a change to the workspace. `forgive` forgets
- * which projects were found to be read-only, so a grant that was lifted is noticed.
+ * Reads the user's workspaces and roles, and the members, again. `forgive` forgets which projects were
+ * found to be read-only, so a grant that was lifted is noticed. One at a time, or two that find a
+ * workspace gone would both open the next.
  */
-export async function refreshAccess(forgive = true) {
+export function refreshAccess(forgive = true): Promise<void> {
+  const reading = lastRead.then(() => readAccess(forgive));
+  lastRead = reading.catch(() => undefined);
+  return reading;
+}
+let lastRead: Promise<void> = Promise.resolve();
+
+/** The same after a change to the workspace, which may have been one of these. Quick changes share a read. */
+let accessDue = false;
+async function accessMayHaveChanged() {
+  if (accessDue) return;
+  accessDue = true;
+  await lastRead;
+  accessDue = false;
+  await refreshAccess(false).catch(() => undefined);
+}
+
+async function readAccess(forgive: boolean) {
   const me = await server!.me();
   const { workspaces, gate } = model();
   if (!workspaces || gate) return set({ me });
@@ -224,21 +242,16 @@ function follow() {
 
 function listenTo(workspace: string) {
   return server!.listen(workspace, {
-    changed: () => void model().poll(),
+    changed: () => {
+      void model().poll();
+      void accessMayHaveChanged();
+    },
     connected: (again) => {
       connected(true);
-      // Changes may have been missed, and roles are in no revision.
+      // Changes may have been missed.
       if (again) void refreshAccess().then(() => model().reload(), () => undefined);
     },
     disconnected: () => connected(false),
-    mayRetry: async () => {
-      try {
-        await refreshAccess(false);
-        return live?.workspace === workspace;
-      } catch (failure) {
-        return !(failure instanceof StoreError && failure.kind === "signed_out");
-      }
-    },
     ended: (why) => {
       if (why === "signed_out") sessionEnded();
       else void refreshAccess().catch(() => undefined);

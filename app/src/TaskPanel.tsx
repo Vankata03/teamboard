@@ -25,7 +25,9 @@ export const hasUnsavedText = (id: string) => typingIn === id;
  */
 export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: string; gone?: boolean }) {
   const { lanes, modules, pins, editTask, moveTask, select, archiveTask, deleteTask, releaseTask, pinItem, unpinItem, present, version, offline, gate } = useModel();
-  const may = useModel((state) => state.may("edit", task.project_id));
+  const mayType = useModel((state) => state.may("edit", task.project_id));
+  /** An item that's gone takes no more changes; its text can still be typed in and copied. */
+  const may = mayType && !gone;
   const pinned = pins.some((pin) => pin.kind === "task" && pin.item_id === task.id);
   const [copied, setCopied] = useState(false);
   const id = `${projectKey}-${task.number}`;
@@ -125,7 +127,7 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
           {copied ? "Copied" : id}
         </button>
         <div className="toolbar">
-          {may && !gone && (
+          {may && (
             <>
               <button className="button small" title={withShortcut("Open in the full sheet", "open-task")} onClick={() => present({ kind: "editTask", taskId: task.id })}>
                 Expand
@@ -155,7 +157,7 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
         <input
           className="panel-title"
           aria-label="Title"
-          readOnly={!may}
+          readOnly={!mayType}
           value={title}
           onChange={(event) => (setTitle(event.target.value), later("title"))}
           onBlur={leaveTitle}
@@ -256,7 +258,7 @@ export function TaskPanel({ task, projectKey, gone }: { task: Task; projectKey: 
           <span>Notes</span>
           {notes !== task.notes && <SaveButton what="notes" onSave={saveText} />}
         </div>
-        <MarkdownEditor value={notes} placeholder={may ? "Add notes…" : "No notes."} onChange={(text) => (setNotes(text), later("notes"))} onBlur={saveText} readOnly={!may} />
+        <MarkdownEditor value={notes} placeholder={may ? "Add notes…" : "No notes."} onChange={(text) => (setNotes(text), later("notes"))} onBlur={saveText} readOnly={!mayType} />
       </div>
     </aside>
   );

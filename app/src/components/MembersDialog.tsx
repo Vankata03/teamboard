@@ -226,8 +226,8 @@ function Invites({ workspaceId }: { workspaceId: string }) {
       await server!.revokeInvite(workspaceId, id);
       if (made?.id === id) setMade(null);
     });
-  /** Who made it, however the server names them. */
-  const maker = (by: string) => members.find((member) => member.user_id === by || member.handle === by)?.name ?? by;
+  /** Who made it, by name while they are a member. */
+  const maker = (handle: string) => members.find((member) => member.handle === handle)?.name ?? handle;
 
   return (
     <section className="invites" aria-label="Invites">

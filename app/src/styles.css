@@ -3558,7 +3558,7 @@ kbd {
   flex: 0 1 260px;
 }
 
-.settings-pane form {
+.settings-pane form:not(.preset-row) {
   display: flex;
   flex-direction: column;
   gap: 6px;

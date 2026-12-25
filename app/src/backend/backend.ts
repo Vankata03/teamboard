@@ -149,8 +149,6 @@ export interface LiveEvents {
   /** Connected: `again` after a break, in which changes may have been missed. */
   connected(again: boolean): void;
   disconnected(): void;
-  /** Asked before trying again after a connection that never opened: false stops trying. */
-  mayRetry(): Promise<boolean>;
   /** The server ended it for good: the session is over, or the user is no longer a member. */
   ended(why: "signed_out" | "not_a_member"): void;
 }

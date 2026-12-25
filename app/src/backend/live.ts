@@ -19,18 +19,10 @@ export function listen(address: string, heard: (revision: number) => void, event
   let attempt = 0;
   let stopped = false;
   let before = false;
-  /** The last try never opened. A browser doesn't say why, so the reason is asked for before the next. */
-  let refused = false;
 
-  const connect = async () => {
+  const connect = () => {
     window.clearTimeout(timer);
     if (stopped || socket) return;
-    if (refused) {
-      refused = false;
-      const may = await events.mayRetry().catch(() => true);
-      if (stopped || socket) return;
-      if (!may) return stop();
-    }
     const opening = new WebSocket(address);
     socket = opening;
     let opened = false;
@@ -60,7 +52,6 @@ export function listen(address: string, heard: (revision: number) => void, event
         events.ended(code === 4401 ? "signed_out" : "not_a_member");
         return;
       }
-      refused = !opened;
       lost();
     };
   };
@@ -75,14 +66,13 @@ export function listen(address: string, heard: (revision: number) => void, event
   /** Gives up on a connection without waiting for its own close, which can take minutes. */
   function drop(which: WebSocket) {
     if (which !== socket) return;
-    refused = true;
     lost();
     which.close();
   }
 
   const online = () => {
     attempt = 0;
-    void connect();
+    connect();
   };
   const offline = () => socket && drop(socket);
   window.addEventListener("online", online);
@@ -98,6 +88,6 @@ export function listen(address: string, heard: (revision: number) => void, event
     last?.close();
   }
 
-  void connect();
+  connect();
   return { stop, retryNow: online };
 }

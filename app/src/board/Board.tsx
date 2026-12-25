@@ -277,6 +277,8 @@ function Card({ task, projectKey, selected, renaming, may, onRename, onSelect, o
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? 0 : 1 }}
       {...attributes}
+      // A card that can't be dragged still opens.
+      aria-disabled={undefined}
       {...listeners}
       // Enter and Space start a keyboard drag; with ⌘/Ctrl held they are the window's shortcuts.
       onKeyDown={(event) => {

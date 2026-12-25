@@ -134,13 +134,7 @@ export class HttpServer implements TeamServer {
     return askSignedIn<Me>("PATCH", "/me", { name });
   }
   async changePassword(current: string, password: string) {
-    try {
-      await ask("POST", "/me/password", { current, password });
-    } catch (failure) {
-      // A wrong password may read the same as a session that ended: only `me` can tell.
-      if (failure instanceof StoreError && failure.kind === "signed_out") await this.me();
-      throw failure;
-    }
+    await askSignedIn("POST", "/me/password", { current, password });
   }
 
   async renameWorkspace(id: string, name: string) {
