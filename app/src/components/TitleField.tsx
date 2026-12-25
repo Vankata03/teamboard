@@ -21,26 +21,43 @@ const oneLine = (text: string) => text.replace(/\s*[\r\n]+\s*/g, " ");
 const isEnter = (event: React.KeyboardEvent) => event.key === "Enter" && !event.nativeEvent.isComposing;
 
 /**
+ * What a title field held when its card was drawn anew, because somebody else moved the item to
+ * another lane: the field on the new card goes on with it.
+ */
+let interrupted: { id: string; opened: string; text: string; at: number } | null = null;
+
+/**
  * A work item's title edited in place, on its card or row. Enter or leaving the field saves, Escape
  * cancels, and an empty title changes nothing.
  */
 export function TitleField({ task, onClose }: { task: Task; onClose(): void }) {
   const editTask = useModel((state) => state.editTask);
-  const [text, setText] = useState(task.title);
+  const [resumed] = useState(() => (interrupted?.id === task.id && performance.now() - interrupted.at < 1000 ? interrupted : null));
+  const [text, setText] = useState(resumed?.text ?? task.title);
+  /** The title the edit started from: one that wasn't touched here is left alone. */
+  const [opened] = useState(resumed?.opened ?? task.title);
   const field = useAutoHeight(text);
   const done = useRef(false);
+  const latest = useRef(text);
+  latest.current = text;
 
   useEffect(() => {
     field.current?.focus();
-    field.current?.select();
-  }, [field]);
+    if (resumed) field.current?.setSelectionRange(resumed.text.length, resumed.text.length);
+    else field.current?.select();
+    return () => {
+      if (!done.current) interrupted = { id: task.id, opened, text: latest.current, at: performance.now() };
+    };
+    // Once, when the field opens and closes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Closing takes the focus away, which would end the edit a second time.
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
     const title = text.trim();
-    if (save && title && title !== task.title) editTask(task.id, { title });
+    if (save && title && title !== opened) editTask(task.id, { title });
     onClose();
   };
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, type CSSProperties } from "react";
-import { EditorSelection, EditorState, type Range } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Range } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { tags } from "@lezer/highlight";
+import { copyText } from "../clipboard";
 import { isWebLink } from "../backend/backend";
 import { useModel } from "../model";
 import { IS_MAC } from "../platform";
@@ -25,12 +26,30 @@ interface Props {
   /** The Mac app's task panel: 150 to 360; its work item sheet: 220 to 460. */
   minHeight?: number;
   maxHeight?: number;
+  readOnly?: boolean;
   onChange(value: string): void;
   onBlur?(): void;
 }
 
-export function MarkdownEditor({ value, placeholder: hint, minHeight = 150, maxHeight = 360, onChange, onBlur }: Props) {
+/** Marks text that came in from outside, which is not an edit of the user's. */
+const fromOutside = Annotation.define<boolean>();
+const editing = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+
+/** The one change that turns `before` into `after`, so the caret and the scrolling stay in the rest. */
+function difference(before: string, after: string) {
+  const most = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < most && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < most - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
+}
+
+export function MarkdownEditor({ value, placeholder: hint, minHeight = 150, maxHeight = 360, readOnly = false, onChange, onBlur }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const mode = useRef(new Compartment());
+  /** What the user typed since `value` last caught up: coming back as `value`, it's no news. */
+  const typed = useRef<string[]>([value]);
   const view = useRef<EditorView | null>(null);
   const handlers = useRef({ onChange, onBlur });
   handlers.current = { onChange, onBlur };
@@ -47,10 +66,15 @@ export function MarkdownEditor({ value, placeholder: hint, minHeight = 150, maxH
           syntaxHighlighting(markdownStyle),
           syntaxHighlighting(codeStyle),
           livePreview,
+          mode.current.of(editing(readOnly)),
           EditorView.lineWrapping,
           placeholder(hint ?? ""),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) handlers.current.onChange(update.state.doc.toString());
+            if (update.docChanged && !update.transactions.some((each) => each.annotation(fromOutside))) {
+              const text = update.state.doc.toString();
+              typed.current.push(text);
+              handlers.current.onChange(text);
+            }
             if (update.focusChanged && !update.view.hasFocus) handlers.current.onBlur?.();
           }),
         ],
@@ -61,12 +85,20 @@ export function MarkdownEditor({ value, placeholder: hint, minHeight = 150, maxH
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The caller decides whether text from outside replaces what's here, also under the caret.
   useEffect(() => {
     const editor = view.current;
-    if (editor && editor.state.doc.toString() !== value && !editor.hasFocus) {
-      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value } });
+    const at = typed.current.lastIndexOf(value);
+    if (at >= 0) {
+      typed.current.splice(0, at);
+      return;
     }
+    typed.current = [value];
+    if (!editor) return;
+    const before = editor.state.doc.toString();
+    if (before !== value) editor.dispatch({ changes: difference(before, value), annotations: [fromOutside.of(true), Transaction.addToHistory.of(false)] });
   }, [value]);
+  useEffect(() => view.current?.dispatch({ effects: mode.current.reconfigure(editing(readOnly)) }), [readOnly]);
 
   // On a short window the cap gives way, so a sheet with the editor still fits.
   const size = { "--editor-min": `${minHeight}px`, "--editor-max": `min(${maxHeight}px, 55vh)` } as CSSProperties;
@@ -213,7 +245,7 @@ class CopyButtonWidget extends WidgetType {
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", (event) => {
       event.preventDefault();
-      void navigator.clipboard.writeText(this.code).then(() => {
+      void copyText(this.code).then(() => {
         button.innerHTML = CHECK_ICON;
         button.classList.add("copied");
         setTimeout(() => {
@@ -391,6 +423,7 @@ const livePreview = ViewPlugin.fromClass(
           }
         }
         if (!target.classList.contains("md-checkbox")) return false;
+        if (view.state.readOnly) return true;
         const at = view.posAtDOM(target);
         const mark = view.state.sliceDoc(at, at + 3);
         view.dispatch({ changes: { from: at, to: at + 3, insert: /x/i.test(mark) ? "[ ]" : "[x]" } });

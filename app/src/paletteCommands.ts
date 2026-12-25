@@ -1,7 +1,7 @@
-import { Command, COMMANDS, commandShortcut, label } from "./commands";
+import { Command, COMMANDS, commandShortcut, isEnabled, label } from "./commands";
 import { Priority, Task } from "./backend/types";
 import { Layout, Swimlanes } from "./display";
-import { State, useModel } from "./model";
+import { desktop, State, useModel } from "./model";
 import { words } from "./settingsCatalog";
 
 // The commands Ctrl+K (⌘K) runs, as the Mac app's PaletteCommands.swift: every command of the menu
@@ -72,6 +72,10 @@ const NAMES: Record<string, [title: string | ((names: Names) => string), keyword
   "release-task": [({ task, agent }) => `Release ${task} from ${agent}`, "agent claim unclaim"],
   "archive-task": [({ task }) => `Archive ${task}`, "hide remove task"],
   "delete-task": [({ task }) => `Delete ${task}`, "remove task"],
+  members: ["Members", "invite people team roles access workspace"],
+  account: ["Account", "name password profile"],
+  "new-workspace": ["New workspace", "create add"],
+  "sign-out": ["Sign out", "log out leave"],
   shortcuts: ["Keyboard shortcuts", "keys help"],
 };
 
@@ -112,9 +116,9 @@ export function paletteCommands(state: State): PaletteCommand[] {
     if (now().home && project) await now().openProject(project.id);
   };
   const fromTable = (command: Command): PaletteCommand[] => {
-    const here = command.enabled(closed);
+    const here = isEnabled(command, closed);
     if (LEFT_OUT.test(command.id) || (command.id === "archived-items" && !state.home && state.view === "archived")) return [];
-    if (!here && !(state.home && project && command.enabled(inProject))) return [];
+    if (!here && !(state.home && project && isEnabled(command, inProject))) return [];
     const [title, keywords = ""] = NAMES[command.id] ?? [(command.help ?? label(command, state)).replace(/…$/, "")];
     return [
       {
@@ -145,9 +149,16 @@ export function paletteCommands(state: State): PaletteCommand[] {
   state.projects.forEach((each, index) => {
     if (each.id !== project?.id || state.home) add(`switch-${each.id}`, `Switch to ${each.name}`, `${each.key} go project space`, () => now().openProject(each.id), commandShortcut(`go-project-${index + 1}`));
   });
-  if (task) {
+  if (task && state.may("edit")) {
     for (const lane of state.lanes) if (lane.id !== task.lane_id) add(`lane-${lane.id}`, `Move ${taskId} to ${lane.name}`, "status lane", () => now().moveTask(task.id, lane.id, 0));
     for (const { priority, title } of PRIORITIES) if (priority !== task.priority) add(`priority-${priority}`, `Set ${taskId} priority to ${title}`, "important", () => now().editTask(task.id, { priority }));
+  }
+  // A server's workspaces and data have commands of their own in the table.
+  if (!desktop) {
+    for (const each of state.workspaces?.workspaces ?? []) {
+      if (each.id !== state.workspaces?.current) add(`workspace-${each.id}`, `Switch to the workspace ${each.name}`, "open team", () => now().openWorkspace(each.id));
+    }
+    return commands;
   }
   add("data-file", "Show data file", "sqlite database folder", () => now().showDataFile());
   if (!state.workspaces?.pinned) add("workspace", "Add workspace", "create new", () => now().present({ kind: "addWorkspace" }));

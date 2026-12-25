@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Module } from "../backend/types";
-import { backend, DRAFT_ID, useModel } from "../model";
+import { backend, desktop, DRAFT_ID, useModel } from "../model";
 import { IconPicker, ProjectIcon } from "./IconPicker";
 import { ProjectConnectors } from "./ProjectConnectors";
 import { LabelEdits, NO_LABEL_EDITS, ProjectLabels } from "./ProjectLabels";
@@ -36,6 +36,8 @@ export function ProjectIconDialog({ projectId }: { projectId: string }) {
 export function ProjectSettingsDialog() {
   const { projects, projectId, labels, saveProjectSettings, chooseFolder, present, error } = useModel();
   const project = projects.find((p) => p.id === projectId);
+  /** The project as the dialog opened: only what was changed here is saved. */
+  const [opened] = useState(project);
   const [name, setName] = useState(project?.name ?? "");
   const [key, setKey] = useState(project?.key ?? "");
   const [notes, setNotes] = useState(project?.notes ?? "");
@@ -47,10 +49,10 @@ export function ProjectSettingsDialog() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (project) backend.projectRepository(project.id).then((path) => setRepository(path ?? ""), () => undefined);
+    if (project && desktop) backend.projectRepository(project.id).then((path) => setRepository(path ?? ""), () => undefined);
   }, [project?.id]);
 
-  if (!project) return null;
+  if (!project || !opened) return null;
   const chooseRepository = async () => {
     const path = await chooseFolder(repository.trim() || null);
     if (path) setRepository(path);
@@ -58,7 +60,9 @@ export function ProjectSettingsDialog() {
   const save = async (then: "close" | "theme" = "close") => {
     setBusy(true);
     const edited = labels.filter((label) => labelEdits.changed[label.id]).map((label) => ({ ...label, ...labelEdits.changed[label.id] }));
-    const saved = await saveProjectSettings({ ...project, name, key, notes, icon, color }, edited, labelEdits.added, repository.trim() || null);
+    const typed = { name, key, notes, icon, color };
+    const changed = Object.fromEntries(Object.entries(typed).filter(([field, value]) => value !== opened[field]));
+    const saved = await saveProjectSettings({ ...project, ...changed }, edited, labelEdits.added, repository.trim() || null);
     setBusy(false);
     if (saved) present(then === "theme" ? { kind: "themeEditor" } : null);
   };
@@ -121,18 +125,21 @@ export function ProjectSettingsDialog() {
         <span>Notes</span>
         <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
       </label>
-      <div className="field">
-        <label htmlFor="project-repository">Git repository</label>
-        <div className="connector-inline">
-          <input id="project-repository" value={repository} spellCheck={false} placeholder="Full path to the working tree" onChange={(event) => setRepository(event.target.value)} />
-          <button className="button small" aria-label="Choose the Git repository's folder" onClick={chooseRepository}>
-            Choose…
-          </button>
+      {/* A path on a computer: a server knows none. */}
+      {desktop && (
+        <div className="field">
+          <label htmlFor="project-repository">Git repository</label>
+          <div className="connector-inline">
+            <input id="project-repository" value={repository} spellCheck={false} placeholder="Full path to the working tree" onChange={(event) => setRepository(event.target.value)} />
+            <button className="button small" aria-label="Choose the Git repository's folder" onClick={chooseRepository}>
+              Choose…
+            </button>
+          </div>
+          <small>A local working tree, so commit IDs on work items resolve. Kept on this computer only.</small>
         </div>
-        <small>A local working tree, so commit IDs on work items resolve. Kept on this computer only.</small>
-      </div>
+      )}
       <ProjectLabels edits={labelEdits} onChange={setLabelEdits} />
-      <ProjectConnectors projectId={project.id} />
+      {desktop && <ProjectConnectors projectId={project.id} />}
       {error && <div className="error">{error}</div>}
       <div className="dialog-buttons">
         <button className="button" onClick={() => present(null)}>

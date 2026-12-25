@@ -16,7 +16,7 @@ export const NO_LABEL_EDITS: LabelEdits = { changed: {}, added: { name: "", colo
  * a question over the window would close the dialog.
  */
 export function ProjectLabels({ edits, onChange }: { edits: LabelEdits; onChange(edits: LabelEdits): void }) {
-  const { labels, tasks, createLabel, reload } = useModel();
+  const { labels, tasks, createLabel, reload, noteRefusal } = useModel();
   const [asking, setAsking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +39,7 @@ export function ProjectLabels({ edits, onChange }: { edits: LabelEdits; onChange
       onChange({ ...edits, changed });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
+      noteRefusal(failure);
     }
     await reload();
   };

@@ -1,4 +1,4 @@
-import { useModel } from "../model";
+import { desktop, useModel } from "../model";
 import { FRAME_WIDTHS, FullScreenFrame, PAGE_CORNERS } from "../settings";
 import { SettingRow } from "./SettingRow";
 
@@ -55,15 +55,18 @@ export function PageFrameSettings() {
       <SettingRow id="pageCorners">
         <PixelSlider label="Page corners" value={settings.pageCorners} limits={PAGE_CORNERS} disabled={off} onChange={(pageCorners) => setSettings({ ...settings, pageCorners })} />
       </SettingRow>
-      <SettingRow id="pageFrameInFullScreen">
-        <label className="field">
-          <span>In full screen</span>
-          <select value={settings.pageFrameInFullScreen} disabled={off} onChange={(event) => setSettings({ ...settings, pageFrameInFullScreen: event.target.value as FullScreenFrame })}>
-            <option value="keep">Keep frame</option>
-            <option value="hide">Hide frame</option>
-          </select>
-        </label>
-      </SettingRow>
+      {/* The browser fills the screen by itself. */}
+      {desktop && (
+        <SettingRow id="pageFrameInFullScreen">
+          <label className="field">
+            <span>In full screen</span>
+            <select value={settings.pageFrameInFullScreen} disabled={off} onChange={(event) => setSettings({ ...settings, pageFrameInFullScreen: event.target.value as FullScreenFrame })}>
+              <option value="keep">Keep frame</option>
+              <option value="hide">Hide frame</option>
+            </select>
+          </label>
+        </SettingRow>
+      )}
     </>
   );
 }

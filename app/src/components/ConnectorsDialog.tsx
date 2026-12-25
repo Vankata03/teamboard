@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard";
 import { isWebLink } from "../backend/backend";
 import { ConnectorAction, ConnectorAnswer, ConnectorInfo, ConnectorProposal } from "../backend/types";
-import { connectors as hub, shell, useModel } from "../model";
+import { desktop, shell, useModel } from "../model";
 import { ConnectorFieldRow, SavedCheckbox, TextInput } from "./ConnectorFields";
 import { modeTitle, relativeTime, summary } from "./connectorText";
 import { Modal } from "./Dialogs";
 import { Menu, MenuItem } from "./Menu";
+
+/** Only the desktop app runs connectors, and only there does this show. */
+const hub = () => desktop!.connectors;
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 const bare = (label: string) => label.replace(/…$/, "");
@@ -42,8 +46,8 @@ export function ConnectorsDialog({ id }: { id?: string }) {
   };
   const choose = () =>
     attempt(async () => {
-      const folder = await shell.pickPath(true, null);
-      if (folder) setStep({ kind: "add", folder, proposal: await hub.inspect(folder) });
+      const folder = await desktop!.machine.pickPath(true, null);
+      if (folder) setStep({ kind: "add", folder, proposal: await hub().inspect(folder) });
     });
   const back = () => setStep(null);
 
@@ -51,7 +55,7 @@ export function ConnectorsDialog({ id }: { id?: string }) {
     const { folder, proposal } = step;
     const add = async () => {
       await attempt(async () => {
-        const added = await hub.add(folder);
+        const added = await hub().add(folder);
         setOpen((ids) => [...ids, added.id]);
       });
       back();
@@ -64,7 +68,7 @@ export function ConnectorsDialog({ id }: { id?: string }) {
   if ((step?.kind === "remove" || step?.kind === "reset") && subject) {
     const clear = async () => {
       await attempt(async () => {
-        const untidy = await (step.kind === "remove" ? hub.remove(subject.id) : hub.reset(subject.id));
+        const untidy = await (step.kind === "remove" ? hub().remove(subject.id) : hub().reset(subject.id));
         if (untidy) throw new Error(`${subject.name} was ${step.kind === "remove" ? "removed" : "reset"}, but it couldn't tidy up outside OpenBoard: ${untidy}`);
       });
       back();
@@ -129,11 +133,11 @@ function ConnectorRow({ connector, open, onToggle, attempt, show }: { connector:
     let input: string | null = null;
     if (action.input) {
       await attempt(async () => {
-        input = await shell.pickPath(action.input === "folder", null);
+        input = await desktop!.machine.pickPath(action.input === "folder", null);
       });
       if (!input) return;
     }
-    await ask(action.id, () => hub.runAction(connector.id, action.id, input));
+    await ask(action.id, () => hub().runAction(connector.id, action.id, input));
   };
   // From Validate, or from the last run.
   const errorFor = (key: string) => {
@@ -165,7 +169,7 @@ function ConnectorRow({ connector, open, onToggle, attempt, show }: { connector:
         </button>
         {connector.running && <progress aria-label={`${connector.name} progress`} value={connector.progress ?? undefined} />}
         <label className="choice" title={modeTitle(connector)}>
-          <SavedCheckbox label={`Turn on ${connector.name}`} checked={connector.enabled} save={(on) => attempt(() => hub.setEnabled(connector.id, on, null))} />
+          <SavedCheckbox label={`Turn on ${connector.name}`} checked={connector.enabled} save={(on) => attempt(() => hub().setEnabled(connector.id, on, null))} />
           On
         </label>
       </div>
@@ -184,7 +188,7 @@ function ConnectorRow({ connector, open, onToggle, attempt, show }: { connector:
           )}
           <div className="preset-row">
             {connector.check && (
-              <button className="button" disabled={busy !== ""} onClick={() => ask("check", () => hub.check(connector.id))}>
+              <button className="button" disabled={busy !== ""} onClick={() => ask("check", () => hub().check(connector.id))}>
                 {busy === "check" ? "Validating…" : "Validate"}
               </button>
             )}
@@ -194,11 +198,11 @@ function ConnectorRow({ connector, open, onToggle, attempt, show }: { connector:
               </button>
             ))}
             {connector.running ? (
-              <button className="button" onClick={() => attempt(() => hub.stopRun(connector.id))}>
+              <button className="button" onClick={() => attempt(() => hub().stopRun(connector.id))}>
                 Stop
               </button>
             ) : (
-              <button className="button" disabled={connector.missing.length > 0 || !connectorsRun} title={connector.missing.length ? `Needs ${connector.missing.join(", ")}` : undefined} onClick={() => attempt(() => hub.runNow(connector.id))}>
+              <button className="button" disabled={connector.missing.length > 0 || !connectorsRun} title={connector.missing.length ? `Needs ${connector.missing.join(", ")}` : undefined} onClick={() => attempt(() => hub().runNow(connector.id))}>
                 Run now
               </button>
             )}
@@ -284,7 +288,7 @@ function EveryPicker({ connector }: { connector: ConnectorInfo }) {
 
   const save = async (every: string) => {
     try {
-      await hub.setEvery(connector.id, !every.trim() || every.trim() === connector.fastest ? null : every.trim());
+      await hub().setEvery(connector.id, !every.trim() || every.trim() === connector.fastest ? null : every.trim());
       setRefused("");
     } catch (failure) {
       setRefused(message(failure));
@@ -388,7 +392,7 @@ function LogStep({ id, name, back }: { id: string; name: string; back(): void })
   const [text, setText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
-    hub.log(id).then(setText, (failure) => setText(message(failure)));
+    hub().log(id).then(setText, (failure) => setText(message(failure)));
   }, [id]);
   // Opens at its end, where the newest lines are.
   const box = useRef<HTMLPreElement>(null);
@@ -401,7 +405,7 @@ function LogStep({ id, name, back }: { id: string; name: string; back(): void })
         {text === null ? "Loading…" : text || "Nothing logged yet."}
       </pre>
       <div className="dialog-buttons">
-        <button className="button" disabled={!text} onClick={() => navigator.clipboard.writeText(text ?? "").then(() => setCopied(true))}>
+        <button className="button" disabled={!text} onClick={() => copyText(text ?? "").then(() => setCopied(true))}>
           {copied ? "Copied" : "Copy"}
         </button>
         <button className="button prominent" autoFocus onClick={back}>

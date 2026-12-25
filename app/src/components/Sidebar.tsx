@@ -1,11 +1,13 @@
 import { CSSProperties, useEffect, useRef, useState } from "react";
-import { DRAFT_ID, useModel } from "../model";
+import { withShortcut } from "../commands";
+import { DRAFT_ID, server, useModel } from "../model";
 import { blendRef, connectPager, isLoaded, pageOf, projectOfPage, stripRef, trackRef, usePager } from "../pager";
-import { MOD } from "../platform";
 import { useWindowTint } from "../theme";
+import { newWorkspace } from "../session";
 import { DRAG_REGION } from "../window";
 import { ProjectIcon } from "./IconPicker";
 import { NewProjectPage, PlusPage } from "./NewProjectPage";
+import { Menu } from "./Menu";
 import { ProjectBar } from "./ProjectBar";
 import { SidebarSections } from "./SidebarSections";
 
@@ -79,8 +81,8 @@ export function Sidebar() {
         onPointerLeave={() => setInside(false)}
       >
         <div className="title-bar-row" {...DRAG_REGION} />
-        <WorkspaceSwitcher />
-        <button className={`sidebar-row${home ? " current" : ""}`} onClick={model.goHome} title={`Home (${MOD}0)`}>
+        {server ? <ServerWorkspaces /> : <WorkspaceSwitcher />}
+        <button className={`sidebar-row${home ? " current" : ""}`} onClick={model.goHome} title={withShortcut("Home", "home")}>
           <span className="sidebar-key">⌂</span>
           Home
         </button>
@@ -113,10 +115,10 @@ export function Sidebar() {
         </div>
         <ProjectBar onDragging={setDragging} />
         <div className="sidebar-footer">
-          <button className="button small" title={`Settings (${MOD},)`} onClick={() => model.present({ kind: "settings" })}>
+          <button className="button small" title={withShortcut("Settings", "settings")} onClick={() => model.present({ kind: "settings" })}>
             Settings
           </button>
-          <button className="button small" title={`${sidebarHidden ? "Keep the sidebar open" : "Hide the sidebar"} (${MOD}S)`} onClick={model.toggleSidebar}>
+          <button className="button small" title={withShortcut(sidebarHidden ? "Keep the sidebar open" : "Hide the sidebar", "sidebar")} onClick={model.toggleSidebar}>
             {sidebarHidden ? "Show" : "Hide"}
           </button>
           {attention.length > 0 && (
@@ -206,6 +208,36 @@ function SidebarHandle() {
   );
 }
 
+/** The user's workspaces on the team server, the open one's members, and the account. */
+function ServerWorkspaces() {
+  const { workspaces, me, may, openWorkspace, present } = useModel();
+  if (!workspaces || !me) return null;
+  const current = workspaces.workspaces.find((each) => each.id === workspaces.current);
+  return (
+    <div className="workspace-menu">
+      <Menu
+        className="button"
+        title={`Workspace: ${current?.name ?? "none"}`}
+        label={
+          <>
+            <span className="workspace-menu-name">{current?.name}</span>
+            <span aria-hidden="true">▾</span>
+          </>
+        }
+        items={[
+          ...workspaces.workspaces.map((each) => ({ id: each.id, label: each.name, checked: each.id === workspaces.current, run: () => void (each.id !== workspaces.current && openWorkspace(each.id)) })),
+          null,
+          { label: "Members…", run: () => present({ kind: "members" }) },
+          ...(may("createWorkspace") ? [{ label: "New workspace…", run: newWorkspace }] : []),
+          null,
+          { label: `Account: ${me.user.name}…`, run: () => present({ kind: "settings", pane: "account" }) },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The workspaces on this computer. */
 function WorkspaceSwitcher() {
   const workspaces = useModel((state) => state.workspaces);
   const openWorkspace = useModel((state) => state.openWorkspace);

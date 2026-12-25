@@ -7,7 +7,7 @@ import { Reorder, useReorderItem } from "./Reorder";
 
 /** A pinned item's row: drag it into order, or use its ⋯ menu. */
 function PinRow({ id, children }: { id: string; children: React.ReactNode }) {
-  const item = useReorderItem(id);
+  const item = useReorderItem(id, { disabled: !useModel((state) => state.may("edit")) });
   return (
     <div ref={item.ref} style={item.style} className={`sidebar-row pin-row${item.dragging ? " dragging" : ""}`} {...item.handle}>
       {children}
@@ -32,7 +32,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 /** A project's page in the sidebar: its pinned items, modules, and labels, under the project list. */
 export function SidebarSections({ project, pins, tasks, modules, labels }: { project: Project } & PageData) {
-  const { filters, view, openTask, setFilters, setView, movePin, movePinTo, unpinItem } = useModel();
+  const { filters, view, openTask, setFilters, setView, movePin, movePinTo, unpinItem, may } = useModel();
   const showBoard = (next: typeof filters) => {
     setFilters(next);
     if (view !== "board") setView("board");
@@ -55,16 +55,18 @@ export function SidebarSections({ project, pins, tasks, modules, labels }: { pro
                   <span className="sidebar-key">{task ? "●" : "▣"}</span>
                   <span className="pin-title">{task ? task.title : module?.name}</span>
                 </button>
-                <Menu
-                  label="⋯"
-                  title={`${title} pin actions`}
-                  items={[
-                    { label: "Move up", disabled: index === 0, run: () => movePin(pin, -1) },
-                    { label: "Move down", disabled: index === visible.length - 1, run: () => movePin(pin, 1) },
-                    null,
-                    { label: "Unpin", run: () => unpinItem(pin.kind, pin.item_id) },
-                  ]}
-                />
+                {may("edit", project.id) && (
+                  <Menu
+                    label="⋯"
+                    title={`${title} pin actions`}
+                    items={[
+                      { label: "Move up", disabled: index === 0, run: () => movePin(pin, -1) },
+                      { label: "Move down", disabled: index === visible.length - 1, run: () => movePin(pin, 1) },
+                      null,
+                      { label: "Unpin", run: () => unpinItem(pin.kind, pin.item_id) },
+                    ]}
+                  />
+                )}
               </PinRow>
             );
           })}

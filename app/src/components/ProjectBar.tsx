@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Project } from "../backend/types";
-import { commandShortcut } from "../commands";
+import { withShortcut } from "../commands";
 import { useModel } from "../model";
 import { ProjectIcon } from "./IconPicker";
 import { Reorder, useReorderItem } from "./Reorder";
@@ -9,17 +9,12 @@ import { Reorder, useReorderItem } from "./Reorder";
 const SHOWN = 4;
 const STEP = 28;
 
-const withKeys = (text: string, command: string) => {
-  const keys = commandShortcut(command);
-  return keys ? `${text} (${keys})` : text;
-};
-
 /**
  * The bar at the foot of the sidebar, as the Mac app's `SpaceBar`: all projects in a list, the
  * projects as dots to click or drag into order, and New Project.
  */
 export function ProjectBar({ onDragging }: { onDragging(dragging: boolean): void }) {
-  const { projects, projectId, home, projectDraft, presentation, toggleProjectList, newProject, moveProjectTo } = useModel();
+  const { projects, projectId, home, projectDraft, presentation, toggleProjectList, newProject, moveProjectTo, may } = useModel();
   const dots = useRef<HTMLDivElement>(null);
   const current = home || projectDraft ? -1 : projects.findIndex((project) => project.id === projectId);
 
@@ -37,7 +32,7 @@ export function ProjectBar({ onDragging }: { onDragging(dragging: boolean): void
         aria-label="All projects"
         aria-haspopup="dialog"
         aria-expanded={presentation?.kind === "projectList"}
-        title={withKeys("All projects", "all-projects")}
+        title={withShortcut("All projects", "all-projects")}
         disabled={projects.length === 0}
         // Kept from the open list, which closes on a press outside it and would open again here.
         onMouseDown={(event) => event.stopPropagation()}
@@ -59,15 +54,17 @@ export function ProjectBar({ onDragging }: { onDragging(dragging: boolean): void
       >
         <Reorder across ids={projects.map((project) => project.id)} onDragging={onDragging} onMove={(id, over) => moveProjectTo(id, projects.findIndex((project) => project.id === over))}>
           {projects.map((project, index) => (
-            <Dot key={project.id} project={project} current={index === current} hint={index < 9 ? withKeys(project.name, `go-project-${index + 1}`) : project.name} />
+            <Dot key={project.id} project={project} current={index === current} hint={index < 9 ? withShortcut(project.name, `go-project-${index + 1}`) : project.name} />
           ))}
         </Reorder>
       </div>
-      <button className="project-bar-button" aria-label="New project" title={withKeys("New project", "new-project")} onClick={newProject}>
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 2.5v11M2.5 8h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-        </svg>
-      </button>
+      {may("arrangeProjects") && (
+        <button className="project-bar-button" aria-label="New project" title={withShortcut("New project", "new-project")} onClick={newProject}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 2.5v11M2.5 8h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }
@@ -76,7 +73,7 @@ export function ProjectBar({ onDragging }: { onDragging(dragging: boolean): void
 function Dot({ project, current, hint }: { project: Project; current: boolean; hint: string }) {
   const openProject = useModel((state) => state.openProject);
   const present = useModel((state) => state.present);
-  const item = useReorderItem(project.id, true);
+  const item = useReorderItem(project.id, { across: true, disabled: !useModel((state) => state.may("arrangeProjects")) });
   return (
     <button
       ref={item.ref}

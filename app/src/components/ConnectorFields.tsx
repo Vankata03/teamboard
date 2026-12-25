@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ConnectorField, ConnectorInfo, ConnectorOption, ConnectorValue } from "../backend/types";
-import { connectors as hub, shell, useModel } from "../model";
+import { desktop, useModel } from "../model";
+
+/** Only the desktop app runs connectors, and only there does this show. */
+const hub = () => desktop!.connectors;
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -43,7 +46,7 @@ export function ConnectorFieldRow({ connector, field, projectId, value, error }:
 
   const save = async (next: unknown) => {
     try {
-      await hub.setValue(connector.id, field.key, next === null ? null : JSON.stringify(next), projectId ?? null);
+      await hub().setValue(connector.id, field.key, next === null ? null : JSON.stringify(next), projectId ?? null);
       setRefused("");
     } catch (failure) {
       setRefused(message(failure));
@@ -90,7 +93,7 @@ export function ConnectorFieldRow({ connector, field, projectId, value, error }:
       case "folder": {
         const choose = async () => {
           try {
-            const path = await shell.pickPath(field.kind === "folder", text || null);
+            const path = await desktop!.machine.pickPath(field.kind === "folder", text || null);
             if (path) await saveText(path);
           } catch (failure) {
             setRefused(message(failure));
@@ -196,7 +199,7 @@ function ChoiceInput({ id, connector, field, selected, save }: { id: string; con
     setLoading(true);
     setError("");
     try {
-      setLoaded(await hub.options(connector.id, field.options_from));
+      setLoaded(await hub().options(connector.id, field.options_from));
     } catch (failure) {
       setError(message(failure));
     }

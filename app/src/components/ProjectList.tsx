@@ -8,7 +8,7 @@ import { ProjectIcon } from "./IconPicker";
  * or a click to open, Escape to close.
  */
 export function ProjectList() {
-  const { projects, projectId, home, openProject, newProject, present } = useModel();
+  const { projects, projectId, home, openProject, newProject, present, may } = useModel();
   const [filter, setFilter] = useState("");
   const [picked, setPicked] = useState(projectId);
   /** Open work items per project, read once when the list opens. */
@@ -114,9 +114,11 @@ export function ProjectList() {
         <button className="button small" onClick={() => present({ kind: "manageProjects" })}>
           Manage projects…
         </button>
-        <button className="button small" onClick={newProject}>
-          New project
-        </button>
+        {may("arrangeProjects") && (
+          <button className="button small" onClick={newProject}>
+            New project
+          </button>
+        )}
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { DRAG_REGION } from "../window";
  * how to work. Only "Just me" exists yet; the team choices come with the team server (Phase 3).
  */
 export function Setup({ onCancel }: { onCancel?(): void }) {
-  const createLocal = useModel((state) => state.createLocalWorkspace);
+  const createLocal = useModel((state) => state.createWorkspace);
   const error = useModel((state) => state.error);
   const [name, setName] = useState(onCancel ? "" : "Personal");
   const [busy, setBusy] = useState(false);

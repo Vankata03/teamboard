@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard";
 import { isWebLink } from "../backend/backend";
 import { ItemLink, LinkKind, OutsideLink, Task } from "../backend/types";
-import { backend, useModel } from "../model";
+import { backend, shell, useModel } from "../model";
 import { ContextMenu, useOnlyOpen } from "./Menu";
 
 type Choice = "blocks" | "blocked-by" | "relates" | "evidence";
@@ -21,7 +22,8 @@ export const ADD_LINK = "openboard:add-link";
  * opens on click, in its own project; web evidence opens in the browser, a path in its folder.
  */
 export function Links({ task }: { task: Task }) {
-  const { tasks, projects, version, reload, openTask, openExternal } = useModel();
+  const { tasks, projects, version, reload, openTask, openExternal, noteRefusal } = useModel();
+  const may = useModel((state) => state.may("edit", task.project_id));
   const [links, setLinks] = useState<ItemLink[]>([]);
   const [outside, setOutside] = useState<OutsideLink[]>([]);
   const connectors = useModel((state) => state.connectors);
@@ -49,10 +51,10 @@ export function Links({ task }: { task: Task }) {
   }, [task.id, version, changed]);
 
   useEffect(() => {
-    const open = () => setAdding(true);
+    const open = () => may && setAdding(true);
     window.addEventListener(ADD_LINK, open);
     return () => window.removeEventListener(ADD_LINK, open);
-  }, []);
+  }, [may]);
 
   const other = (link: ItemLink) => (link.source_item === task.id ? link.target_item : link.source_item);
   useEffect(() => {
@@ -104,6 +106,8 @@ export function Links({ task }: { task: Task }) {
       await reload();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
+      // The other item's project may be the one that's closed to changes.
+      noteRefusal(failure, null);
     }
   };
 
@@ -117,7 +121,7 @@ export function Links({ task }: { task: Task }) {
     <section ref={root} className="links" aria-label="Links">
       <div className="links-header">
         <span>Links</span>
-        {!adding && (
+        {may && !adding && (
           <button className="button small" onClick={() => setAdding(true)}>
             Add link
           </button>
@@ -127,15 +131,17 @@ export function Links({ task }: { task: Task }) {
         {links.map((link) => {
           const text = describe(link);
           const opens = link.kind === "evidence" ? Boolean(link.target_ref) : Boolean(find(other(link)));
-          const hint = link.kind === "evidence" ? (isWebLink(text) ? "Open in the browser" : "Show in its folder") : "Open the work item";
+          const hint = link.kind === "evidence" ? (isWebLink(text) ? "Open in the browser" : shell.pathHint) : "Open the work item";
           return (
             <li key={link.id} className={`link-row link-${link.kind}`}>
               <button className="link-text" title={`${text}\n${hint}`} disabled={!opens} onClick={() => open(link)}>
                 {text}
               </button>
-              <button className="link-remove" aria-label={`Remove link: ${text}`} onClick={() => remove(link.id)}>
-                ✕
-              </button>
+              {may && (
+                <button className="link-remove" aria-label={`Remove link: ${text}`} onClick={() => remove(link.id)}>
+                  ✕
+                </button>
+              )}
             </li>
           );
         })}
@@ -177,8 +183,8 @@ export function Links({ task }: { task: Task }) {
         <ContextMenu
           label={`${copying.link.outside_id} actions`}
           items={[
-            { label: `Copy ${copying.link.outside_id}`, run: () => navigator.clipboard.writeText(copying.link.outside_id) },
-            ...(copying.link.url ? [{ label: "Copy link", run: () => navigator.clipboard.writeText(copying.link.url) }] : []),
+            { label: `Copy ${copying.link.outside_id}`, run: () => copyText(copying.link.outside_id) },
+            ...(copying.link.url ? [{ label: "Copy link", run: () => copyText(copying.link.url) }] : []),
           ]}
           x={copying.x}
           y={copying.y}

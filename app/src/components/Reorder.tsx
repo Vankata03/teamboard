@@ -23,8 +23,8 @@ export function Reorder({ ids, across, onMove, onDragging, children }: { ids: st
 }
 
 /** What an item of a `Reorder` puts on its element, and whether it's being dragged or dragged over. */
-export function useReorderItem(id: string, across = false) {
-  const { setNodeRef, listeners, transform, transition, isDragging, isOver } = useSortable({ id });
+export function useReorderItem(id: string, { across = false, disabled = false } = {}) {
+  const { setNodeRef, listeners, transform, transition, isDragging, isOver } = useSortable({ id, disabled });
   const along = transform && { ...transform, scaleX: 1, scaleY: 1, ...(across ? { y: 0 } : { x: 0 }) };
   return {
     ref: setNodeRef,

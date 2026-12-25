@@ -6,7 +6,7 @@ import { Reorder, useReorderItem } from "./Reorder";
 
 /** Every project, archived ones included: drag or ↑↓ to reorder, open, archive, restore, or delete for good. */
 export function ManageProjectsDialog() {
-  const { version, projects, moveProjectTo, present } = useModel();
+  const { version, projects, moveProjectTo, present, may } = useModel();
   const [all, setAll] = useState<Project[]>([]);
   useEffect(() => {
     backend.projects(true).then(setAll, () => undefined);
@@ -24,7 +24,7 @@ export function ManageProjectsDialog() {
           <ArchivedRow key={project.id} project={project} />
         ))}
       </ul>
-      {projects.length > 1 && <p className="settings-path">Drag projects to change their order in the sidebar.</p>}
+      {projects.length > 1 && may("arrangeProjects") && <p className="settings-path">Drag projects to change their order in the sidebar.</p>}
       <div className="dialog-buttons">
         <button className="button" onClick={() => present(null)}>
           Done
@@ -35,21 +35,28 @@ export function ManageProjectsDialog() {
 }
 
 function ActiveRow({ project, first, last }: { project: Project; first: boolean; last: boolean }) {
-  const { openProject, moveProject, archiveProject, deleteProject, present } = useModel();
-  const item = useReorderItem(project.id);
+  const { openProject, moveProject, archiveProject, deleteProject, present, may } = useModel();
+  const arrange = may("arrangeProjects");
+  const item = useReorderItem(project.id, { disabled: !arrange });
   return (
-    <li ref={item.ref} style={item.style} className={`manage-row draggable${item.dragging ? " dragging" : ""}`} {...item.handle}>
-      <span className="drag-grip" aria-hidden="true">
-        ⠿
-      </span>
+    <li ref={item.ref} style={item.style} className={`manage-row${arrange ? " draggable" : ""}${item.dragging ? " dragging" : ""}`} {...item.handle}>
+      {arrange && (
+        <span className="drag-grip" aria-hidden="true">
+          ⠿
+        </span>
+      )}
       <span className="sidebar-key">{project.key}</span>
       <span className="manage-name">{project.name}</span>
-      <button className="button small icon" aria-label={`Move ${project.name} up`} title="Move up" disabled={first} onClick={() => moveProject(project.id, -1)}>
-        ↑
-      </button>
-      <button className="button small icon" aria-label={`Move ${project.name} down`} title="Move down" disabled={last} onClick={() => moveProject(project.id, 1)}>
-        ↓
-      </button>
+      {arrange && (
+        <>
+          <button className="button small icon" aria-label={`Move ${project.name} up`} title="Move up" disabled={first} onClick={() => moveProject(project.id, -1)}>
+            ↑
+          </button>
+          <button className="button small icon" aria-label={`Move ${project.name} down`} title="Move down" disabled={last} onClick={() => moveProject(project.id, 1)}>
+            ↓
+          </button>
+        </>
+      )}
       <button
         className="button small"
         onClick={() => {
@@ -59,29 +66,37 @@ function ActiveRow({ project, first, last }: { project: Project; first: boolean;
       >
         Open
       </button>
-      <button className="button small" onClick={() => archiveProject(project)}>
-        Archive…
-      </button>
-      <button className="button small destructive" onClick={() => deleteProject(project)}>
-        Delete…
-      </button>
+      {may("edit", project.id) && (
+        <button className="button small" onClick={() => archiveProject(project)}>
+          Archive…
+        </button>
+      )}
+      {may("deleteProject") && (
+        <button className="button small destructive" onClick={() => deleteProject(project)}>
+          Delete…
+        </button>
+      )}
     </li>
   );
 }
 
 function ArchivedRow({ project }: { project: Project }) {
-  const { restoreProject, deleteProject } = useModel();
+  const { restoreProject, deleteProject, may } = useModel();
   return (
     <li className="manage-row">
       <span className="drag-grip" aria-hidden="true" />
       <span className="sidebar-key">{project.key}</span>
       <span className="manage-name">{project.name}</span>
-      <button className="button small" onClick={() => restoreProject(project.id)}>
-        Restore
-      </button>
-      <button className="button small destructive" onClick={() => deleteProject(project)}>
-        Delete…
-      </button>
+      {may("edit", project.id) && (
+        <button className="button small" onClick={() => restoreProject(project.id)}>
+          Restore
+        </button>
+      )}
+      {may("deleteProject") && (
+        <button className="button small destructive" onClick={() => deleteProject(project)}>
+          Delete…
+        </button>
+      )}
     </li>
   );
 }

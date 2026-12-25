@@ -2,14 +2,17 @@ import { useModel } from "../model";
 
 /** The project's modules as cards with their progress; each opens its editor or its items. */
 export function ModulesView() {
-  const { modules, tasks, pins, present, deleteModule, setFilters, setView, pinItem, unpinItem } = useModel();
+  const { modules, tasks, pins, present, deleteModule, setFilters, setView, pinItem, unpinItem, may } = useModel();
+  const edit = may("edit");
   return (
     <div className="manage-page">
-      <div className="add-row">
-        <button className="button" onClick={() => present({ kind: "module" })}>
-          New module
-        </button>
-      </div>
+      {edit && (
+        <div className="add-row">
+          <button className="button" onClick={() => present({ kind: "module" })}>
+            New module
+          </button>
+        </div>
+      )}
       <div className="module-grid">
         {modules.map((module) => {
           const own = tasks.filter((task) => task.module_id === module.id);
@@ -34,21 +37,25 @@ export function ModulesView() {
                 >
                   View on board
                 </button>
-                <button className="button small" onClick={() => present({ kind: "module", module })}>
-                  Edit
-                </button>
-                {pins.some((pin) => pin.kind === "module" && pin.item_id === module.id) ? (
-                  <button className="button small" onClick={() => unpinItem("module", module.id)}>
-                    Unpin
-                  </button>
-                ) : (
-                  <button className="button small" onClick={() => pinItem("module", module.id)}>
-                    Pin
-                  </button>
+                {edit && (
+                  <>
+                    <button className="button small" onClick={() => present({ kind: "module", module })}>
+                      Edit
+                    </button>
+                    {pins.some((pin) => pin.kind === "module" && pin.item_id === module.id) ? (
+                      <button className="button small" onClick={() => unpinItem("module", module.id)}>
+                        Unpin
+                      </button>
+                    ) : (
+                      <button className="button small" onClick={() => pinItem("module", module.id)}>
+                        Pin
+                      </button>
+                    )}
+                    <button className="button small destructive" onClick={() => deleteModule(module)}>
+                      Delete
+                    </button>
+                  </>
                 )}
-                <button className="button small destructive" onClick={() => deleteModule(module)}>
-                  Delete
-                </button>
               </div>
             </article>
           );

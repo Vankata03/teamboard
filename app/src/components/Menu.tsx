@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useModel } from "../model";
 
 export interface MenuItem {
+  /** Tells apart two items that may read the same. */
+  id?: string;
   label: string;
   run(): void;
   /** Shown checked, for a choice among several. */
@@ -131,7 +133,7 @@ function MenuItems({ items, close }: { items: (MenuItem | null)[]; close(): void
   return items.map((item, index) =>
     item ? (
       <button
-        key={item.label}
+        key={item.id ?? item.label}
         role={item.checked === undefined ? "menuitem" : "menuitemradio"}
         aria-checked={item.checked}
         className={`menu-item${item.destructive ? " destructive" : ""}`}
@@ -151,8 +153,8 @@ function MenuItems({ items, close }: { items: (MenuItem | null)[]; close(): void
   );
 }
 
-/** A button that opens a list of actions. */
-export function Menu({ label, title, items }: { label: string; title: string; items: (MenuItem | null)[] }) {
+/** A button that opens a list of actions. `className` replaces the look of a small round button. */
+export function Menu({ label, title, items, className = "button icon" }: { label: React.ReactNode; title: string; items: (MenuItem | null)[]; className?: string }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -163,7 +165,7 @@ export function Menu({ label, title, items }: { label: string; title: string; it
 
   return (
     <div className="menu" ref={root}>
-      <button className="button icon" aria-haspopup="menu" aria-expanded={open} aria-label={title} title={title} onClick={() => setOpen(!open)}>
+      <button className={className} aria-haspopup="menu" aria-expanded={open} aria-label={title} title={title} onClick={() => setOpen(!open)}>
         {label}
       </button>
       {open && (

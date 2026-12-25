@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { copyText } from "../clipboard";
 import { CommitDetails } from "../backend/types";
 import { useModel } from "../model";
 import { Modal } from "./Dialogs";
@@ -7,7 +8,7 @@ import { Modal } from "./Dialogs";
 export function CommitDialog({ commit }: { commit: CommitDetails }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(commit.id);
+    await copyText(commit.id);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
   };

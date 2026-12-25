@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard";
 import { Label, Lane, Pin, Priority, TaskKind } from "../backend/types";
 import { commandShortcut } from "../commands";
 import { backend, useModel } from "../model";
@@ -66,6 +67,24 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
       work();
     });
   const done = lanes.find((lane) => lane.status === "done");
+  const copy = (
+    <button role="menuitem" className="menu-item" onClick={run(() => copyText(`${key}-${task.number}`))}>
+      <span className="menu-check" />
+      Copy ID
+      <Keys of="copy-id" />
+    </button>
+  );
+  if (!model.may("edit", task.project_id)) {
+    return (
+      <div ref={root} className="menu-list context-menu" role="menu" aria-label={`${key}-${task.number} actions`} style={style}>
+        <button role="menuitem" className="menu-item" onClick={opened(() => undefined)}>
+          <span className="menu-check" />
+          Open
+        </button>
+        {copy}
+      </div>
+    );
+  }
 
   return (
     <div ref={root} className="menu-list context-menu" role="menu" aria-label={`${key}-${task.number} actions`} style={style}>
@@ -83,11 +102,7 @@ export function TaskMenu({ taskId, x, y }: { taskId: string; x: number; y: numbe
         Edit…
         <Keys of="open-task" />
       </button>
-      <button role="menuitem" className="menu-item" onClick={run(() => navigator.clipboard.writeText(`${key}-${task.number}`))}>
-        <span className="menu-check" />
-        Copy ID
-        <Keys of="copy-id" />
-      </button>
+      {copy}
       {/* The panel opens its form once it shows. */}
       <button role="menuitem" className="menu-item" onClick={opened(() => window.setTimeout(() => window.dispatchEvent(new Event(ADD_LINK))))}>
         <span className="menu-check" />

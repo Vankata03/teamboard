@@ -3499,3 +3499,191 @@ kbd {
   backdrop-filter: blur(10px);
   box-shadow: var(--lift);
 }
+
+/* The browser client: what comes before the app, the workspace menu, members, the connection. */
+
+.entrance {
+  position: relative;
+  background: var(--bg);
+}
+
+.entrance .setup-box {
+  width: min(400px, 100%);
+}
+
+.entrance .field-with-button input {
+  min-width: 0;
+}
+
+.entrance-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.entrance-who {
+  font-size: 13px;
+}
+
+/* A session that ended: the page waits, unseen and out of reach, behind the sign-in form. */
+.app {
+  display: contents;
+}
+
+.entrance:has(+ .behind-entrance) {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+}
+
+.behind-entrance {
+  visibility: hidden;
+}
+
+.field-with-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-with-button input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-pane .field:has(> small) {
+  flex-wrap: wrap;
+}
+
+.settings-pane .field-with-button {
+  flex: 0 1 260px;
+}
+
+.settings-pane form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-pane .field > small {
+  flex-basis: 100%;
+  text-align: right;
+}
+
+.settings-pane .error,
+.dialog > .error,
+.invites > .error,
+.setup-choice .error,
+.entrance .error {
+  margin: 0;
+}
+
+.workspace-menu {
+  margin-bottom: 10px;
+}
+
+.workspace-menu .button {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: center;
+  font-weight: 600;
+  text-align: left;
+}
+
+.workspace-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-menu .menu-list {
+  left: 0;
+  right: 0;
+  min-width: 0;
+}
+
+.workspace-menu .menu-item {
+  overflow-wrap: anywhere;
+}
+
+.connection-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 14px;
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--lift);
+}
+
+.panel-gone {
+  margin: 0;
+}
+
+.dialog.members-dialog {
+  width: min(640px, 100%);
+}
+
+.member {
+  border-bottom: 1px solid var(--border);
+}
+
+.member > .manage-row {
+  border-bottom: 0;
+}
+
+.member-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.member-name small,
+.member-role {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.member-projects {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 10px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.member-projects li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.invites {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invites h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+
+.invite-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}

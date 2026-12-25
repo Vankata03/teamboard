@@ -73,6 +73,7 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   const by = display.swimlanes;
   const groups = useMemo(() => groupsOf(by, modules, labels), [by, modules, labels]);
   const groupOf = (task: Task) => groupKeyOf(task, by, labels);
+  const may = useModel((state) => state.may("edit", project.id));
   const newOnTop = useModel((state) => state.settings.newTaskPosition === "top");
   /** The card whose title is being edited, and the lane whose new-item field is open. */
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -120,6 +121,8 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
     if (!cell || !task) return;
     const { group, laneId } = parseCell(cell);
     const before = columnsOf(groups, lanes, tasks, groupOf);
+    // The lane or swimlane was deleted elsewhere during the drag.
+    if (!before[cell]) return;
     const from = groupOf(task);
     const moved = task.lane_id !== laneId || from !== group || before[cell].indexOf(id) !== columns[cell].indexOf(id);
     const target = groups.find((each) => each.key === group);
@@ -127,19 +130,19 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   };
 
   const active = dragging ? byId.get(dragging.id) : undefined;
-  const header = (lane: Lane, count: number) => <LaneHeader lane={lane} count={count} onAdd={by === "none" ? () => setAddingIn(lane.id) : undefined} />;
+  const header = (lane: Lane, count: number) => <LaneHeader lane={lane} count={count} onAdd={by === "none" ? () => setAddingIn(lane.id) : undefined} may={may} />;
   const cell = (group: string, lane: Lane) => {
     const ids = columns[cellKey(group, lane.id)] ?? [];
     // A swimlane's cells have no field: its new items go through the sheet, from the lane's "+".
     const adding = by === "none" && addingIn === lane.id;
     const field = adding ? <NewTaskField key="new" lane={lane} onClose={() => setAddingIn((open) => (open === lane.id ? null : open))} /> : null;
-    const footer = by === "none" && !adding && (
+    const footer = may && by === "none" && !adding && (
       <button className="new-task-button" onClick={() => setAddingIn(lane.id)}>
         + New work item
       </button>
     );
     return (
-      <Cell key={cellKey(group, lane.id)} id={cellKey(group, lane.id)} ids={ids} filtered={filtered} label={lane.name} before={newOnTop && field} after={(!newOnTop && field) || footer} adding={adding}>
+      <Cell key={cellKey(group, lane.id)} id={cellKey(group, lane.id)} ids={ids} empty={filtered ? "No matching work items" : may ? "Drop work items here" : "No work items"} label={lane.name} before={newOnTop && field} after={(!newOnTop && field) || footer} adding={adding}>
         {ids.map((id) => {
           const task = byId.get(id);
           return task ? (
@@ -148,7 +151,8 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
               task={task}
               projectKey={project.key}
               selected={id === selectedId}
-              renaming={id === renaming}
+              renaming={may && id === renaming}
+              may={may}
               onRename={(on) => setRenaming(on ? id : null)}
               onSelect={onSelect}
               onMenu={onMenu}
@@ -205,21 +209,21 @@ export function Board({ project, lanes, tasks, labels, modules, display, blocked
   );
 }
 
-function LaneHeader({ lane, count, onAdd }: { lane: Lane; count: number; onAdd?(): void }) {
+function LaneHeader({ lane, count, onAdd, may }: { lane: Lane; count: number; onAdd?(): void; may: boolean }) {
   const present = useModel((state) => state.present);
   return (
     <header
       className="lane-header"
       onContextMenu={(event) => {
         event.preventDefault();
-        present({ kind: "laneMenu", laneId: lane.id, x: event.clientX, y: event.clientY });
+        if (may) present({ kind: "laneMenu", laneId: lane.id, x: event.clientX, y: event.clientY });
       }}
     >
       <span className={`state state-${lane.status}`} />
       <span className="lane-name">{lane.name}</span>
       <span className="lane-count">{count}</span>
-      <NewInLane lane={lane} onAdd={onAdd} />
-      <LaneMenu lane={lane} />
+      {may && <NewInLane lane={lane} onAdd={onAdd} />}
+      {may && <LaneMenu lane={lane} />}
     </header>
   );
 }
@@ -227,7 +231,8 @@ function LaneHeader({ lane, count, onAdd }: { lane: Lane; count: number; onAdd?(
 interface CellProps {
   id: string;
   ids: string[];
-  filtered: boolean;
+  /** What it says without a card. */
+  empty: string;
   label: string;
   /** The new-item field or its button, above or below the cards. */
   before: React.ReactNode;
@@ -237,14 +242,14 @@ interface CellProps {
 }
 
 /** One lane in one swimlane: where cards sort and land. */
-function Cell({ id, ids, filtered, label, before, after, adding, children }: CellProps) {
+function Cell({ id, ids, empty, label, before, after, adding, children }: CellProps) {
   const { setNodeRef } = useDroppable({ id });
   return (
     <SortableContext id={id} items={ids} strategy={verticalListSortingStrategy}>
       <div ref={setNodeRef} className="lane-items" data-lane={label}>
         {before}
         {children}
-        {ids.length === 0 && !adding && <div className="lane-empty">{filtered ? "No matching work items" : "Drop work items here"}</div>}
+        {ids.length === 0 && !adding && <div className="lane-empty">{empty}</div>}
         {after}
       </div>
     </SortableContext>
@@ -256,6 +261,8 @@ interface CardProps {
   projectKey: string;
   selected: boolean;
   renaming: boolean;
+  /** It can be dragged and renamed. */
+  may: boolean;
   onRename(on: boolean): void;
   onSelect(task: Task): void;
   onMenu(task: Task, x: number, y: number): void;
@@ -263,8 +270,8 @@ interface CardProps {
 }
 
 /** A click selects the card; a click on the title of the selected card edits it in place. */
-function Card({ task, projectKey, selected, renaming, onRename, onSelect, onMenu, chips }: CardProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
+function Card({ task, projectKey, selected, renaming, may, onRename, onSelect, onMenu, chips }: CardProps) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, disabled: { draggable: !may } });
   return (
     <div
       ref={setNodeRef}
@@ -274,10 +281,15 @@ function Card({ task, projectKey, selected, renaming, onRename, onSelect, onMenu
       // Enter and Space start a keyboard drag; with ⌘/Ctrl held they are the window's shortcuts.
       onKeyDown={(event) => {
         // From the card itself only: in its title field they type.
-        if (!event.metaKey && !event.ctrlKey && event.target === event.currentTarget) listeners?.onKeyDown?.(event);
+        if (event.metaKey || event.ctrlKey || event.target !== event.currentTarget) return;
+        if (may) listeners?.onKeyDown?.(event);
+        else if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect(task);
+        }
       }}
       onClick={(event) => {
-        if (selected && (event.target as HTMLElement).closest(".card-title")) onRename(true);
+        if (may && selected && (event.target as HTMLElement).closest(".card-title")) onRename(true);
         else onSelect(task);
       }}
       onContextMenu={(event) => {

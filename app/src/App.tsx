@@ -1,4 +1,4 @@
-import { CSSProperties, useEffect } from "react";
+import { CSSProperties, useEffect, useRef } from "react";
 import { Board, laneMenuItems } from "./board/Board";
 import { DisplayMenu, FilterMenu } from "./components/BoardControls";
 import { NewTaskSheet } from "./components/NewTaskSheet";
@@ -7,13 +7,14 @@ import { ProjectTitle } from "./components/ProjectTitle";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog";
 import { ProjectList } from "./components/ProjectList";
+import { MembersDialog } from "./components/MembersDialog";
 import { ModuleDialog, ProjectIconDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { ConnectorQuestionDialog, ConnectorsDialog } from "./components/ConnectorsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar, ThemeBlend } from "./components/Sidebar";
 import { TaskMenu } from "./components/TaskMenu";
-import { SwimlaneMove } from "./backend/types";
+import { SwimlaneMove, Task } from "./backend/types";
 import { filtering, storeIndex, visibleTasks } from "./display";
 import { LabelsView } from "./views/LabelsView";
 import { ModulesView } from "./views/ModulesView";
@@ -22,54 +23,90 @@ import { OverviewView } from "./views/OverviewView";
 import { ConfirmDialog, ImportChoiceDialog, MessageDialog, PromptDialog } from "./components/Dialogs";
 import { ContextMenu, Menu } from "./components/Menu";
 import { SearchPalette } from "./components/SearchPalette";
-import { IS_MAC, MOD } from "./platform";
 import { pageOf, projectOfPage, usePager } from "./pager";
-import { DRAG_REGION, followFullScreen } from "./window";
-import { commandKey, connectMenu } from "./commands";
+import { DRAG_REGION, followFullScreen, OVERLAY_TITLE_BAR } from "./window";
+import { commandKey, connectMenu, withShortcut } from "./commands";
 import { ArchivedView } from "./views/ArchivedView";
-import { TABS, useModel } from "./model";
+import { desktop, server, TABS, useModel } from "./model";
+import { retryNow, startSession } from "./session";
+import { Entrance, NoWorkspace } from "./setup/Entrance";
 import { LaunchFailure } from "./setup/LaunchFailure";
 import { Setup } from "./setup/Setup";
-import { TaskPanel } from "./TaskPanel";
+import { hasUnsavedText, TaskPanel } from "./TaskPanel";
 import { ThemeEditor } from "./components/ThemeEditor";
 import { useWindowTint } from "./theme";
 import { ListView } from "./views/ListView";
 
+/** The app, or what comes before it in a browser: signing in, and the first account. */
 export default function App() {
+  const gate = useModel((state) => state.gate);
+  const waiting = useModel((state) => Boolean(state.workspaces?.current));
+
+  useEffect(() => {
+    const endSession = startSession();
+    const timer = window.setInterval(() => useModel.getState().poll(), 1000);
+    window.addEventListener("keydown", shortcuts);
+    const disconnectMenu = connectMenu();
+    const unfollow = followFullScreen();
+    return () => {
+      endSession();
+      unfollow();
+      disconnectMenu();
+      window.clearInterval(timer);
+      window.removeEventListener("keydown", shortcuts);
+    };
+  }, []);
+  // Hourly, so a window left open for days still backs up daily.
+  useEffect(() => {
+    if (!desktop) return;
+    const backups = window.setInterval(() => {
+      const state = useModel.getState();
+      if (state.settings.automaticBackups && state.workspaces?.current) state.backupIfDue();
+    }, 3_600_000);
+    return () => window.clearInterval(backups);
+  }, []);
+
+  // A page whose session ended keeps its place here, and with it what is being typed in it, behind
+  // the form.
+  return (
+    <>
+      {gate && <Entrance gate={gate} />}
+      <div className={`app${gate ? " behind-entrance" : ""}`} inert={gate !== null}>
+        {(!gate || waiting) && <Main />}
+      </div>
+    </>
+  );
+}
+
+function Main() {
   const model = useModel();
   const { workspaces, projects, projectId, lanes, tasks, labels, modules, blocked, display, filters, view, home, selectedId, presentation, error, sidebarHidden, settings } = model;
   // The page the sidebar rests on: a slide blends its theme into the next one's, then hands over.
   const anchor = usePager((state) => state.anchor);
   const leavingDraft = usePager((state) => state.leavingDraft);
 
-  useEffect(() => {
-    useModel.getState().start();
-    const timer = window.setInterval(() => useModel.getState().poll(), 1000);
-    // Hourly, so a window left open for days still backs up daily.
-    const backups = window.setInterval(() => {
-      const state = useModel.getState();
-      if (state.settings.automaticBackups && state.workspaces?.current) state.backupIfDue();
-    }, 3_600_000);
-    window.addEventListener("keydown", shortcuts);
-    const disconnectMenu = connectMenu();
-    const unfollow = followFullScreen();
-    return () => {
-      unfollow();
-      disconnectMenu();
-      window.clearInterval(timer);
-      window.clearInterval(backups);
-      window.removeEventListener("keydown", shortcuts);
-    };
-  }, []);
   const tint = useWindowTint(projectOfPage(anchor ?? pageOf(model), model, leavingDraft), settings.themeTint, settings.appearance);
+
+  /** The items open in the panel and in the sheet as last seen: typing in them outlives them. */
+  const seen = useRef<{ panel?: Task; kept?: boolean; sheet?: Task }>({});
 
   if (!workspaces) return error ? <LaunchFailure failure={null} /> : <div className="window" />;
   if (workspaces.failure) return <LaunchFailure failure={workspaces.failure} />;
-  if (!workspaces.current) return <Setup />;
+  if (!workspaces.current) return server ? <NoWorkspace /> : <Setup />;
   if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
 
   const project = home ? undefined : projects.find((p) => p.id === projectId);
-  const selected = tasks.find((task) => task.id === selectedId);
+  const found = tasks.find((task) => task.id === selectedId);
+  if (found) seen.current = { ...seen.current, panel: found, kept: false };
+  const last = !found && selectedId !== null && seen.current.panel?.id === selectedId ? seen.current.panel : undefined;
+  // Once kept it stays until the user closes it, saved or not.
+  if (last && hasUnsavedText(last.id)) seen.current.kept = true;
+  const lost = seen.current.kept ? last : undefined;
+  const selected = found ?? lost;
+  const sheetId = presentation?.kind === "editTask" ? presentation.taskId : null;
+  const inSheet = tasks.find((task) => task.id === sheetId);
+  if (inSheet) seen.current.sheet = inSheet;
+  const sheet = inSheet ?? (seen.current.sheet?.id === sheetId ? seen.current.sheet : undefined);
   const current = workspaces.workspaces.find((w) => w.id === workspaces.current);
   const shown = visibleTasks(tasks, lanes, filters, display);
   const boardLanes = display.backlog ? lanes : lanes.filter((lane) => lane.status !== "backlog");
@@ -82,7 +119,7 @@ export default function App() {
   };
 
   const framed = settings.pageFrame && !(model.fullScreen && settings.pageFrameInFullScreen === "hide");
-  const look = ["window", tint.window && "tinted", !framed && "frameless", sidebarHidden && "no-sidebar", IS_MAC && !model.fullScreen && "overlay-title-bar"].filter(Boolean).join(" ");
+  const look = ["window", tint.window && "tinted", !framed && "frameless", sidebarHidden && "no-sidebar", OVERLAY_TITLE_BAR && !model.fullScreen && "overlay-title-bar"].filter(Boolean).join(" ");
   const frame = { "--frame": `${settings.pageFrameWidth}px`, "--page-corners": `${settings.pageCorners}px` } as CSSProperties;
 
   return (
@@ -93,7 +130,7 @@ export default function App() {
         <ThemeBlend over="page" />
         <header className="page-header" {...DRAG_REGION}>
           {sidebarHidden && (
-            <button className="button small" title={`Show the sidebar (${MOD}S)`} onClick={model.toggleSidebar}>
+            <button className="button small" title={withShortcut("Show the sidebar", "sidebar")} onClick={model.toggleSidebar}>
               Sidebar
             </button>
           )}
@@ -101,13 +138,13 @@ export default function App() {
           {project && (
             <div className="toolbar">
               <div className="tabs" role="tablist">
-                {TABS.map((each, index) => (
+                {TABS.map((each) => (
                   <button
                     key={each.view}
                     role="tab"
                     aria-selected={view === each.view}
                     className={`tab${view === each.view ? " current" : ""}`}
-                    title={`${each.label} (${MOD}${index + 1})`}
+                    title={withShortcut(each.label, `tab-${each.view}`)}
                     onClick={() => model.setView(each.view)}
                   >
                     {each.label}
@@ -128,9 +165,11 @@ export default function App() {
                   <DisplayMenu />
                 </>
               )}
-              <button className="button" onClick={() => model.createTask()} title={`New work item (${MOD}N)`}>
-                New work item
-              </button>
+              {model.may("edit") && (
+                <button className="button" onClick={() => model.createTask()} title={withShortcut("New work item", "new-task")}>
+                  New work item
+                </button>
+              )}
               <Menu
                 label="⋯"
                 title="Project actions"
@@ -173,7 +212,7 @@ export default function App() {
             <ListView project={project} lanes={lanes} tasks={shown} labels={labels} modules={modules} display={display} selectedId={selectedId} onSelect={(task) => model.select(task.id)} onMenu={menu} />
           ))}
       </main>
-      {selected && project && <TaskPanel key={selected.id} task={selected} projectKey={project.key} />}
+      {selected && project && <TaskPanel key={selected.id} task={selected} projectKey={project.key} gone={selected === lost} />}
       {presentation?.kind === "search" && <SearchPalette />}
       {presentation?.kind === "prompt" && <PromptDialog key={presentation.title} prompt={presentation} />}
       {presentation?.kind === "confirm" && <ConfirmDialog confirm={presentation} />}
@@ -186,9 +225,7 @@ export default function App() {
       {presentation?.kind === "connectors" && <ConnectorsDialog id={presentation.id} />}
       {presentation?.kind === "connectorQuestion" && <ConnectorQuestionDialog key={presentation.id} id={presentation.id} />}
       {presentation?.kind === "newTask" && <NewTaskSheet laneId={presentation.laneId} />}
-      {presentation?.kind === "editTask" && tasks.some((task) => task.id === presentation.taskId) && (
-        <NewTaskSheet key={presentation.taskId} task={tasks.find((task) => task.id === presentation.taskId)} />
-      )}
+      {sheet && <NewTaskSheet key={sheet.id} task={sheet} />}
       {presentation?.kind === "taskMenu" && <TaskMenu taskId={presentation.taskId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "laneMenu" && lanes.some((lane) => lane.id === presentation.laneId) && (
         <ContextMenu
@@ -204,7 +241,20 @@ export default function App() {
       {presentation?.kind === "shortcuts" && <ShortcutsDialog />}
       {presentation?.kind === "projectIcon" && <ProjectIconDialog projectId={presentation.projectId} />}
       {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}
+      {presentation?.kind === "members" && <MembersDialog />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
+      {server && (
+        <div role="status">
+          {model.offline && (
+            <div className="connection-notice">
+              Not connected to the server. Trying again…
+              <button className="button small" onClick={retryNow}>
+                Try now
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -216,6 +266,7 @@ export default function App() {
  */
 function shortcuts(event: KeyboardEvent) {
   const model = useModel.getState();
+  if (model.gate) return;
   const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable=true], .cm-editor");
   if (commandKey(event, Boolean(typing))) return;
   // In the work item's panel Esc closes it from a field too; what was typed is saved.

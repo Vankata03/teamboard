@@ -1,14 +1,16 @@
-import { invoke } from "@tauri-apps/api/core";
-import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, Grant, Invite, InviteOffer, Me, Member, ProjectRole, Role, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
- * implementation they have: `TauriBackend` calls the local store in the desktop app; an
- * `HttpBackend` will call the team server from the browser (docs/architecture/PLAN.md, "The front
- * end"). Method names follow the store's own (`core/src/ffi.rs`).
+ * implementation they have: `TauriBackend` (`tauri.ts`) calls the local store in the desktop app,
+ * `HttpBackend` (`http.ts`) the team server from the browser; `host.ts` picks one. Method names
+ * follow the store's own (`core/src/ffi.rs`).
  */
 export interface Backend {
-  /** Changes whenever another connection (an agent, the command) wrote to the store. */
+  /**
+   * Changes whenever something else (an agent, the command, another member) wrote to the store. Asked
+   * every second, so it must be cheap: the browser answers with the last revision it heard of.
+   */
   dataVersion(): Promise<number>;
   /** Projects in sidebar order; archived ones only with `includeArchived`. */
   projects(includeArchived?: boolean): Promise<Project[]>;
@@ -94,33 +96,90 @@ export interface Backend {
   blockedTaskIds(projectId: string): Promise<string[]>;
 }
 
-/** Export and import through files the user picks: the desktop app's own, like `Workspaces`. */
+/** Export and import through files the user picks. */
 export interface DataFiles {
-  /** All data (no project) or one project; the saved path, or null when the user cancelled. */
+  /** All data (no project) or one project; a sentence that says where it went, or null when the user cancelled. */
   exportFile(projectId: string | null, suggested: string): Promise<string | null>;
+  /** What `importFile` takes and the question before it shows: a path, or the file's name in the browser. */
   pickImportFile(): Promise<string | null>;
   importFile(path: string, mode: "merge" | "replace"): Promise<ImportSummary>;
+}
+
+/** The account and the workspaces' members on a team server; the desktop app has none yet. */
+export interface TeamServer {
+  /** Calls `tell` when any request finds that the session has ended. */
+  whenSignedOut(tell: () => void): void;
+  /** `setup_needed` while the server has no account at all. */
+  info(): Promise<{ version: string; setup_needed: boolean }>;
+  /** Refused with `signed_out` when nobody is signed in. */
+  me(): Promise<Me>;
+  /** Creates the first account and workspace, with the code from the server's log. */
+  setUp(account: { code: string; email: string; name: string; handle?: string; password: string; workspace: string }): Promise<Me>;
+  signIn(email: string, password: string): Promise<Me>;
+  signOut(): Promise<void>;
+  rename(name: string): Promise<Me>;
+  /** Ends the user's other sessions. */
+  changePassword(current: string, password: string): Promise<void>;
+
+  renameWorkspace(id: string, name: string): Promise<void>;
+  members(workspaceId: string): Promise<Member[]>;
+  setRole(workspaceId: string, userId: string, role: Role): Promise<Member>;
+  /** Removes a member, or lets the user leave. */
+  removeMember(workspaceId: string, userId: string): Promise<void>;
+  grants(workspaceId: string): Promise<Grant[]>;
+  /** A null role takes the grant away: the member's own role counts again. */
+  setGrant(workspaceId: string, userId: string, projectId: string, role: ProjectRole | null): Promise<void>;
+
+  invites(workspaceId: string): Promise<Invite[]>;
+  /** The link holds the token, which the server shows only this once. */
+  createInvite(workspaceId: string, role: Role, days: number): Promise<{ invite: Invite; link: string }>;
+  revokeInvite(workspaceId: string, id: string): Promise<void>;
+  lookAtInvite(token: string): Promise<InviteOffer>;
+  acceptInvite(token: string): Promise<Me>;
+  joinWithInvite(account: { token: string; email: string; name: string; handle?: string; password: string }): Promise<Me>;
+
+  /** Listens for changes to a workspace until the returned function is called. */
+  listen(workspaceId: string, events: LiveEvents): { stop(): void; retryNow(): void };
+}
+
+/** What a workspace's live connection reports. */
+export interface LiveEvents {
+  /** Something changed, whoever changed it. */
+  changed(): void;
+  /** Connected: `again` after a break, in which changes may have been missed. */
+  connected(again: boolean): void;
+  disconnected(): void;
+  /** Asked before trying again after a connection that never opened: false stops trying. */
+  mayRetry(): Promise<boolean>;
+  /** The server ended it for good: the session is over, or the user is no longer a member. */
+  ended(why: "signed_out" | "not_a_member"): void;
+}
+
+/** What only a program on the user's own computer can do. The browser client has none of it. */
+export interface Machine {
   /** Backs up the open workspace beside its file; answers the backup's path. */
   backupNow(): Promise<string>;
   /** Backs up when the last automatic backup is a day old; its path, or null when not due. */
   backupIfDue(): Promise<string | null>;
-}
-
-/**
- * Handing things to the system. Only http, https and mailto links open; a file path is shown in
- * its folder, never run. The browser client will open links in a new tab and show no files.
- */
-export interface Shell {
-  openUrl(url: string): Promise<void>;
   /** Opens a commit in GitNav (macOS only). */
   openGitNav(repository: string, id: string): Promise<void>;
-  revealPath(path: string): Promise<void>;
   /** Shows the open workspace's data file in the file manager. */
   showDataFile(): Promise<void>;
   /** Opens the open workspace's Backups folder. */
   showBackups(): Promise<void>;
   /** Asks for a file or folder, starting at `current`; null when cancelled. */
   pickPath(folder: boolean, current: string | null): Promise<string | null>;
+}
+
+/**
+ * Handing things to the system. Only http, https and mailto links open; a file path is shown in
+ * its folder, never run. The browser client opens links in a new tab and can't show files.
+ */
+export interface Shell {
+  /** What a click on a file path does, for its tooltip. */
+  pathHint: string;
+  openUrl(url: string): Promise<void>;
+  revealPath(path: string): Promise<void>;
 }
 
 /** The `openboard` command shipped with the desktop app, which agents and terminals run. */
@@ -172,40 +231,24 @@ export function isWebLink(text: string): boolean {
   return /^(https?:\/\/|mailto:)\S/i.test(text.trim());
 }
 
-/** The desktop app's workspaces. The browser has one workspace, its server's, and no such list. */
+/** The workspaces the user can switch between: files on this computer, or a server's. */
 export interface Workspaces {
   list(): Promise<WorkspaceList>;
-  createLocal(name: string): Promise<Workspace>;
+  /** On a server only its administrator may. */
+  create(name: string): Promise<Workspace>;
   open(id: string): Promise<Workspace>;
   /** Tries again to open the workspace used last; `list` then says how it went. */
   retry(): Promise<void>;
 }
 
-type Answer = { ok: unknown } | { error: { kind: string; message: string } };
+/**
+ * The store's methods by the names and arguments of the core's JSON bridge. Both implementations
+ * send the same calls; they differ in how a call travels and in what tells them about changes.
+ */
+export abstract class BridgeBackend implements Backend {
+  protected abstract call<T>(method: string, args?: Record<string, unknown>): Promise<T>;
+  abstract dataVersion(): Promise<number>;
 
-/** Tauri rejects a command with its error string; turn it into a `StoreError`. */
-async function command<T>(name: string, args: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(name, args);
-  } catch (failure) {
-    throw new StoreError("app", String(failure));
-  }
-}
-
-async function bridge<T>(name: "store_call" | "connector_call", method: string, args: Record<string, unknown>): Promise<T> {
-  const answer = await command<Answer>(name, { method, args });
-  if ("error" in answer) throw new StoreError(answer.error.kind, answer.error.message);
-  return answer.ok as T;
-}
-
-export class TauriBackend implements Backend {
-  private call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-    return bridge<T>("store_call", method, args);
-  }
-
-  dataVersion() {
-    return this.call<number>("data_version");
-  }
   projects(includeArchived = false) {
     return this.call<Project[]>("projects", { include_archived: includeArchived });
   }
@@ -372,132 +415,5 @@ export class TauriBackend implements Backend {
   }
   blockedTaskIds(projectId: string) {
     return this.call<string[]>("blocked_task_ids", { project_id: projectId });
-  }
-}
-
-export class TauriDataFiles implements DataFiles {
-  exportFile(projectId: string | null, suggested: string) {
-    return command<string | null>("export_file", { projectId, suggested });
-  }
-  pickImportFile() {
-    return command<string | null>("pick_import_file", {});
-  }
-  importFile(path: string, mode: "merge" | "replace") {
-    return command<ImportSummary>("import_file", { path, mode });
-  }
-  backupNow() {
-    return command<string>("backup_now", {});
-  }
-  backupIfDue() {
-    return command<string | null>("backup_if_due", {});
-  }
-}
-
-export class TauriWorkspaces implements Workspaces {
-  list() {
-    return command<WorkspaceList>("workspace_list", {});
-  }
-  createLocal(name: string) {
-    return command<Workspace>("workspace_create_local", { name });
-  }
-  open(id: string) {
-    return command<Workspace>("workspace_open", { id });
-  }
-  async retry() {
-    await command("workspace_retry", {});
-  }
-}
-
-export class TauriConnectors implements Connectors {
-  private call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-    return bridge<T>("connector_call", method, args);
-  }
-
-  poll() {
-    return this.call<{ runs: boolean; generation: number }>("poll");
-  }
-  list() {
-    return this.call<ConnectorInfo[]>("list");
-  }
-  project(id: string, projectId: string) {
-    return this.call<ConnectorProject>("project", { id, project_id: projectId });
-  }
-  inspect(folder: string) {
-    return this.call<ConnectorProposal>("inspect", { folder });
-  }
-  add(folder: string) {
-    return this.call<ConnectorInfo>("add", { folder });
-  }
-  remove(id: string) {
-    return this.call<string>("remove", { id });
-  }
-  reset(id: string) {
-    return this.call<string>("reset", { id });
-  }
-  setValue(id: string, key: string, valueJson: string | null, projectId: string | null) {
-    return this.call<void>("set_value", { id, key, value_json: valueJson, project_id: projectId });
-  }
-  setEnabled(id: string, enabled: boolean, projectId: string | null) {
-    return this.call<void>("set_enabled", { id, enabled, project_id: projectId });
-  }
-  setEvery(id: string, every: string | null) {
-    return this.call<void>("set_every", { id, every });
-  }
-  runNow(id: string) {
-    return this.call<void>("run_now", { id });
-  }
-  stopRun(id: string) {
-    return this.call<void>("stop_run", { id });
-  }
-  check(id: string) {
-    return this.call<ConnectorAnswer>("check", { id });
-  }
-  options(id: string, name: string) {
-    return this.call<ConnectorOption[]>("options", { id, name });
-  }
-  runAction(id: string, action: string, input: string | null) {
-    return this.call<ConnectorAnswer>("run_action", { id, action, input });
-  }
-  log(id: string) {
-    return this.call<string>("log", { id });
-  }
-}
-
-export class TauriCommandLine implements CommandLine {
-  status() {
-    return command<CommandStatus>("command_status", {});
-  }
-  async setInstalled(on: boolean) {
-    await command("command_set_installed", { on });
-  }
-}
-
-export class TauriAppIcons implements AppIcons {
-  current() {
-    return command<string>("app_icon", {});
-  }
-  async set(id: string) {
-    await command("set_app_icon", { id });
-  }
-}
-
-export class TauriShell implements Shell {
-  async openUrl(url: string) {
-    await command("open_url", { url });
-  }
-  async openGitNav(repository: string, id: string) {
-    await command("open_gitnav", { repository, id });
-  }
-  async revealPath(path: string) {
-    await command("reveal_path", { path });
-  }
-  pickPath(folder: boolean, current: string | null) {
-    return command<string | null>("pick_path", { folder, current });
-  }
-  async showDataFile() {
-    await command("show_data_file", {});
-  }
-  async showBackups() {
-    await command("show_backups", {});
   }
 }

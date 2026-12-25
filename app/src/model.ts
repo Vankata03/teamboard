@@ -1,8 +1,11 @@
 import { create } from "zustand";
-import { AppIcons, Backend, CommandLine, Connectors, DataFiles, isWebLink, Shell, TauriAppIcons, TauriBackend, TauriCommandLine, TauriConnectors, TauriDataFiles, TauriShell, TauriWorkspaces, Workspaces } from "./backend/backend";
-import { CommitDetails, ConnectorInfo, Label, Lane, Module, Pin, PinKind, Priority, Project, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { isWebLink } from "./backend/backend";
+import { CommitDetails, ConnectorInfo, Label, Lane, Me, Member, Module, Pin, PinKind, Priority, Project, StoreError, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, reducedTransparency, saveSettings, Settings } from "./settings";
 import type { SettingsPane } from "./settingsCatalog";
+import { host } from "./host";
+import { may, Permission } from "./permissions";
+import { recall as read, remember as write } from "./storage";
 import { DEFAULT_DISPLAY, Display, Filters, NO_FILTERS } from "./display";
 
 // App state, like the Mac app's AppModel: the loaded arrays are written only here, and every store
@@ -87,6 +90,8 @@ export type Presentation =
   | { kind: "laneMenu"; laneId: string; x: number; y: number }
   /** Merge or Replace for the export file at `path`. */
   | { kind: "importChoice"; path: string }
+  /** Members, invites and project access of the open workspace. */
+  | { kind: "members" }
   | { kind: "message"; title: string; message: string }
   /** The icon picker of a project. */
   | { kind: "projectIcon"; projectId: string }
@@ -95,7 +100,30 @@ export type Presentation =
   | Prompt
   | Confirm;
 
+/** What a browser shows in place of the app until the user is signed in to a workspace. */
+export type Gate =
+  /** Still asking the server who is signed in. */
+  | { kind: "starting" }
+  | { kind: "unreachable" }
+  /** `ended`: the session ran out under an open workspace, which waits behind the form. */
+  | { kind: "signIn"; ended?: boolean }
+  /** The server has no account yet: the first one makes the first workspace. */
+  | { kind: "setUp" }
+  | { kind: "join"; token: string };
+
 export interface State {
+  /** The signed-in user of a team server; null in the desktop app. */
+  me: Me | null;
+  /** Null once the app itself shows, and always in the desktop app. */
+  gate: Gate | null;
+  /** The connection to the team server is down and is being tried again. */
+  offline: boolean;
+  /** The open workspace's members, for the names History shows. */
+  members: Member[];
+  /** Projects in which the server refused this member a change: a grant made them read-only. */
+  readOnly: string[];
+  /** How many calls the server refused for lack of rights: what the user may do has changed. */
+  refusals: number;
   workspaces: WorkspaceList | null;
   projects: Project[];
   projectId: string | null;
@@ -142,6 +170,10 @@ export interface State {
   /** Questions put off with Decide later, until they change or the app restarts. */
   putOff: string[];
 
+  /** Whether the user may do something here; `edit` is about the open project unless one is given. */
+  may(what: Permission, projectId?: string | null): boolean;
+  /** For a call made outside the model: remembers it when the server refused it for lack of rights. */
+  noteRefusal(failure: unknown, projectId?: string | null): void;
   start(): Promise<void>;
   loadConnectors(): Promise<void>;
   pollConnectors(): Promise<void>;
@@ -150,7 +182,7 @@ export interface State {
   /** Runs the action behind a question's choice; answers why it failed, or null. */
   answerConnector(id: string, action: string): Promise<string | null>;
   putOffQuestion(connector: ConnectorInfo): void;
-  createLocalWorkspace(name: string): Promise<void>;
+  createWorkspace(name: string): Promise<void>;
   openWorkspace(id: string): Promise<void>;
   /** After a start that opened no workspace: tries the same one again. */
   retryLaunch(): Promise<void>;
@@ -186,8 +218,11 @@ export interface State {
   /** Opens the New Work Item sheet. */
   createTask(laneId?: string): void;
   moveTask(id: string, laneId: string, index: number, swimlane?: SwimlaneMove | null): Promise<void>;
-  /** Saves the edit sheet: fields, labels, and the lane when it changed. */
-  saveTaskFrom(id: string, draft: TaskDraft): Promise<boolean>;
+  /**
+   * Saves the edit sheet: what differs from `opened`, the item as it was when the sheet opened, so a
+   * change made elsewhere meanwhile to something this sheet didn't touch stays.
+   */
+  saveTaskFrom(opened: Task, draft: TaskDraft): Promise<boolean>;
   pinItem(kind: PinKind, itemId: string): Promise<void>;
   unpinItem(kind: PinKind, itemId: string): Promise<void>;
   movePin(pin: Pin, by: -1 | 1): Promise<void>;
@@ -197,9 +232,10 @@ export interface State {
   toggleSection(section: string): void;
   /**
    * Changes some fields of a work item. The change shows at once and builds on the newest copy, so
-   * two quick edits don't send the first one's stale fields with the second.
+   * two quick edits don't send the first one's stale fields with the second. `known` stands in for an
+   * item that has left the page meanwhile. False when it wasn't saved; the change is then undone.
    */
-  editTask(id: string, patch: Partial<Task>): Promise<void>;
+  editTask(id: string, patch: Partial<Task>, known?: Task): Promise<boolean>;
   setTaskLabels(task: Task, labelIds: string[]): Promise<void>;
   archiveTask(id: string): Promise<void>;
   deleteTask(task: Task): void;
@@ -254,7 +290,7 @@ export interface State {
   deleteLane(lane: Lane): Promise<void>;
 }
 
-export const backend: Backend = new TauriBackend();
+export const { backend, workspaces, dataFiles, shell, desktop, server } = host;
 
 let edits: Promise<void> = Promise.resolve();
 
@@ -262,12 +298,6 @@ let edits: Promise<void> = Promise.resolve();
 function pendingFields(now: Task, sent: Task): Partial<Task> {
   return Object.fromEntries(Object.entries(now).filter(([field, value]) => value !== sent[field]));
 }
-export const workspaces: Workspaces = new TauriWorkspaces();
-export const dataFiles: DataFiles = new TauriDataFiles();
-export const shell: Shell = new TauriShell();
-export const connectors: Connectors = new TauriConnectors();
-export const commandLine: CommandLine = new TauriCommandLine();
-export const appIcons: AppIcons = new TauriAppIcons();
 
 const questionKey = (connector: ConnectorInfo) => [connector.id, connector.question?.title, connector.question?.message].join("\n");
 
@@ -290,22 +320,6 @@ const remembered = {
   },
 };
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(`openboard.${key}`);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string) {
-  try {
-    localStorage.setItem(`openboard.${key}`, value);
-  } catch {
-    // A setting that isn't kept is no reason to fail.
-  }
-}
-
 /** `list` with the item `id` at `index`; null when it isn't there or is there already. */
 function reordered<T extends { id: string }>(list: T[], id: string, index: number): T[] | null {
   const item = list.find((each) => each.id === id);
@@ -314,21 +328,149 @@ function reordered<T extends { id: string }>(list: T[], id: string, index: numbe
   return [...rest.slice(0, index), item, ...rest.slice(index)];
 }
 
+/**
+ * The loaded work items as they'll be after a drop: the item in its new lane, at its place, with what
+ * its new swimlane sets. The places are only this page's until the store's come with the reload.
+ */
+function dropped(tasks: Task[], id: string, laneId: string, index: number, swimlane: SwimlaneMove | null, lanes: Lane[]): Task[] {
+  const task = tasks.find((each) => each.id === id);
+  if (!task) return tasks;
+  const moved: Task = { ...task, lane_id: laneId, status: lanes.find((lane) => lane.id === laneId)?.status ?? task.status };
+  if (swimlane?.by === "module") moved.module_id = swimlane.module_id;
+  else if (swimlane?.by === "priority") moved.priority = swimlane.priority;
+  else if (swimlane?.by === "label") moved.label_ids = [...task.label_ids.filter((label) => label !== swimlane.from_label_id && label !== swimlane.to_label_id), ...(swimlane.to_label_id ? [swimlane.to_label_id] : [])];
+  const lane = tasks.filter((each) => each.lane_id === laneId && each.id !== id).sort((a, b) => a.sort_order - b.sort_order);
+  lane.splice(index, 0, moved);
+  const places = new Map(lane.map((each, place) => [each.id, { ...each, sort_order: place }]));
+  return tasks.map((each) => places.get(each.id) ?? each);
+}
+
 export const useModel = create<State>((set, get) => {
   /** The hidden sidebar comes back for what opens in it. */
   function showSidebar() {
     if (get().sidebarHidden) get().toggleSidebar();
   }
 
-  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
+  /** `projectId` is the project the work changes: the open one, or null for none in particular. */
+  async function attempt<T>(work: () => Promise<T>, projectId = openId()): Promise<T | undefined> {
     try {
       const result = await work();
       if (get().error) set({ error: null });
       return result;
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) });
+      show(failure);
+      get().noteRefusal(failure, projectId);
     }
   }
+
+  const openId = () => (get().home ? null : get().projectId);
+
+  function show(failure: unknown) {
+    // The sign-in form says it better.
+    if (failure instanceof StoreError && failure.kind === "signed_out") return;
+    set({ error: failure instanceof Error ? failure.message : String(failure) });
+  }
+
+  /**
+   * Changes shown before the store has answered. What is read while one is on its way may be from
+   * before it, so it isn't shown; it is read again (`late`) when the last one has arrived.
+   */
+  const writes = { running: 0, count: 0, late: false };
+  async function writing<T>(work: () => Promise<T>): Promise<T> {
+    writes.running++;
+    writes.count++;
+    try {
+      return await work();
+    } finally {
+      writes.running--;
+      if (writes.running === 0 && writes.late) {
+        writes.late = false;
+        void get().reload();
+      }
+    }
+  }
+
+  const polls = { running: false, asked: false };
+
+  /** Counts reads, so an answer that arrives after a newer one, or for a page left since, is dropped. */
+  const reads = { started: 0, shown: 0 };
+  /** The error on show is a failed read's, which the next good one takes back. */
+  let readFailed = false;
+
+  async function readPage() {
+    const turn = ++reads.started;
+    const change = writes.count;
+    const workspace = get().workspaces?.current;
+    const version = await backend.dataVersion();
+    const projects = await backend.projects();
+    const { home } = get();
+    if (workspace !== get().workspaces?.current) return;
+    // Deleted, archived or closed to this user elsewhere: another project shows instead.
+    if (!home && get().projectId && !projects.some((project) => project.id === get().projectId)) {
+      set({ projects, projectId: projects[0]?.id ?? null, selectedId: null, filters: NO_FILTERS });
+    }
+    const id = get().projectId;
+    const current = () => {
+      if (turn < reads.shown || workspace !== get().workspaces?.current || home !== get().home || (!home && id !== get().projectId)) return false;
+      if (writes.running > 0 || change !== writes.count) {
+        if (writes.running > 0) writes.late = true;
+        else void get().reload();
+        return false;
+      }
+      reads.shown = turn;
+      return true;
+    };
+    if (home) {
+      const everything = (await Promise.all(projects.map((project) => backend.tasks(project.id)))).flat();
+      if (current()) set({ projects, everything, version });
+      return;
+    }
+    if (!id) {
+      if (current()) set({ projects, version });
+      return;
+    }
+    const [lanes, tasks, labels, modules, blocked, pins] = await Promise.all([
+      backend.lanes(id),
+      backend.tasks(id),
+      backend.labels(id),
+      backend.modules(id),
+      backend.blockedTaskIds(id),
+      backend.pins(id),
+    ]);
+    const archived = get().view === "archived" ? await backend.archivedTasks(id) : [];
+    if (!current()) return;
+    // A filter by a label or module that's gone would hide everything with nothing to clear it.
+    const { filters } = get();
+    const known = filters.labels.filter((label) => labels.some((each) => each.id === label));
+    const module = filters.module && filters.module !== "none" && !modules.some((each) => each.id === filters.module) ? null : filters.module;
+    if (known.length !== filters.labels.length || module !== filters.module) set({ filters: { ...filters, labels: known, module } });
+    set({
+      archived,
+      projects,
+      lanes: [...lanes].sort((a, b) => a.sort_order - b.sort_order),
+      tasks,
+      blocked,
+      pins: [...pins].sort((a, b) => a.sort_order - b.sort_order),
+      labels: [...labels].sort((a, b) => a.sort_order - b.sort_order),
+      modules: [...modules].sort((a, b) => a.sort_order - b.sort_order),
+      version,
+    });
+  }
+
+  /** Reads the page again. An error a change left stays, so a refusal isn't gone at once. */
+  async function refresh() {
+    await readPage();
+    if (readFailed) set({ error: null });
+    readFailed = false;
+  }
+
+  /** Saves what is being typed, in the panel or in place, before another workspace opens. */
+  async function leavePage() {
+    set({ selectedId: null, presentation: null, projectDraft: null, renamingProjectId: null });
+    await new Promise((painted) => window.setTimeout(painted));
+    await edits;
+  }
+  const NOTHING = { projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], pins: [], blocked: [], everything: [], archived: [], selectedId: null, version: null, readOnly: [], filters: NO_FILTERS };
 
   /** For what is tried again every second: a real failure shows on the next action. */
   async function attemptQuietly(work: () => Promise<void>) {
@@ -341,24 +483,33 @@ export const useModel = create<State>((set, get) => {
 
   /** The loaded work items: the open project's, or every project's on Home. */
   const loaded = () => (get().home ? get().everything : get().tasks);
+  const projectOf = (taskId: string) => loaded().find((task) => task.id === taskId)?.project_id ?? null;
   const setLoaded = (tasks: Task[]) => set(get().home ? { everything: tasks } : { tasks });
 
   async function loadWorkspace() {
     const list = await workspaces.list();
     set({ workspaces: list, connectors: [], connectorsAt: null });
     if (!list.current) {
-      set({ projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], selectedId: null, version: null });
+      set(NOTHING);
       return;
     }
     const projects = await backend.projects();
+    // Another one opened while this one was read.
+    if (get().workspaces?.current !== list.current) return;
     const wanted = get().projectId ?? remembered.project();
     const projectId = projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id ?? null;
     set({ projects, projectId });
     await get().reload();
-    if (get().settings.automaticBackups) get().backupIfDue();
+    if (desktop && get().settings.automaticBackups) get().backupIfDue();
   }
 
   return {
+    me: null,
+    gate: server ? { kind: "starting" } : null,
+    offline: false,
+    members: [],
+    readOnly: [],
+    refusals: 0,
     workspaces: null,
     projects: [],
     projectId: null,
@@ -396,12 +547,24 @@ export const useModel = create<State>((set, get) => {
     connectorsAt: null,
     putOff: [],
 
+    may: (what, projectId) => may(get(), what, projectId ?? get().projectId),
+
+    noteRefusal: (failure, projectId = openId()) => {
+      if (!(failure instanceof StoreError) || failure.kind !== "forbidden") return;
+      const { readOnly, refusals } = get();
+      set({ refusals: refusals + 1, readOnly: projectId && !readOnly.includes(projectId) ? [...readOnly, projectId] : readOnly });
+    },
+
     loadConnectors: async () => {
+      if (!desktop) return;
+      const { connectors } = desktop;
       await attemptQuietly(async () => set({ connectors: await connectors.list() }));
     },
 
     pollConnectors: () =>
       attemptQuietly(async () => {
+        if (!desktop) return;
+        const { connectors } = desktop;
         const { runs, generation } = await connectors.poll();
         if (runs !== get().connectorsRun) set({ connectorsRun: runs });
         // Read after the generation: a change in between only means one more load.
@@ -413,12 +576,12 @@ export const useModel = create<State>((set, get) => {
 
     runAllConnectors: () =>
       attempt(async () => {
-        for (const each of get().connectors.filter(readyToRun)) await connectors.runNow(each.id);
+        for (const each of get().connectors.filter(readyToRun)) await desktop?.connectors.runNow(each.id);
       }).then(() => undefined),
 
     answerConnector: async (id, action) => {
       try {
-        const answer = await connectors.runAction(id, action, null);
+        const answer = await desktop!.connectors.runAction(id, action, null);
         return answer.ok ? null : answer.message;
       } catch (failure) {
         return failure instanceof Error ? failure.message : String(failure);
@@ -431,19 +594,21 @@ export const useModel = create<State>((set, get) => {
 
     start: () => attempt(loadWorkspace).then(() => undefined),
 
-    createLocalWorkspace: (name) =>
+    createWorkspace: (name) =>
       attempt(async () => {
-        await workspaces.createLocal(name);
-        set({ projectId: null, projectDraft: null, presentation: null });
+        await workspaces.create(name);
+        await leavePage();
+        set(NOTHING);
         await loadWorkspace();
-      }).then(() => undefined),
+      }, null).then(() => undefined),
 
     openWorkspace: (id) =>
       attempt(async () => {
+        await leavePage();
         await workspaces.open(id);
-        set({ projectId: null, projectDraft: null, selectedId: null });
+        set(NOTHING);
         await loadWorkspace();
-      }).then(() => undefined),
+      }, null).then(() => undefined),
 
     retryLaunch: () =>
       attempt(async () => {
@@ -451,20 +616,20 @@ export const useModel = create<State>((set, get) => {
         await loadWorkspace();
       }).then(() => undefined),
 
-    chooseFolder: (current) => attempt(() => shell.pickPath(true, current)).then((path) => path ?? null),
+    chooseFolder: (current) => attempt(() => desktop!.machine.pickPath(true, current)).then((path) => path ?? null),
 
     openProject: async (id) => {
       write("project", id);
       write("place", "project");
       const same = !get().home && get().projectId === id;
       // Opening a project leaves the New Project form, which cancels it.
-      set({ projectId: id, projectDraft: null, home: false, renamingProjectId: null, ...(same ? {} : { selectedId: null, filters: NO_FILTERS }) });
+      set({ projectId: id, projectDraft: null, home: false, renamingProjectId: null, error: null, ...(same ? {} : { selectedId: null, filters: NO_FILTERS }) });
       await get().reload();
     },
 
     goHome: async () => {
       write("place", "home");
-      set({ home: true, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
+      set({ home: true, selectedId: null, renamingProjectId: null, filters: NO_FILTERS, error: null });
       await get().reload();
     },
 
@@ -500,79 +665,54 @@ export const useModel = create<State>((set, get) => {
 
     backupNow: () =>
       attempt(async () => {
-        const path = await dataFiles.backupNow();
+        const path = await desktop!.machine.backupNow();
         set({ lastBackup: path });
       }).then(() => undefined),
 
     // Quiet: a backup that isn't due does nothing, and one that fails shows as the error.
     backupIfDue: () =>
       attempt(async () => {
-        const path = await dataFiles.backupIfDue();
+        const path = await desktop?.machine.backupIfDue();
         if (path) set({ lastBackup: path });
       }).then(() => undefined),
 
-    reload: () =>
-      attempt(async () => {
-        const version = await backend.dataVersion();
-        const projects = await backend.projects();
-        const id = get().projectId;
-        if (get().home) {
-          const everything = (await Promise.all(projects.map((project) => backend.tasks(project.id)))).flat();
-          set({ projects, everything, version });
-          return;
-        }
-        if (!id) {
-          set({ projects, version });
-          return;
-        }
-        const [lanes, tasks, labels, modules, blocked, pins] = await Promise.all([
-          backend.lanes(id),
-          backend.tasks(id),
-          backend.labels(id),
-          backend.modules(id),
-          backend.blockedTaskIds(id),
-          backend.pins(id),
-        ]);
-        const archived = get().view === "archived" ? await backend.archivedTasks(id) : [];
-        // A filter by a label or module that's gone would hide everything with nothing to clear it.
-        const { filters } = get();
-        const known = filters.labels.filter((label) => labels.some((each) => each.id === label));
-        const module = filters.module && filters.module !== "none" && !modules.some((each) => each.id === filters.module) ? null : filters.module;
-        if (known.length !== filters.labels.length || module !== filters.module) set({ filters: { ...filters, labels: known, module } });
-        set({
-          archived,
-          projects,
-          lanes: [...lanes].sort((a, b) => a.sort_order - b.sort_order),
-          tasks,
-          blocked,
-          pins: [...pins].sort((a, b) => a.sort_order - b.sort_order),
-          labels: [...labels].sort((a, b) => a.sort_order - b.sort_order),
-          modules: [...modules].sort((a, b) => a.sort_order - b.sort_order),
-          version,
-        });
-      }).then(() => undefined),
-
-    // Once a second, as the Mac app does: reload when another connection wrote.
-    poll: async () => {
-      const { workspaces: list, version } = get();
-      if (!list?.current || version === null) return;
-      void get().pollConnectors();
+    reload: async () => {
       try {
-        if ((await backend.dataVersion()) !== version) await get().reload();
+        await refresh();
+      } catch (failure) {
+        readFailed = true;
+        show(failure);
+      }
+    },
+
+    // Once a second, as the Mac app does, and at once when the team server says so: reload when
+    // something else wrote. One at a time; a change that comes meanwhile is looked at after it.
+    poll: async () => {
+      if (!get().workspaces?.current || get().version === null || get().gate) return;
+      void get().pollConnectors();
+      polls.asked = true;
+      if (polls.running) return;
+      polls.running = true;
+      try {
+        while (polls.asked) {
+          polls.asked = false;
+          if ((await backend.dataVersion()) !== get().version) await refresh();
+        }
       } catch {
         // The next tick tries again; a real failure shows on the next action.
       }
+      polls.running = false;
     },
 
     setView: (view) => {
       if (view !== "archived") write("view", view);
       const same = !get().home && get().view === view;
       if (get().home) write("place", "project");
-      set({ view, home: false, ...(same ? {} : { selectedId: null }) });
+      set({ view, home: false, error: null, ...(same ? {} : { selectedId: null }) });
       get().reload();
     },
     select: (id) => set({ selectedId: id }),
-    present: (presentation) => set({ presentation }),
+    present: (presentation) => set(presentation ? { presentation, error: null } : { presentation }),
     setDisplay: (display) => {
       write("display", JSON.stringify(display));
       set({ display });
@@ -620,15 +760,15 @@ export const useModel = create<State>((set, get) => {
         const project = get().projects.find((p) => p.id === projectId);
         const day = new Date().toISOString().slice(0, 10);
         const suggested = project ? `OpenBoard ${project.name} ${day}.json` : `OpenBoard ${day}.json`;
-        const path = await dataFiles.exportFile(projectId, suggested);
-        if (path) set({ presentation: { kind: "message", title: "Exported", message: `Saved to ${path}` } });
-      }).then(() => undefined),
+        const saved = await dataFiles.exportFile(projectId, suggested);
+        if (saved) set({ presentation: { kind: "message", title: "Exported", message: saved } });
+      }, null).then(() => undefined),
 
     importData: () =>
       attempt(async () => {
         const path = await dataFiles.pickImportFile();
         if (path) set({ presentation: { kind: "importChoice", path } });
-      }).then(() => undefined),
+      }, null).then(() => undefined),
 
     finishImport: (path, mode) =>
       attempt(async () => {
@@ -643,7 +783,7 @@ export const useModel = create<State>((set, get) => {
             message: summary.backup ? `Imported ${counts}. The data it replaced is saved in ${summary.backup}.` : `Imported ${counts}.`,
           },
         });
-      }).then(() => undefined),
+      }, null).then(() => undefined),
 
     createTask: (laneId) => {
       if (get().projectId) set({ presentation: { kind: "newTask", laneId } });
@@ -651,21 +791,28 @@ export const useModel = create<State>((set, get) => {
 
     moveTask: (id, laneId, index, swimlane) =>
       attempt(async () => {
+        const before = loaded();
         // The board already shows the drop; the store's answer and a reload settle the order.
-        setLoaded(loaded().map((task) => (task.id === id ? { ...task, lane_id: laneId } : task)));
-        if (swimlane) await backend.moveTaskToSwimlane(id, laneId, index, swimlane);
-        else await backend.moveTask(id, laneId, index);
+        const shown = dropped(before, id, laneId, index, swimlane ?? null, get().lanes);
+        setLoaded(shown);
+        try {
+          await writing(() => (swimlane ? backend.moveTaskToSwimlane(id, laneId, index, swimlane) : backend.moveTask(id, laneId, index)));
+        } catch (failure) {
+          if (loaded() === shown) setLoaded(before);
+          await get().reload();
+          throw failure;
+        }
         await get().reload();
-      }).then(() => undefined),
+      }, projectOf(id)).then(() => undefined),
 
-    saveTaskFrom: async (id, draft) => {
+    saveTaskFrom: async (opened, draft) => {
       const saved = await attempt(async () => {
-        const task = get().tasks.find((each) => each.id === id);
-        if (!task) return;
-        // The lane first: a move into another lane type changes the status the update then keeps.
-        const moved = task.lane_id === draft.laneId ? task : await backend.moveTask(id, draft.laneId, 0);
-        await backend.updateTask({
-          ...moved,
+        const { id } = opened;
+        if (!get().tasks.some((each) => each.id === id)) throw new Error("This work item was archived, moved or deleted elsewhere, so it can't be saved. Copy what you typed before you close.");
+        // The lane first: a move into another lane type changes the status.
+        if (opened.lane_id !== draft.laneId) await backend.moveTask(id, draft.laneId, 0);
+        await backend.updateTaskFrom(opened, {
+          ...opened,
           title: draft.title,
           notes: draft.notes,
           priority: draft.priority,
@@ -674,7 +821,7 @@ export const useModel = create<State>((set, get) => {
           due_date: draft.dueDate,
           commit_id: draft.commitId,
         });
-        const same = draft.labelIds.length === task.label_ids.length && draft.labelIds.every((label) => task.label_ids.includes(label));
+        const same = draft.labelIds.length === opened.label_ids.length && draft.labelIds.every((label) => opened.label_ids.includes(label));
         if (!same) await backend.setTaskLabels(id, draft.labelIds);
         return true;
       });
@@ -707,7 +854,7 @@ export const useModel = create<State>((set, get) => {
       if (!pins) return;
       // Shown at the drop; the store's order, or the old one when it refused, comes with the reload.
       set({ pins });
-      await attempt(() => backend.movePin(id, index));
+      await attempt(() => writing(() => backend.movePin(id, index)));
       await get().reload();
     },
 
@@ -717,34 +864,46 @@ export const useModel = create<State>((set, get) => {
       set({ folded });
     },
 
-    editTask: (id, patch) =>
+    editTask: (id, patch, known) =>
       attempt(async () => {
-        const base = loaded().find((task) => task.id === id);
-        if (!base) return;
+        const base = loaded().find((task) => task.id === id) ?? known;
+        if (!base) return false;
         const edited = { ...base, ...patch };
         setLoaded(loaded().map((task) => (task.id === id ? edited : task)));
         // One write at a time: store calls run on a thread pool and could otherwise land out of
         // order. Each sends only what it changed, so an agent's edit to another field stays.
-        const write = edits.then(async () => {
-          const saved = await backend.updateTaskFrom(base, edited);
-          setLoaded(loaded().map((task) => (task.id === id ? { ...saved, ...pendingFields(task, edited) } : task)));
-        });
+        const write = edits.then(() =>
+          writing(async () => {
+            const saved = await backend.updateTaskFrom(base, edited);
+            setLoaded(loaded().map((task) => (task.id === id ? { ...saved, ...pendingFields(task, edited) } : task)));
+          }),
+        );
         edits = write.catch(() => undefined);
         try {
           await write;
         } catch (failure) {
+          // Not saved: the fields go back, unless something newer is in them.
+          const undone = Object.fromEntries(Object.keys(patch).map((field) => [field, base[field]]));
+          setLoaded(loaded().map((task) => (task.id === id ? { ...task, ...undone, ...pendingFields(task, edited) } : task)));
           await get().reload();
           throw failure;
         }
-      }).then(() => undefined),
+        return true;
+      }, known?.project_id ?? projectOf(id)).then((saved) => saved === true),
 
     setTaskLabels: (task, labelIds) =>
       attempt(async () => {
         // Shown at once, so a second quick change builds on this one.
         setLoaded(loaded().map((each) => (each.id === task.id ? { ...each, label_ids: labelIds } : each)));
-        await backend.setTaskLabels(task.id, labelIds);
+        try {
+          await writing(() => backend.setTaskLabels(task.id, labelIds));
+        } catch (failure) {
+          setLoaded(loaded().map((each) => (each.id === task.id && each.label_ids === labelIds ? { ...each, label_ids: task.label_ids } : each)));
+          await get().reload();
+          throw failure;
+        }
         await get().reload();
-      }).then(() => undefined),
+      }, task.project_id).then(() => undefined),
 
     archiveTask: (id) =>
       attempt(async () => {
@@ -797,7 +956,7 @@ export const useModel = create<State>((set, get) => {
           label: "Title",
           initial: task.title,
           action: "Rename",
-          submit: (title) => get().editTask(task.id, { title }),
+          submit: async (title) => void (await get().editTask(task.id, { title })),
         },
       });
     },
@@ -819,10 +978,10 @@ export const useModel = create<State>((set, get) => {
     openExternal: (target) => attempt(() => (isWebLink(target) ? shell.openUrl(target.trim()) : shell.revealPath(target))).then(() => undefined),
     openCommit: async (task) => {
       await attempt(async () => {
-        if (!task.commit_id) return;
+        if (!task.commit_id || !desktop) return;
         const commit = await backend.commitDetails(task.project_id, task.commit_id);
         const destination = get().settings.commitDestination;
-        if (destination === "gitnav") await shell.openGitNav(commit.repository, commit.id);
+        if (destination === "gitnav") await desktop.machine.openGitNav(commit.repository, commit.id);
         else if (destination === "github") {
           if (!commit.github_url) throw new Error("This repository has no GitHub origin. Choose OpenBoard in Settings to view the local commit.");
           await shell.openUrl(commit.github_url);
@@ -832,8 +991,8 @@ export const useModel = create<State>((set, get) => {
         }
       });
     },
-    showDataFile: () => attempt(() => shell.showDataFile()).then(() => undefined),
-    showBackups: () => attempt(() => shell.showBackups()).then(() => undefined),
+    showDataFile: () => attempt(() => desktop!.machine.showDataFile()).then(() => undefined),
+    showBackups: () => attempt(() => desktop!.machine.showBackups()).then(() => undefined),
 
     newProject: () => {
       showSidebar();
@@ -866,7 +1025,7 @@ export const useModel = create<State>((set, get) => {
         });
         set({ projects: await backend.projects() });
         return made;
-      });
+      }, null);
       if (!project) return false;
       await get().openProject(project.id);
       return true;
@@ -884,13 +1043,13 @@ export const useModel = create<State>((set, get) => {
         if (index < 0 || index >= get().projects.length) return;
         await backend.moveProject(id, index);
         set({ projects: await backend.projects() });
-      }).then(() => undefined),
+      }, null).then(() => undefined),
 
     moveProjectTo: async (id, index) => {
       const projects = reordered(get().projects, id, index);
       if (!projects) return;
       set({ projects });
-      await attempt(() => backend.moveProject(id, index));
+      await attempt(() => writing(() => backend.moveProject(id, index)), null);
       await get().reload();
     },
 
@@ -905,7 +1064,7 @@ export const useModel = create<State>((set, get) => {
           label: "Name",
           initial: project.name,
           action: "Rename",
-          submit: (name) => attempt(() => backend.renameProject(project.id, name)).then(() => get().reload()),
+          submit: (name) => attempt(() => backend.renameProject(project.id, name), project.id).then(() => get().reload()),
         },
       });
     },
@@ -927,7 +1086,7 @@ export const useModel = create<State>((set, get) => {
         const project = (await backend.projects()).find((each) => each.id === id);
         if (project && project.icon !== icon) await backend.updateProject({ ...project, icon });
         await get().reload();
-      });
+      }, id);
     },
 
     archiveProject: (chosen) => {
@@ -940,7 +1099,7 @@ export const useModel = create<State>((set, get) => {
           message: "The project leaves the sidebar with all its work items. Nothing is deleted.",
           action: "Archive",
           confirm: async () => {
-            await attempt(() => backend.setProjectArchived(project.id, true));
+            await attempt(() => backend.setProjectArchived(project.id, true), project.id);
             if (get().projectId === project.id) set({ projectId: null });
             await loadWorkspace();
           },
@@ -952,7 +1111,7 @@ export const useModel = create<State>((set, get) => {
       attempt(async () => {
         await backend.setProjectArchived(id, false);
         await get().reload();
-      }).then(() => undefined),
+      }, id).then(() => undefined),
 
     deleteProject: (project) =>
       set({
@@ -962,7 +1121,7 @@ export const useModel = create<State>((set, get) => {
           message: "The project is deleted for good with its lanes, labels, modules and every work item. Archive it to keep them.",
           action: "Delete project",
           confirm: async () => {
-            await attempt(() => backend.deleteProject(project.id));
+            await attempt(() => backend.deleteProject(project.id), null);
             if (get().projectId === project.id) set({ projectId: null });
             await loadWorkspace();
           },

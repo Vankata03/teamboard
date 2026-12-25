@@ -12,7 +12,7 @@ const STATUSES: { status: TaskStatus; label: string }[] = [
 
 /** The project in numbers: open, in progress, overdue, done; what's due soon and just finished; labels and modules. */
 export function OverviewView({ project }: { project: Project }) {
-  const { tasks, labels, modules, projects, setFilters, setView, present } = useModel();
+  const { tasks, labels, modules, projects, setFilters, setView, present, may } = useModel();
   const open = tasks.filter((task) => task.status !== "done");
   const overdue = open.filter((task) => task.due_date && task.due_date < today());
   const soon = open.filter((task) => task.due_date && task.due_date <= dayFromToday(7)).sort((a, b) => (a.due_date ?? "").localeCompare(b.due_date ?? ""));
@@ -28,9 +28,11 @@ export function OverviewView({ project }: { project: Project }) {
     <div className="home overview">
       <header>
         <p className="home-date">{project.notes || "No description yet."}</p>
-        <button className="button small" onClick={() => present({ kind: "projectSettings" })}>
-          Edit project…
-        </button>
+        {may("edit") && (
+          <button className="button small" onClick={() => present({ kind: "projectSettings" })}>
+            Edit project…
+          </button>
+        )}
       </header>
       <div className="stat-row">
         <Stat label="Open" value={open.length} />

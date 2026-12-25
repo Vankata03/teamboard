@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { readyToRun, State, TABS, useModel } from "./model";
+import { copyText } from "./clipboard";
+import { desktop, readyToRun, server, State, TABS, useModel } from "./model";
+import { Permission } from "./permissions";
 import { IS_MAC } from "./platform";
 import { Swimlanes } from "./display";
 import { ADD_LINK } from "./components/Links";
+import { newWorkspace, signOut } from "./session";
 import { setFullScreen } from "./window";
 
 // The app's commands in one table, as the Windows app's Commands.cs: the menu bar and the window's
@@ -14,6 +17,9 @@ import { setFullScreen } from "./window";
 // on Windows the menu only shows them (after a tab, as Windows menus do), so a key can't fire both
 // as an accelerator and as a keydown; on macOS the menu has real key equivalents, which WebKit
 // offers the page first, and `run` also ignores a second run of one command from the other source.
+//
+// In a browser there is no menu bar: every command has a control on the page, and the keys the
+// browser keeps for itself (`TAKEN`) are neither handled nor shown.
 
 /**
  * A key: `code` is a `KeyboardEvent.code`. `mod` is ⌘ on macOS and Ctrl elsewhere; `control` is ⌃ on
@@ -29,6 +35,10 @@ export interface Key {
   showOnly?: boolean;
   /** Not on Windows and Linux, where the combination is taken (⌃⌥1 would be Alt+1). */
   macOnly?: boolean;
+  /** In a browser only, for a command whose own key the browser takes. */
+  browserOnly?: boolean;
+  /** Left to the text field that has the focus. */
+  notTyping?: boolean;
 }
 
 export interface Command {
@@ -37,6 +47,10 @@ export interface Command {
   /** How the Keyboard Shortcuts table says it, when the menu's label alone is unclear there. */
   help?: string;
   keys?: Key[];
+  /** The part of the app it works on; without that part there is no such command. */
+  needs?: "desktop" | "server";
+  /** What the user must be allowed to do. */
+  may?: Permission;
   enabled(state: State): boolean;
   checked?(state: State): boolean;
   /** False: the key does nothing while a text field has focus (the menu item still works). */
@@ -63,17 +77,17 @@ const SWIMLANES: { by: Swimlanes; label: string }[] = [
   { by: "label", label: "Label" },
 ];
 
-export const COMMANDS: Command[] = [
+const ALL: Command[] = [
   // File
-  { id: "new-task", label: "New Work Item…", keys: [{ mod: true, code: "KeyN" }], enabled: inProject, run: (s) => s.createTask() },
-  { id: "new-project", label: "New Project…", keys: [{ mod: true, shift: true, code: "KeyN" }], enabled: ready, run: (s) => s.newProject() },
-  { id: "import", label: "Import…", keys: [{ mod: true, shift: true, code: "KeyI" }], enabled: ready, run: (s) => s.importData() },
-  { id: "export", label: "Export…", keys: [{ mod: true, shift: true, code: "KeyE" }], enabled: ready, run: (s) => s.exportData(null) },
-  { id: "back-up", label: "Back Up Now", keys: [{ mod: true, shift: true, code: "KeyB" }], enabled: ready, run: (s) => s.backupNow() },
-  { id: "show-backups", label: "Show Backups", keys: [{ mod: true, alt: true, code: "KeyB" }], enabled: ready, run: (s) => s.showBackups() },
-  { id: "connectors", label: "Connectors…", keys: [{ mod: true, shift: true, code: "KeyK" }], enabled: ready, run: (s) => s.present({ kind: "connectors" }) },
+  { id: "new-task", may: "edit", label: "New Work Item…", keys: [{ mod: true, code: "KeyN" }, { control: true, code: "KeyN", browserOnly: true, notTyping: true }], enabled: inProject, run: (s) => s.createTask() },
+  { id: "new-project", may: "arrangeProjects", label: "New Project…", keys: [{ mod: true, shift: true, code: "KeyN" }, { control: true, shift: true, code: "KeyN", browserOnly: true, notTyping: true }], enabled: ready, run: (s) => s.newProject() },
+  { id: "import", may: "transferAll", label: "Import…", keys: [{ mod: true, shift: true, code: "KeyI" }], enabled: ready, run: (s) => s.importData() },
+  { id: "export", may: "transferAll", label: "Export…", keys: [{ mod: true, shift: true, code: "KeyE" }], enabled: ready, run: (s) => s.exportData(null) },
+  { id: "back-up", needs: "desktop", label: "Back Up Now", keys: [{ mod: true, shift: true, code: "KeyB" }], enabled: ready, run: (s) => s.backupNow() },
+  { id: "show-backups", needs: "desktop", label: "Show Backups", keys: [{ mod: true, alt: true, code: "KeyB" }], enabled: ready, run: (s) => s.showBackups() },
+  { id: "connectors", needs: "desktop", label: "Connectors…", keys: [{ mod: true, shift: true, code: "KeyK" }], enabled: ready, run: (s) => s.present({ kind: "connectors" }) },
   {
-    id: "run-connectors",
+    id: "run-connectors", needs: "desktop",
     label: "Run All Connectors",
     // ⌥⌘R as in the Mac app; Ctrl+Alt+R renames the project on Windows and Linux, so Shift is added there.
     keys: [IS_MAC ? { mod: true, alt: true, code: "KeyR" } : { mod: true, alt: true, shift: true, code: "KeyR" }],
@@ -169,19 +183,19 @@ export const COMMANDS: Command[] = [
     run: (s) => s.toggleSidebar(),
   },
   // Project
-  { id: "project-settings", label: "Project Settings…", keys: [{ mod: true, alt: true, code: "Comma" }], enabled: inProject, run: (s) => s.present({ kind: "projectSettings" }) },
+  { id: "project-settings", may: "edit", label: "Project Settings…", keys: [{ mod: true, alt: true, code: "Comma" }], enabled: inProject, run: (s) => s.present({ kind: "projectSettings" }) },
   {
-    id: "edit-theme",
+    id: "edit-theme", may: "edit",
     label: "Edit Theme…",
     help: "Edit the project's theme",
     keys: [{ mod: true, shift: true, code: "KeyT" }],
     enabled: inProject,
     run: (s) => s.present(s.presentation?.kind === "themeEditor" ? null : { kind: "themeEditor" }),
   },
-  { id: "rename-project", label: "Rename…", help: "Rename the project", keys: [{ mod: true, control: true, code: "KeyR" }], enabled: inProject, run: (s) => s.renameProject() },
-  { id: "change-icon", label: "Change Icon…", help: "Change the project's icon", keys: [{ mod: true, control: true, code: "KeyI" }], enabled: inProject, run: (s) => s.present({ kind: "projectIcon", projectId: project(s).id }) },
-  { id: "new-lane", label: "New Lane…", keys: [{ mod: true, shift: true, code: "KeyL" }], enabled: inProject, run: (s) => s.newLane() },
-  { id: "new-module", label: "New Module…", keys: [{ mod: true, control: true, code: "KeyM" }], enabled: inProject, run: (s) => s.present({ kind: "module" }) },
+  { id: "rename-project", may: "edit", label: "Rename…", help: "Rename the project", keys: [{ mod: true, control: true, code: "KeyR" }], enabled: inProject, run: (s) => s.renameProject() },
+  { id: "change-icon", may: "edit", label: "Change Icon…", help: "Change the project's icon", keys: [{ mod: true, control: true, code: "KeyI" }], enabled: inProject, run: (s) => s.present({ kind: "projectIcon", projectId: project(s).id }) },
+  { id: "new-lane", may: "edit", label: "New Lane…", keys: [{ mod: true, shift: true, code: "KeyL" }], enabled: inProject, run: (s) => s.newLane() },
+  { id: "new-module", may: "edit", label: "New Module…", keys: [{ mod: true, control: true, code: "KeyM" }], enabled: inProject, run: (s) => s.present({ kind: "module" }) },
   { id: "export-project", label: "Export Project…", keys: [{ mod: true, alt: true, code: "KeyE" }], enabled: inProject, run: (s) => s.exportData(project(s).id) },
   {
     id: "archived-items",
@@ -192,9 +206,9 @@ export const COMMANDS: Command[] = [
     run: (s) => s.setView(s.view === "archived" ? "board" : "archived"),
   },
   { id: "manage-projects", label: "Manage Projects…", keys: [{ mod: true, alt: true, code: "KeyP" }], enabled: ready, run: (s) => s.present({ kind: "manageProjects" }) },
-  { id: "archive-project", label: "Archive Project…", keys: [{ mod: true, control: true, code: "KeyA" }], enabled: inProject, run: (s) => s.archiveProject() },
+  { id: "archive-project", may: "edit", label: "Archive Project…", keys: [{ mod: true, control: true, code: "KeyA" }], enabled: inProject, run: (s) => s.archiveProject() },
   {
-    id: "delete-project",
+    id: "delete-project", may: "deleteProject",
     label: "Delete Project…",
     // It always asks first. In a text field these keys delete text.
     keys: [
@@ -206,18 +220,18 @@ export const COMMANDS: Command[] = [
     run: (s) => s.deleteProject(project(s)),
   },
   // Work Item
-  { id: "open-task", label: "Open…", help: "Open the work item in the full sheet", keys: [{ mod: true, code: "KeyO" }], enabled: free, run: (s) => s.present({ kind: "editTask", taskId: s.selectedId! }) },
-  { id: "rename-task", label: "Rename…", help: "Rename the work item", keys: [{ mod: true, shift: true, code: "KeyR" }], enabled: free, run: (s) => s.renameTask(selected(s)!) },
+  { id: "open-task", may: "edit", label: "Open…", help: "Open the work item in the full sheet", keys: [{ mod: true, code: "KeyO" }], enabled: free, run: (s) => s.present({ kind: "editTask", taskId: s.selectedId! }) },
+  { id: "rename-task", may: "edit", label: "Rename…", help: "Rename the work item", keys: [{ mod: true, shift: true, code: "KeyR" }], enabled: free, run: (s) => s.renameTask(selected(s)!) },
   {
     id: "copy-id",
     label: "Copy ID",
     help: "Copy the work item's ID",
     keys: [{ mod: true, shift: true, code: "KeyC" }],
     enabled: free,
-    run: (s) => navigator.clipboard.writeText(`${project(s).key}-${selected(s)!.number}`),
+    run: (s) => copyText(`${project(s).key}-${selected(s)!.number}`),
   },
   {
-    id: "pin-task",
+    id: "pin-task", may: "edit",
     label: (s) => (pinned(s) ? "Unpin from Sidebar" : "Pin to Sidebar"),
     help: "Pin the work item to the sidebar, or unpin it",
     keys: [{ mod: true, shift: true, code: "KeyP" }],
@@ -225,7 +239,7 @@ export const COMMANDS: Command[] = [
     run: (s) => (pinned(s) ? s.unpinItem("task", s.selectedId!) : s.pinItem("task", s.selectedId!)),
   },
   {
-    id: "open-commit",
+    id: "open-commit", needs: "desktop",
     label: "Open Commit",
     help: "Open the work item's commit",
     keys: [{ mod: true, alt: true, code: "KeyO" }],
@@ -237,10 +251,10 @@ export const COMMANDS: Command[] = [
     label: "Copy Full Commit ID",
     keys: [{ mod: true, alt: true, code: "KeyC" }],
     enabled: (s) => free(s) && Boolean(selected(s)?.commit_id),
-    run: (s) => navigator.clipboard.writeText(selected(s)!.commit_id!),
+    run: (s) => copyText(selected(s)!.commit_id!),
   },
   {
-    id: "add-link",
+    id: "add-link", may: "edit",
     label: "Add Link…",
     help: "Add a link to the selected work item",
     keys: [{ mod: true, code: "KeyL" }],
@@ -250,7 +264,7 @@ export const COMMANDS: Command[] = [
     run: () => window.dispatchEvent(new Event(ADD_LINK)),
   },
   {
-    id: "next-lane",
+    id: "next-lane", may: "edit",
     label: "Move to Next Lane",
     keys: [{ mod: true, code: "BracketRight" }],
     whileTyping: false,
@@ -258,7 +272,7 @@ export const COMMANDS: Command[] = [
     run: (s) => s.stepTaskLane(s.selectedId!, 1),
   },
   {
-    id: "previous-lane",
+    id: "previous-lane", may: "edit",
     label: "Move to Previous Lane",
     keys: [{ mod: true, code: "BracketLeft" }],
     whileTyping: false,
@@ -266,7 +280,7 @@ export const COMMANDS: Command[] = [
     run: (s) => s.stepTaskLane(s.selectedId!, -1),
   },
   {
-    id: "mark-done",
+    id: "mark-done", may: "edit",
     label: "Mark as Done",
     keys: [{ mod: true, code: "Enter" }],
     whileTyping: false,
@@ -274,15 +288,15 @@ export const COMMANDS: Command[] = [
     run: (s) => s.markDone(s.selectedId!),
   },
   {
-    id: "release-task",
+    id: "release-task", may: "edit",
     label: "Release from Agent",
     keys: [{ mod: true, alt: true, code: "KeyL" }],
     enabled: (s) => free(s) && held(s),
     run: (s) => s.releaseTask(selected(s)!),
   },
-  { id: "archive-task", label: "Archive Work Item", keys: [{ mod: true, shift: true, code: "KeyA" }], enabled: free, run: (s) => s.archiveTask(s.selectedId!) },
+  { id: "archive-task", may: "edit", label: "Archive Work Item", keys: [{ mod: true, shift: true, code: "KeyA" }], enabled: free, run: (s) => s.archiveTask(s.selectedId!) },
   {
-    id: "delete-task",
+    id: "delete-task", may: "edit",
     label: "Delete Work Item…",
     keys: [
       { code: "Delete", showOnly: true },
@@ -297,7 +311,7 @@ export const COMMANDS: Command[] = [
     ? []
     : [
         {
-          id: "full-screen",
+          id: "full-screen", needs: "desktop" as const,
           label: (s: State) => (s.fullScreen ? "Exit Full Screen" : "Full Screen"),
           help: "Fill the screen, or leave full screen",
           keys: [{ code: "F11" }],
@@ -305,9 +319,26 @@ export const COMMANDS: Command[] = [
           run: (s: State) => setFullScreen(!s.fullScreen),
         },
       ]),
+  // The team server's
+  { id: "members", needs: "server", label: "Members…", enabled: ready, run: (s) => s.present({ kind: "members" }) },
+  { id: "account", needs: "server", label: "Account…", enabled: ready, run: (s) => s.present({ kind: "settings", pane: "account" }) },
+  { id: "new-workspace", needs: "server", may: "createWorkspace", label: "New Workspace…", enabled: ready, run: newWorkspace },
+  {
+    id: "sign-out",
+    needs: "server",
+    label: "Sign Out",
+    enabled: ready,
+    run: () => signOut().catch((failure) => useModel.setState({ error: failure.message })),
+  },
   // Help
   { id: "shortcuts", label: "Keyboard Shortcuts…", keys: [{ mod: true, code: "Slash" }], enabled: () => true, run: (s) => s.present({ kind: "shortcuts" }) },
 ];
+
+/** The commands of the app as it runs here. */
+export const COMMANDS = ALL.filter(({ needs }) => !needs || (needs === "desktop" ? desktop : server));
+
+/** True when the user may run the command and it makes sense now. */
+export const isEnabled = (command: Command, state: State) => !state.gate && (!command.may || state.may(command.may)) && command.enabled(state);
 
 const BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));
 
@@ -351,7 +382,23 @@ function keyName(code: string): string {
   return code.replace(/^Key|^Digit/, "");
 }
 
-const usable = (key: Key) => IS_MAC || !key.macOnly;
+/**
+ * Keys a browser keeps for its own windows, tabs, address bar and developer tools, on some systems
+ * even when a page asks for them.
+ */
+const TAKEN = [
+  /^mod\+(Key[NTWL]|Digit\d)$/,
+  /^mod\+shift\+(Key[ACINPRTW]|Backspace|Delete)$/,
+  ...(IS_MAC ? [/^mod\+alt\+(Arrow(Left|Right)|Key[CI])$/] : []),
+  // Tabs on Linux.
+  ...(navigator.userAgent.includes("Linux") ? [/^control\+Digit\d$/] : []),
+];
+const taken = (key: Key) => {
+  const combination = [key.mod && "mod", key.control && "control", key.alt && "alt", key.shift && "shift", key.code].filter(Boolean).join("+");
+  return TAKEN.some((each) => each.test(combination));
+};
+
+const usable = (key: Key) => (IS_MAC || !key.macOnly) && (desktop ? !key.browserOnly : !taken(key));
 
 /** How a key reads in a menu or a tooltip: `⌥⌘E` on macOS, `Ctrl+Alt+E` elsewhere. */
 export function shortcutText(key: Key): string {
@@ -373,6 +420,12 @@ function accelerator(key: Key): string | null {
 export function commandShortcut(id: string): string | null {
   const key = BY_ID.get(id)?.keys?.find(usable);
   return key ? shortcutText(key) : null;
+}
+
+/** A tooltip with the command's shortcut after it: `Home (Ctrl+0)`. */
+export function withShortcut(text: string, id: string): string {
+  const shortcut = commandShortcut(id);
+  return shortcut ? `${text} (${shortcut})` : text;
 }
 
 function matches(key: Key, event: KeyboardEvent): boolean {
@@ -410,7 +463,7 @@ export function menuSpec(state: State) {
       label: label(command, state),
       shortcut: key ? shortcutText(key) : null,
       accelerator: key ? accelerator(key) : null,
-      enabled: command.enabled(state),
+      enabled: isEnabled(command, state),
       checked: command.checked ? command.checked(state) : null,
     };
   };
@@ -424,7 +477,7 @@ let last = { id: "", source: "", at: 0 };
 export function runCommand(id: string, source: "menu" | "key" = "menu"): boolean {
   const command = BY_ID.get(id);
   const state = useModel.getState();
-  if (!command || !command.enabled(state)) return false;
+  if (!command || !isEnabled(command, state)) return false;
   const now = performance.now();
   if (last.id === id && last.source !== source && now - last.at < 400) return true;
   last = { id, source, at: now };
@@ -436,7 +489,7 @@ export function runCommand(id: string, source: "menu" | "key" = "menu"): boolean
 export function commandKey(event: KeyboardEvent, typing: boolean): boolean {
   for (const command of COMMANDS) {
     if (typing && command.whileTyping === false) continue;
-    if (command.keys?.some((key) => matches(key, event)) && runCommand(command.id, "key")) {
+    if (command.keys?.some((key) => !(typing && key.notTyping) && matches(key, event)) && runCommand(command.id, "key")) {
       event.preventDefault();
       return true;
     }
@@ -446,10 +499,10 @@ export function commandKey(event: KeyboardEvent, typing: boolean): boolean {
 
 /**
  * Keeps the native menu in step with the app and runs what is chosen in it. Returns a cleanup.
- * Outside the Tauri shell (tests in a browser) it does nothing.
+ * A browser has no menu bar of the app's.
  */
 export function connectMenu(): () => void {
-  if (!("__TAURI_INTERNALS__" in window)) return () => {};
+  if (!desktop) return () => {};
   let sent = "";
   const send = () => {
     const spec = JSON.stringify(menuSpec(useModel.getState()));

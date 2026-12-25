@@ -151,12 +151,16 @@ export interface TaskChange {
   seq?: number;
 }
 
-/** A workspace the desktop app can open (docs/adr/0004-workspaces-local-joined-or-hosted.md). */
+/** A workspace the app can open (docs/adr/0004-workspaces-local-joined-or-hosted.md). */
 export interface Workspace {
   id: string;
   name: string;
-  kind: "local";
+  /** A file on this computer, or one of the team server the page came from. */
+  kind: "local" | "server";
+  /** The local store's file; empty for a server's. */
   path: string;
+  /** What the user may do in a server's workspace; a local one is all theirs. */
+  role?: Role;
 }
 
 export interface WorkspaceList {
@@ -176,7 +180,61 @@ export interface LaunchFailure {
   message: string;
 }
 
-/** An error the store answered with; `kind` is `storage`, `not_found`, `invalid_input`, `import` or `bad_call`. */
+// The team server's accounts (docs/architecture/SERVER-API.md, "Shapes").
+
+export type Role = "owner" | "admin" | "member" | "viewer";
+/** A grant for one project: it narrows a member's or viewer's role there and never widens it. */
+export type ProjectRole = "member" | "viewer" | "none";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  /** What History keeps as the actor; it never changes. */
+  handle: string;
+  server_admin: boolean;
+}
+
+export interface Me {
+  user: User;
+  workspaces: { id: string; name: string; role: Role }[];
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  name: string;
+  handle: string;
+  role: Role;
+  joined_at: number;
+}
+
+export interface Invite {
+  id: string;
+  role: Role;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface Grant {
+  user_id: string;
+  project_id: string;
+  role: ProjectRole;
+}
+
+/** What an invite says before it's accepted, with names. */
+export interface InviteOffer {
+  workspace: string;
+  role: Role;
+  invited_by: string;
+}
+
+/**
+ * An error the store answered with; `kind` is `storage`, `not_found`, `invalid_input`, `import` or
+ * `bad_call`. The team server adds its own (`signed_out`, `forbidden`, …), and the browser client
+ * `offline` when no answer came.
+ */
 export class StoreError extends Error {
   constructor(
     readonly kind: string,

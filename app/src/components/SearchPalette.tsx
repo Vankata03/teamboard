@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SearchResults } from "../backend/types";
 import { backend, useModel } from "../model";
 import { matchingCommands, PaletteCommand, paletteCommands, startsLikeCommand } from "../paletteCommands";
-import { matchingSettings, PANES, settingLocation, words } from "../settingsCatalog";
+import { matchingSettings, panes, settingLocation, words } from "../settingsCatalog";
 
 interface Row {
   key: string;
@@ -62,13 +62,13 @@ export function SearchPalette() {
     const wanted = words(query);
     // Each pane and each setting, a connector's own included.
     const settings: Row[] = [
-      ...PANES.filter(({ label }) => wanted.length > 0 && wanted.every((word) => words(`${label} settings`).some((each) => each.startsWith(word)))).map(({ pane, label }) => ({
+      ...panes(model).filter(({ label }) => wanted.length > 0 && wanted.every((word) => words(`${label} settings`).some((each) => each.startsWith(word)))).map(({ pane, label }) => ({
         key: `s-pane-${pane}`,
         group: "Settings",
         title: `${label} settings`,
         run: () => model.present({ kind: "settings", pane }),
       })),
-      ...matchingSettings(query, model.connectors).map((entry) => ({
+      ...matchingSettings(query, model).map((entry) => ({
         key: `s-${entry.id}`,
         group: "Settings",
         title: entry.title,

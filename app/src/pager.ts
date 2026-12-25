@@ -177,7 +177,7 @@ useModel.subscribe((state, before) => {
 /** The page `step` places from the model's: a project, or the "+" page past the last one. */
 function adjacent(step: 1 | -1, allowsNew: boolean): string | null {
   const state = useModel.getState();
-  const pages = [...state.projects.map((project) => project.id), ...(allowsNew || state.projectDraft ? [DRAFT_ID] : [])];
+  const pages = [...state.projects.map((project) => project.id), ...((allowsNew && state.may("arrangeProjects")) || state.projectDraft ? [DRAFT_ID] : [])];
   const page = pageOf(state);
   // Home is before the first project, and nothing is before that.
   return pages[(page && page !== HOME_ID ? pages.indexOf(page) : -1) + step] ?? null;

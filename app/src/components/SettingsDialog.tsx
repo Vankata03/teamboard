@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard";
 import { CommandStatus } from "../backend/types";
-import { commandLine, useModel } from "../model";
+import { desktop, useModel } from "../model";
 import { ACCENTS, Appearance, CommitDestination, ThemeTint } from "../settings";
+import { AccountPane, WorkspacePane } from "./AccountPanes";
 import { AppIconPane } from "./AppIconPane";
 import { SurfaceStyleRow } from "./SurfaceStyleRow";
-import { lastPane, matchingSettings, PANES, paneLabel, rememberPane, settingById, SettingEntry, SettingsPane } from "../settingsCatalog";
+import { lastPane, matchingSettings, panes, paneLabel, rememberPane, settingById, SettingEntry, SettingsPane } from "../settingsCatalog";
 import { DisplayChoices } from "./BoardControls";
 import { summary } from "./connectorText";
 import { Modal } from "./Dialogs";
@@ -38,16 +40,16 @@ function AgentsPane() {
     setBusy(false);
   };
   useEffect(() => {
-    void attempt(async () => setStatus(await commandLine.status()));
+    void attempt(async () => setStatus(await desktop!.commandLine.status()));
   }, []);
   const install = (on: boolean) =>
     attempt(async () => {
-      await commandLine.setInstalled(on);
-      setStatus(await commandLine.status());
+      await desktop!.commandLine.setInstalled(on);
+      setStatus(await desktop!.commandLine.status());
     });
   const copy = (name: string, text: string) =>
     attempt(async () => {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopied(name);
     });
 
@@ -112,16 +114,18 @@ function GeneralPane() {
           </select>
         </label>
       </SettingRow>
-      <SettingRow id="commitDestination">
-        <label className="field">
-          <span>Open commits in</span>
-          <select value={settings.commitDestination} onChange={(event) => setSettings({ ...settings, commitDestination: event.target.value as CommitDestination })}>
-            <option value="openboard">OpenBoard</option>
-            <option value="github">GitHub</option>
-            {IS_MAC && <option value="gitnav">GitNav</option>}
-          </select>
-        </label>
-      </SettingRow>
+      {desktop && (
+        <SettingRow id="commitDestination">
+          <label className="field">
+            <span>Open commits in</span>
+            <select value={settings.commitDestination} onChange={(event) => setSettings({ ...settings, commitDestination: event.target.value as CommitDestination })}>
+              <option value="openboard">OpenBoard</option>
+              <option value="github">GitHub</option>
+              {IS_MAC && <option value="gitnav">GitNav</option>}
+            </select>
+          </label>
+        </SettingRow>
+      )}
       <SettingRow id="showCommitDate">
         <label className="choice">
           <input type="checkbox" checked={settings.showCommitDate} onChange={() => setSettings({ ...settings, showCommitDate: !settings.showCommitDate })} />
@@ -190,9 +194,9 @@ function AppearancePane() {
   );
 }
 
-/** The open workspace's data file, backups, export and import. */
-function DataPane() {
-  const { settings, setSettings, workspaces, exportData, importData, backupNow, lastBackup, showDataFile, showBackups } = useModel();
+/** The data file and its backups, on this computer. */
+function DataFileSettings() {
+  const { settings, setSettings, workspaces, backupNow, lastBackup, showDataFile, showBackups } = useModel();
   const workspace = workspaces?.workspaces.find((w) => w.id === workspaces.current);
   return (
     <>
@@ -231,6 +235,16 @@ function DataPane() {
           </button>
         </div>
       </SettingRow>
+    </>
+  );
+}
+
+/** The open workspace's data file, backups, export and import. */
+function DataPane() {
+  const { exportData, importData } = useModel();
+  return (
+    <>
+      {desktop && <DataFileSettings />}
       <SettingRow id="transfer">
         <h4>Import and export</h4>
         <div className="preset-row">
@@ -268,18 +282,20 @@ function ConnectorsPane() {
 }
 
 /**
- * App settings, kept on this computer, and the open workspace's data: panes on the left under a
+ * App settings, kept on this computer, the open workspace's data, and on a team server the account: panes on the left under a
  * search field (Ctrl+F, ⌘F), the chosen pane on the right. Typing lists the matching settings by
  * pane; picking one, or Enter for the first, opens its pane and points out its row. Ctrl+K hands
  * over a setting (`reveal`) or a pane the same way. Escape clears a search first, then closes.
  */
 export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; reveal?: string }) {
-  const { connectors, present } = useModel();
-  const [pane, setPane] = useState<SettingsPane>(() => (reveal && settingById(reveal)?.pane) || asked || lastPane());
+  const model = useModel();
+  const { present } = model;
+  const available = panes(model);
+  const [pane, setPane] = useState<SettingsPane>(() => (reveal && settingById(reveal)?.pane) || asked || lastPane(model));
   const [query, setQuery] = useState("");
   const [revealed, setRevealed] = useState(reveal ? { id: reveal, at: 0 } : null);
   const search = useRef<HTMLInputElement>(null);
-  const results = matchingSettings(query, connectors);
+  const results = matchingSettings(query, model);
 
   useEffect(() => rememberPane(pane), [pane]);
   useEffect(() => {
@@ -326,12 +342,12 @@ export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; r
           />
           <div className="settings-pane-list">
             {!query.trim()
-              ? PANES.map((each) => (
+              ? available.map((each) => (
                   <button key={each.pane} className={`sidebar-row${pane === each.pane ? " current" : ""}`} aria-current={pane === each.pane ? "page" : undefined} onClick={() => show(each.pane)}>
                     {each.label}
                   </button>
                 ))
-              : PANES.filter((each) => results.some((entry) => entry.pane === each.pane)).map((each) => (
+              : available.filter((each) => results.some((entry) => entry.pane === each.pane)).map((each) => (
                   <section key={each.pane} aria-label={each.label}>
                     <div className="palette-group">{each.label}</div>
                     {results
@@ -350,6 +366,8 @@ export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; r
         <section className="settings-pane" aria-label={paneLabel(pane)}>
           <h3>{paneLabel(pane)}</h3>
           <RevealedSetting.Provider value={revealed}>
+            {pane === "account" && <AccountPane />}
+            {pane === "workspace" && <WorkspacePane />}
             {pane === "general" && <GeneralPane />}
             {pane === "appearance" && <AppearancePane />}
             {pane === "icon" && <AppIconPane />}

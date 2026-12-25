@@ -7,6 +7,7 @@ export function ArchivedView({ project }: { project: Project }) {
   const restoreTask = useModel((state) => state.restoreTask);
   const setView = useModel((state) => state.setView);
   const deleteTask = useModel((state) => state.deleteTask);
+  const may = useModel((state) => state.may("edit", project.id));
   return (
     <div className="list">
       <div className="list-header">
@@ -22,12 +23,16 @@ export function ArchivedView({ project }: { project: Project }) {
             {project.key}-{task.number}
           </span>
           <span className="list-title">{task.title}</span>
-          <button className="button small" onClick={() => restoreTask(task.id)}>
-            Restore
-          </button>
-          <button className="button small destructive" onClick={() => deleteTask(task)}>
-            Delete…
-          </button>
+          {may && (
+            <>
+              <button className="button small" onClick={() => restoreTask(task.id)}>
+                Restore
+              </button>
+              <button className="button small destructive" onClick={() => deleteTask(task)}>
+                Delete…
+              </button>
+            </>
+          )}
         </div>
       ))}
       {archived.length === 0 && <div className="empty">Nothing archived in {project.name}.</div>}

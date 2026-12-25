@@ -7,6 +7,7 @@ import { Popover } from "./Popover";
 /** The work item's labels as chips, and "+" to add, remove or create one. */
 export function LabelEditor({ task }: { task: Task }) {
   const labels = useModel((state) => state.labels);
+  const may = useModel((state) => state.may("edit", task.project_id));
   const own = labels.filter((label) => task.label_ids.includes(label.id));
   return (
     <div className="label-picker label-editor">
@@ -16,9 +17,11 @@ export function LabelEditor({ task }: { task: Task }) {
         </span>
       ))}
       {own.length === 0 && <span className="label-none">None</span>}
-      <Popover label="+" title="Add or remove labels" name="Add or remove labels" fromLeft>
-        <LabelChoices task={task} />
-      </Popover>
+      {may && (
+        <Popover label="+" title="Add or remove labels" name="Add or remove labels" fromLeft>
+          <LabelChoices task={task} />
+        </Popover>
+      )}
     </div>
   );
 }

@@ -65,6 +65,7 @@ function stepRow(row: HTMLElement, by: -1 | 1) {
 export function ListView({ project, lanes, tasks, labels, modules, display, selectedId, onSelect, onMenu }: ListProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const createTask = useModel((state) => state.createTask);
+  const may = useModel((state) => state.may("edit", project.id));
   const awaitSecondClick = useTitleDoubleClick(setRenaming);
   return (
     <div className={`list density-${display.density}`}>
@@ -76,9 +77,11 @@ export function ListView({ project, lanes, tasks, labels, modules, display, sele
               <span className={`state state-${lane.status}`} />
               {lane.name}
               <span className="lane-count">{rows.length}</span>
-              <button className="button icon small" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={() => createTask(lane.id)}>
-                +
-              </button>
+              {may && (
+                <button className="button icon small" aria-label={`New work item in ${lane.name}`} title={`New work item in ${lane.name}`} onClick={() => createTask(lane.id)}>
+                  +
+                </button>
+              )}
             </header>
             {rows.map((task) => (
               // Not a <button>: the title field inside it needs its own spaces and clicks.
@@ -109,7 +112,7 @@ export function ListView({ project, lanes, tasks, labels, modules, display, sele
                 {renaming === task.id ? (
                   <TitleField task={task} onClose={() => setRenaming(null)} />
                 ) : (
-                  <span className="list-title" onClick={(event) => awaitSecondClick(task.id, event)}>
+                  <span className="list-title" onClick={(event) => may && awaitSecondClick(task.id, event)}>
                     {task.title}
                   </span>
                 )}

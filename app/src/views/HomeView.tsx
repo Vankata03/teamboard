@@ -4,7 +4,7 @@ import { useModel } from "../model";
 
 /** Every project at a glance: what's overdue, due this week, and in progress, and each project's progress. */
 export function HomeView() {
-  const { everything, projects, openProject, newProject, present } = useModel();
+  const { everything, projects, openProject, newProject, present, may } = useModel();
   const open = everything.filter((task) => task.status !== "done");
   const byDue = (a: { due_date: string | null }, b: { due_date: string | null }) => (a.due_date ?? "").localeCompare(b.due_date ?? "");
   const overdue = open.filter((task) => task.due_date && task.due_date < today()).sort(byDue);
@@ -17,10 +17,16 @@ export function HomeView() {
     return (
       <div className="home empty-home">
         <h1>No projects yet</h1>
-        <p>Create a project to start planning, or import data from Settings.</p>
-        <button className="button prominent" onClick={newProject}>
-          New project
-        </button>
+        {may("arrangeProjects") ? (
+          <>
+            <p>Create a project to start planning{may("transferAll") && ", or import data from Settings"}.</p>
+            <button className="button prominent" onClick={newProject}>
+              New project
+            </button>
+          </>
+        ) : (
+          <p>Projects you can see show here once somebody adds them.</p>
+        )}
       </div>
     );
   }

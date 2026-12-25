@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { ConnectorInfo, ConnectorProject } from "../backend/types";
-import { connectors as hub, useModel } from "../model";
+import { desktop, useModel } from "../model";
 import { ConnectorFieldRow, SavedCheckbox } from "./ConnectorFields";
 import { summary } from "./connectorText";
+
+/** Only the desktop app runs connectors, and only there does this show. */
+const hub = () => desktop!.connectors;
 
 /**
  * Project settings › Connectors: each connector that works per project, with a switch and its
@@ -30,7 +33,7 @@ function ProjectConnector({ connector, projectId }: { connector: ConnectorInfo; 
   // `connector` is a new object after every change, this project's settings included.
   useEffect(() => {
     let current = true;
-    hub.project(connector.id, projectId).then((found) => current && setChosen(found), (failure) => current && setError(String(failure.message ?? failure)));
+    hub().project(connector.id, projectId).then((found) => current && setChosen(found), (failure) => current && setError(String(failure.message ?? failure)));
     return () => {
       current = false;
     };
@@ -39,9 +42,9 @@ function ProjectConnector({ connector, projectId }: { connector: ConnectorInfo; 
 
   const turn = async (on: boolean) => {
     setError("");
-    await hub.setEnabled(connector.id, on, projectId).catch((failure) => setError(String(failure.message ?? failure)));
+    await hub().setEnabled(connector.id, on, projectId).catch((failure) => setError(String(failure.message ?? failure)));
     await loadConnectors();
-    await hub.project(connector.id, projectId).then(setChosen, () => undefined);
+    await hub().project(connector.id, projectId).then(setChosen, () => undefined);
   };
   return (
     <li className="connector" aria-label={connector.name}>

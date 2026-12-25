@@ -3,7 +3,7 @@ import { IS_MAC, MOD } from "../platform";
 import { useModel } from "../model";
 import { Modal } from "./Dialogs";
 
-/** Every keyboard shortcut, in one table (Ctrl+/ or ⌘/): the menu bar's, then the editor's and Esc. */
+/** Every keyboard shortcut, in one table (Ctrl+/ or ⌘/): the commands', then the editor's and Esc. */
 export function ShortcutsDialog() {
   const present = useModel((state) => state.present);
   const state = useModel();
@@ -17,8 +17,11 @@ export function ShortcutsDialog() {
   const rows: [string, string][] = [];
   for (const command of COMMANDS) {
     const keys = commandShortcut(command.id);
-    if (command.id === "go-project-1") rows.push(ranged("go-project-", "Open the first to ninth project")!);
-    else if (command.id === "swimlanes-none") {
+    if (command.may && !state.may(command.may)) continue;
+    if (command.id === "go-project-1") {
+      const row = ranged("go-project-", "Open the first to ninth project");
+      if (row) rows.push(row);
+    } else if (command.id === "swimlanes-none") {
       const row = ranged("swimlanes-", "Swimlanes: none, module, priority, label");
       if (row) rows.push(row);
     } else if (keys && !command.id.startsWith("go-project-") && !command.id.startsWith("swimlanes-")) {

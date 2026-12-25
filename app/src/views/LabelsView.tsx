@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Label } from "../backend/types";
 import { useModel } from "../model";
 
@@ -6,7 +6,7 @@ export const LABEL_COLORS = ["red", "orange", "yellow", "green", "mint", "teal",
 
 /** The project's labels: add, rename, recolor and delete them, and see how many items have each. */
 export function LabelsView() {
-  const { labels, tasks, createLabel, setFilters, setView } = useModel();
+  const { labels, tasks, createLabel, setFilters, setView, may } = useModel();
   const [name, setName] = useState("");
   const [color, setColor] = useState(LABEL_COLORS[labels.length % LABEL_COLORS.length]);
   const add = async () => {
@@ -17,19 +17,21 @@ export function LabelsView() {
   };
   return (
     <div className="manage-page">
-      <form
-        className="add-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          add();
-        }}
-      >
-        <ColorPicker value={color} onChange={setColor} />
-        <input aria-label="New label name" placeholder="New label" value={name} onChange={(event) => setName(event.target.value)} />
-        <button className="button" disabled={!name.trim()}>
-          Add label
-        </button>
-      </form>
+      {may("edit") && (
+        <form
+          className="add-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            add();
+          }}
+        >
+          <ColorPicker value={color} onChange={setColor} />
+          <input aria-label="New label name" placeholder="New label" value={name} onChange={(event) => setName(event.target.value)} />
+          <button className="button" disabled={!name.trim()}>
+            Add label
+          </button>
+        </form>
+      )}
       <ul className="manage-list">
         {labels.map((label) => (
           <LabelRow
@@ -49,25 +51,30 @@ export function LabelsView() {
 }
 
 function LabelRow({ label, count, onShow }: { label: Label; count: number; onShow(): void }) {
-  const { updateLabel, deleteLabel } = useModel();
+  const { updateLabel, deleteLabel, may } = useModel();
+  const edit = may("edit");
   const [name, setName] = useState(label.name);
+  // Renamed elsewhere: the field follows, or leaving it would save the old name back.
+  useEffect(() => setName(label.name), [label.name]);
   const rename = () => {
     if (name.trim() && name.trim() !== label.name) updateLabel({ ...label, name: name.trim() });
     else setName(label.name);
   };
   return (
     <li className="manage-row">
-      <ColorPicker value={label.color} onChange={(color) => updateLabel({ ...label, color })} />
-      <input aria-label={`${label.name} name`} value={name} onChange={(event) => setName(event.target.value)} onBlur={rename} onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()} />
+      {edit ? <ColorPicker value={label.color} onChange={(color) => updateLabel({ ...label, color })} /> : <span className={`swatch color-${label.color}`} />}
+      <input readOnly={!edit} aria-label={`${label.name} name`} value={name} onChange={(event) => setName(event.target.value)} onBlur={rename} onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()} />
       <span className="manage-count">
         {count} item{count === 1 ? "" : "s"}
       </span>
       <button className="button small" onClick={onShow}>
         View on board
       </button>
-      <button className="button small destructive" onClick={() => deleteLabel(label)}>
-        Delete
-      </button>
+      {edit && (
+        <button className="button small destructive" onClick={() => deleteLabel(label)}>
+          Delete
+        </button>
+      )}
     </li>
   );
 }

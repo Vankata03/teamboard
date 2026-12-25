@@ -3,7 +3,7 @@ import { Priority, Task, TaskKind } from "../backend/types";
 import { addDays } from "../dates";
 import { today } from "../display";
 import { MarkdownEditor } from "../editor/MarkdownEditor";
-import { TaskDraft, useModel } from "../model";
+import { desktop, TaskDraft, useModel } from "../model";
 import { Modal } from "./Dialogs";
 import { DueDatePicker } from "./DueDatePicker";
 
@@ -48,6 +48,8 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
     dueDate: null,
     commitId: null,
   });
+  /** The item as the sheet opened: only what was changed here is saved. */
+  const [opened] = useState(task);
   const [draft, setDraft] = useState<TaskDraft>(() => (task ? editing(task) : blank()));
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,7 +61,7 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
     if (!draft.title.trim() || busy) return;
     setBusy(true);
     const clean = { ...draft, title: draft.title.trim(), commitId: draft.commitId?.trim() || null };
-    const created = task ? await saveTaskFrom(task.id, clean) : await createTaskFrom(clean);
+    const created = opened ? await saveTaskFrom(opened, clean) : await createTaskFrom(clean);
     setBusy(false);
     if (!created) return;
     if (more && !task) {
@@ -128,15 +130,18 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
           <span>Due</span>
           <DueDatePicker value={draft.dueDate} onChange={(dueDate) => change({ dueDate })} />
         </div>
-        <label className="field">
-          <span>Commit</span>
-          <input
-            className="mono"
-            placeholder="Hash or prefix"
-            value={draft.commitId ?? ""}
-            onChange={(event) => change({ commitId: event.target.value || null })}
-          />
-        </label>
+        {/* A hash is looked up in the repository on this computer. */}
+        {desktop && (
+          <label className="field">
+            <span>Commit</span>
+            <input
+              className="mono"
+              placeholder="Hash or prefix"
+              value={draft.commitId ?? ""}
+              onChange={(event) => change({ commitId: event.target.value || null })}
+            />
+          </label>
+        )}
         <div className="field">
           <span>Due presets</span>
           <div className="preset-row">
@@ -170,7 +175,11 @@ export function NewTaskSheet({ laneId, task }: { laneId?: string; task?: Task })
           })}
         </div>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="dialog-buttons">
         {!task && (
           <label className="choice create-more">

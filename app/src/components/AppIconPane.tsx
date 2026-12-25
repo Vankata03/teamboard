@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { APP_ICON_STYLES, AppIconLook, appIconId, appIconImage, DEFAULT_APP_ICON } from "../icons/appIcons";
-import { appIcons } from "../model";
+import { desktop } from "../model";
 import { IS_MAC } from "../platform";
 import { SettingRow } from "./SettingRow";
 
@@ -16,7 +16,7 @@ export function AppIconPane() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    appIcons.current().then(
+    desktop!.appIcons.current().then(
       (id) => {
         setCurrent(id);
         if (id.endsWith("-dark")) setLook("dark");
@@ -28,7 +28,7 @@ export function AppIconPane() {
   const pick = async (id: string) => {
     setError("");
     try {
-      await appIcons.set(id);
+      await desktop!.appIcons.set(id);
       setCurrent(id);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
