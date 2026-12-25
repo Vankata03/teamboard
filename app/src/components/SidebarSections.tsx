@@ -1,6 +1,19 @@
+import { Project } from "../backend/types";
 import { NO_FILTERS } from "../display";
 import { useModel } from "../model";
+import { PageData } from "../pager";
 import { Menu } from "./Menu";
+import { Reorder, useReorderItem } from "./Reorder";
+
+/** A pinned item's row: drag it into order, or use its ⋯ menu. */
+function PinRow({ id, children }: { id: string; children: React.ReactNode }) {
+  const item = useReorderItem(id);
+  return (
+    <div ref={item.ref} style={item.style} className={`sidebar-row pin-row${item.dragging ? " dragging" : ""}`} {...item.handle}>
+      {children}
+    </div>
+  );
+}
 
 /** A titled sidebar section that folds; which ones are folded is kept between launches. */
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
@@ -17,11 +30,9 @@ function Section({ id, title, children }: { id: string; title: string; children:
   );
 }
 
-/** The open project's pinned items, modules, and labels, under the project list. */
-export function SidebarSections() {
-  const { projects, projectId, pins, tasks, modules, labels, filters, view, openTask, setFilters, setView, movePin, unpinItem } = useModel();
-  const project = projects.find((p) => p.id === projectId);
-  if (!project) return null;
+/** A project's page in the sidebar: its pinned items, modules, and labels, under the project list. */
+export function SidebarSections({ project, pins, tasks, modules, labels }: { project: Project } & PageData) {
+  const { filters, view, openTask, setFilters, setView, movePin, movePinTo, unpinItem } = useModel();
   const showBoard = (next: typeof filters) => {
     setFilters(next);
     if (view !== "board") setView("board");
@@ -31,13 +42,15 @@ export function SidebarSections() {
     <>
       {visible.length > 0 && (
         <Section id="pinned" title="Pinned">
+          <Reorder ids={visible.map((pin) => pin.id)} onMove={(id, over) => movePinTo(id, pins.findIndex((pin) => pin.id === over))}>
+          {/* The place counts hidden pins too, as the store does. */}
           {visible.map((pin, index) => {
             const task = pin.kind === "task" ? tasks.find((each) => each.id === pin.item_id) : undefined;
             const module = pin.kind === "module" ? modules.find((each) => each.id === pin.item_id) : undefined;
             if (!task && !module) return null;
             const title = task ? `${project.key}-${task.number} ${task.title}` : (module?.name ?? "");
             return (
-              <div key={pin.id} className="sidebar-row pin-row">
+              <PinRow key={pin.id} id={pin.id}>
                 <button className="pin-open" title={title} onClick={() => (task ? openTask(task) : showBoard({ ...NO_FILTERS, module: pin.item_id }))}>
                   <span className="sidebar-key">{task ? "●" : "▣"}</span>
                   <span className="pin-title">{task ? task.title : module?.name}</span>
@@ -52,9 +65,10 @@ export function SidebarSections() {
                     { label: "Unpin", run: () => unpinItem(pin.kind, pin.item_id) },
                   ]}
                 />
-              </div>
+              </PinRow>
             );
           })}
+          </Reorder>
         </Section>
       )}
       {modules.length > 0 && (

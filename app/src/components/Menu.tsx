@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useModel } from "../model";
 
 export interface MenuItem {
   label: string;
@@ -25,6 +26,23 @@ function useDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>,
       document.removeEventListener("keydown", dismiss);
     };
   }, [open, root, close]);
+}
+
+/**
+ * One thing open at a time: a menu or popover in the page closes when anything opens over the window
+ * (from the keyboard, the menu bar, or a connector's question), and opening one closes what is open.
+ * One inside a dialog belongs to it and leaves the dialog alone.
+ */
+export function useOnlyOpen(open: boolean, root: React.RefObject<HTMLElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    if (!root.current?.closest("[role=dialog]") && useModel.getState().presentation) useModel.getState().present(null);
+    return useModel.subscribe((state, before) => {
+      if (state.presentation && state.presentation !== before.presentation) close();
+    });
+    // `close` only sets the caller's state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 }
 
 /** The items of a menu; a `null` item draws a separator. */
@@ -59,6 +77,7 @@ export function Menu({ label, title, items }: { label: string; title: string; it
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
+  useOnlyOpen(open, root, () => setOpen(false));
 
   // Opens upward when the window, or the dialog it is in (which scrolls), would cut it off.
   useLayoutEffect(() => {

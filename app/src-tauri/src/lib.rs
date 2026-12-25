@@ -398,6 +398,15 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
         .title("OpenBoard")
         .inner_size(1280.0, 820.0)
         .min_inner_size(800.0, 500.0);
+    // The page draws the title bar on macOS: the window's buttons sit over the sidebar. Windows and
+    // Linux keep the system's, because their menu bar lives in it.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+    }
     if std::env::var("OPENBOARD_TEST_WINDOW").is_ok_and(|value| value == "secondary") {
         // Placed before it's shown: showing a window afterwards would bring it to the front.
         builder = builder.focused(false);

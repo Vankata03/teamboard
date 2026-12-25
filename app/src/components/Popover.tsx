@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useOnlyOpen } from "./Menu";
 
 /** A button that opens a panel of controls; Escape or a click outside closes it. */
 export function Popover({ label, title, active, children }: { label: string; title: string; active?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  useOnlyOpen(open, root, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;

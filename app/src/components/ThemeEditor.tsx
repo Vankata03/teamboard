@@ -1,6 +1,6 @@
 import { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Project, ThemeMode } from "../backend/types";
-import { backend, useModel } from "../model";
+import { backend, DRAFT_ID, useModel } from "../model";
 import { HSB, hexToHsb, hsbToHex, themeColors, useThemePreview } from "../theme";
 
 // The Arc-style theme editor of the Mac app (`ThemeEditor.swift`), in a panel beside the sidebar.
@@ -60,6 +60,12 @@ async function saveTheme(original: Project, edited: Project) {
     useThemePreview.setState({ project: null });
     return;
   }
+  if (edited.id === DRAFT_ID) {
+    // Nothing in the store yet: the New Project form keeps the theme until Create.
+    useModel.getState().editProjectDraft({ theme_colors: edited.theme_colors, theme_mode: edited.theme_mode, theme_intensity: edited.theme_intensity, theme_grain: edited.theme_grain });
+    useThemePreview.setState({ project: null });
+    return;
+  }
   const latest = useModel.getState().projects.find((each) => each.id === edited.id) ?? original;
   try {
     await backend.updateProject({ ...latest, theme_colors: edited.theme_colors, theme_mode: edited.theme_mode, theme_intensity: edited.theme_intensity, theme_grain: edited.theme_grain });
@@ -70,8 +76,9 @@ async function saveTheme(original: Project, edited: Project) {
   useThemePreview.setState({ project: null });
 }
 
-export function ThemeEditor() {
-  const project = useModel((state) => (state.home ? undefined : state.projects.find((each) => each.id === state.projectId)));
+/** The editor for the open project, or for the New Project form's `draft`. */
+export function ThemeEditor({ draft }: { draft?: boolean }) {
+  const project = useModel((state) => (draft ? state.projectDraft : state.home ? undefined : state.projects.find((each) => each.id === state.projectId)));
   return project ? <ThemeEditorPanel key={project.id} project={project} /> : null;
 }
 

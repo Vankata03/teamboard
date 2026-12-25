@@ -726,6 +726,41 @@ async function shoot(page, name) {
     await row.waitFor({ state: "detached", timeout: 5000 });
   });
 
+  await check("dragging a pin reorders the pins", async () => {
+    // The sample data pins two; a third makes an order worth dragging.
+    await page.locator(".card", { hasText: "OB-9" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin to sidebar" }).click();
+    const pins = page.getByRole("region", { name: "Pinned" }).locator(".pin-row");
+    for (let tries = 0; (await pins.count()) < 3 && tries < 30; tries++) await sleep(100);
+    const drawn = async () => (await pins.locator(".pin-title").allInnerTexts()).map((text) => text.trim());
+    const stored = () => {
+      const { pins, tasks, modules } = ob(store, "export", "--project", "OB");
+      const named = [...tasks, ...modules];
+      return [...pins].sort((a, b) => a.sort_order - b.sort_order).map((pin) => named.find((item) => item.id === pin.item_id)).map((item) => item.title ?? item.name);
+    };
+    const before = await drawn();
+    const from = await pins.nth(0).boundingBox();
+    const to = await pins.nth(2).boundingBox();
+    await page.mouse.move(from.x + 60, from.y + from.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.move(from.x + 60, from.y + from.height / 2 + ((to.y + 4 - from.y) * step) / 12);
+      await sleep(16);
+    }
+    await shoot(page, "pin-drag");
+    await page.mouse.up();
+    const after = [before[1], before[2], before[0]].join();
+    for (let tries = 0; stored().join() !== after && tries < 30; tries++) await sleep(100);
+    expect(stored().join() === after, `stored ${stored()}, before ${before}`);
+    expect((await drawn()).join() === after, `drawn ${await drawn()}`);
+    expect((await page.locator(".panel").count()) === 0, "the drag opened a work item");
+    const readme = pins.filter({ hasText: "Write the README" });
+    await readme.hover();
+    await readme.getByRole("button", { name: /pin actions/ }).click();
+    await page.getByRole("menuitem", { name: "Unpin" }).click();
+    await readme.waitFor({ state: "detached" });
+  });
+
   await check("a sidebar section folds", async () => {
     const modules = page.getByRole("region", { name: "Modules" });
     await modules.getByRole("button", { name: /Modules/ }).click();
@@ -1182,6 +1217,303 @@ async function shoot(page, name) {
     await page.getByRole("heading", { name: "OpenBoard App" }).waitFor();
   });
 
+  // The window, and moving between projects.
+  const heading = (name) => page.getByRole("heading", { name, exact: true }).waitFor();
+  const projectNames = () => ob(store, "projects").map((project) => project.name);
+  /** Waits until `test` holds of what `read` answers. */
+  const eventually = async (what, read, test) => {
+    let seen = await read();
+    for (let tries = 0; !test(seen) && tries < 40; tries++) {
+      await sleep(100);
+      seen = await read();
+    }
+    expect(test(seen), `${what}: ${JSON.stringify(seen)}`);
+  };
+  /** Drags from the middle of one element to a point of another with the web view's mouse. */
+  const dragTo = async (from, to, { x = 0.5, y = 0.5 } = {}) => {
+    const a = await from.boundingBox();
+    const b = await to.boundingBox();
+    const start = { x: a.x + a.width / 2, y: a.y + a.height / 2 };
+    const end = { x: b.x + b.width * x, y: b.y + b.height * y };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.move(start.x + ((end.x - start.x) * step) / 12, start.y + ((end.y - start.y) * step) / 12);
+      await sleep(16);
+    }
+    await page.mouse.up();
+  };
+  const overSidebar = async () => {
+    const box = await page.locator(".sidebar").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  };
+  /** A swipe over the sidebar: `steps` wheel events of `by` pixels, then a pause that lets it go. */
+  const swipe = async (by, steps) => {
+    await overSidebar();
+    for (let step = 0; step < steps; step++) await page.mouse.wheel(by, 0);
+    await sleep(700);
+  };
+  const dots = page.getByRole("group", { name: "Switch project" });
+
+  await check("the dots and Ctrl+P's list switch projects", async () => {
+    const [, second, third] = projectNames();
+    await dots.getByRole("button", { name: second, exact: true }).click();
+    await heading(second);
+    await dots.locator(".project-dot.current").and(page.getByLabel(second, { exact: true })).waitFor();
+    await page.keyboard.press("Control+P");
+    const list = page.getByRole("dialog", { name: "All projects" });
+    await list.waitFor();
+    await sleep(400);
+    await shoot(page, "project-list");
+    await list.getByRole("combobox").fill(third.toLowerCase());
+    expect((await list.getByRole("option").count()) === 1, `${await list.getByRole("option").count()} projects match`);
+    await page.keyboard.press("Enter");
+    await list.waitFor({ state: "detached" });
+    await heading(third);
+    // The button opens and closes it; Escape closes it too.
+    const button = page.getByRole("button", { name: "All projects" });
+    await button.click();
+    await list.waitFor();
+    await button.click();
+    await list.waitFor({ state: "detached" });
+    await button.click();
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "detached" });
+    await page.keyboard.press("Alt+1");
+    await heading(projectNames()[0]);
+  });
+
+  await check("a sideways swipe over the sidebar slides to the next project", async () => {
+    const [first, second] = projectNames();
+    await swipe(10, 3);
+    await heading(first);
+    await swipe(25, 5);
+    await heading(second);
+    await swipe(-25, 5);
+    await heading(first);
+    // Before the first project the page only gives way.
+    await swipe(-40, 6);
+    await heading(first);
+    // Up and down still scrolls.
+    await overSidebar();
+    await page.mouse.wheel(4, 120);
+    await sleep(400);
+    await heading(first);
+    expect((await page.locator(".sidebar-page").count()) === 1, "a page was left beside the open one");
+    expect((await page.locator(".theme-blend").count()) === 0, "a theme layer was left behind");
+  });
+
+  /** Holds a swipe `by` pixels in, the way fingers resting on the trackpad do, while `work` runs. */
+  const holding = async (by, work) => {
+    await page.evaluate((by) => {
+      const send = (deltaX) => document.querySelector(".sidebar").dispatchEvent(new WheelEvent("wheel", { deltaX, bubbles: true, cancelable: true }));
+      for (let step = 0; step < 10; step++) send(by / 10);
+      let way = 1;
+      window.heldSwipe = setInterval(() => send((way = -way)), 30);
+    }, by);
+    await sleep(300);
+    try {
+      await work();
+    } finally {
+      await page.evaluate(() => clearInterval(window.heldSwipe));
+      await sleep(700);
+    }
+  };
+
+  await check("a held swipe shows the next project's page and blends its theme", async () => {
+    const [first, second] = projectNames();
+    await holding(60, async () => {
+      expect((await page.locator(".sidebar-page").count()) === 2, "the next page isn't there");
+      const blend = Number(await page.locator(".window > .theme-blend").evaluate((element) => getComputedStyle(element).opacity));
+      expect(blend > 0.15 && blend < 0.35, `the next theme shows at ${blend}`);
+      await shoot(page, "swipe");
+    });
+    // Let go under a third of the way: it slides back.
+    await heading(first);
+    await holding(200, () => sleep(50));
+    await heading(second);
+    await page.keyboard.press("Alt+1");
+    await heading(first);
+  });
+
+  await check("a swipe past the last project opens the New Project form, and Escape slides back", async () => {
+    const names = projectNames();
+    const last = names[names.length - 1];
+    await page.locator(".sidebar-row", { hasText: last }).click();
+    await heading(last);
+    await sleep(500);
+    await holding(90, async () => {
+      await page.locator(".plus-page").waitFor();
+      await shoot(page, "swipe-new-project");
+    });
+    const form = page.getByRole("form", { name: "New project" });
+    await form.waitFor();
+    await eventually("the name has the focus", () => page.evaluate(() => document.activeElement?.getAttribute("placeholder")), (placeholder) => placeholder === "Project name");
+    await page.keyboard.press("Escape");
+    await form.waitFor({ state: "detached" });
+    await heading(last);
+    expect(projectNames().join() === names.join(), `projects: ${projectNames()}`);
+  });
+
+  await check("the mouse's back and forward buttons over the sidebar step through the projects, unless turned off", async () => {
+    const [first, second] = projectNames();
+    const session = await page.context().newCDPSession(page);
+    const press = async (button, x, y) => {
+      for (const type of ["mousePressed", "mouseReleased"]) await session.send("Input.dispatchMouseEvent", { type, button, x, y, clickCount: 1 });
+      await sleep(500);
+    };
+    const box = await page.locator(".sidebar").boundingBox();
+    const [x, y] = [box.x + 100, box.y + 200];
+    await page.keyboard.press("Alt+1");
+    await heading(first);
+    await press("forward", x, y);
+    await heading(second);
+    await press("back", x, y);
+    await heading(first);
+    await press("back", x, y);
+    await heading(first);
+    // Over the page they do nothing.
+    await press("forward", box.x + box.width + 300, y);
+    await heading(first);
+    const settings = await openSettings("General");
+    const option = settings.getByLabel("Switch projects with a sideways swipe or the mouse's back and forward buttons");
+    await option.uncheck();
+    await page.keyboard.press("Escape");
+    await press("forward", x, y);
+    await swipe(25, 5);
+    await heading(first);
+    await openSettings("General");
+    await option.check();
+    await page.keyboard.press("Escape");
+  });
+
+  await check("without motion, a swipe and a click still switch", async () => {
+    const [first, second] = projectNames();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await swipe(25, 5);
+    await heading(second);
+    await page.keyboard.press("Alt+1");
+    await heading(first);
+    expect((await page.locator(".sidebar-page").count()) === 1, "a slide played");
+    await page.emulateMedia({ reducedMotion: null });
+  });
+
+  await check("dragging a dot reorders the projects", async () => {
+    const before = projectNames();
+    await dragTo(dots.getByRole("button", { name: before[0], exact: true }), dots.getByRole("button", { name: before[2], exact: true }), { x: 0.7 });
+    const after = [before[1], before[2], before[0], ...before.slice(3)];
+    await eventually("order in the store", projectNames, (names) => names.join() === after.join());
+    const rows = await page.locator(".sidebar-projects .sidebar-row").allInnerTexts();
+    expect(after.every((name, index) => rows[index].includes(name)), `sidebar: ${rows}`);
+    // The click that ends the drag opens nothing.
+    await heading(before[0]);
+    await dragTo(dots.getByRole("button", { name: before[0], exact: true }), dots.getByRole("button", { name: before[1], exact: true }), { x: 0.3 });
+    await eventually("order after dragging back", projectNames, (names) => names.join() === before.join());
+  });
+
+  await check("the hidden sidebar peeks in from the left edge", async () => {
+    const sidebar = page.locator(".sidebar");
+    await page.mouse.move(700, 400);
+    await page.keyboard.press("Control+S");
+    await sidebar.waitFor({ state: "hidden" });
+    await page.mouse.move(2, 400);
+    await sidebar.waitFor();
+    await sleep(300);
+    await shoot(page, "sidebar-peek");
+    // A menu opened from it keeps it, and a short way off the sidebar doesn't close it.
+    await page.locator(".sidebar-projects .sidebar-row").first().click({ button: "right" });
+    await page.mouse.move(700, 400);
+    await sleep(700);
+    expect(await sidebar.isVisible(), "it closed under its own menu");
+    await page.keyboard.press("Escape");
+    await sidebar.waitFor({ state: "hidden", timeout: 2000 });
+    await page.mouse.move(2, 400);
+    await sidebar.waitFor();
+    await page.mouse.move(400, 400);
+    await sleep(100);
+    await page.mouse.move(100, 400);
+    await sleep(600);
+    expect(await sidebar.isVisible(), "it closed within the grace period");
+    await page.mouse.move(700, 400);
+    await sidebar.waitFor({ state: "hidden", timeout: 2000 });
+    const settings = await openSettings("General");
+    await settings.getByLabel("Show the hidden sidebar when pointing at the left edge").uncheck();
+    await page.keyboard.press("Escape");
+    await page.mouse.move(2, 300);
+    await sleep(400);
+    expect(await sidebar.isHidden(), "it peeks with the setting off");
+    await openSettings("General");
+    await settings.getByLabel("Show the hidden sidebar when pointing at the left edge").check();
+    await page.keyboard.press("Escape");
+    await page.mouse.move(700, 400);
+    await page.keyboard.press("Control+S");
+    await sidebar.waitFor();
+  });
+
+  await check("the page frame's width, corners and full screen, and Ctrl+Alt+F", async () => {
+    const frame = () =>
+      page.locator(".page").evaluate((element) => {
+        const style = getComputedStyle(element);
+        return `${style.marginTop} ${style.borderTopLeftRadius}`;
+      });
+    expect((await frame()) === "8px 12px", `at first: ${await frame()}`);
+    const settings = await openSettings("Appearance");
+    await settings.getByLabel("Frame width").fill("14");
+    await settings.getByLabel("Page corners").fill("3");
+    expect((await frame()) === "14px 3px", `after the sliders: ${await frame()}`);
+    await settings.getByLabel("In full screen").scrollIntoViewIfNeeded();
+    await shoot(page, "settings-page-frame");
+    await settings.getByLabel("In full screen").selectOption("hide");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("F11");
+    await eventually("full screen without the frame", frame, (now) => now === "0px 0px");
+    await page.keyboard.press("F11");
+    await eventually("the frame after full screen", frame, (now) => now === "14px 3px");
+    await page.keyboard.press("Control+Alt+F");
+    await eventually("the frame turned off", frame, (now) => now === "0px 0px");
+    await shoot(page, "frameless");
+    await page.keyboard.press("Control+Alt+F");
+    await openSettings("Appearance");
+    await settings.getByLabel("Frame width").fill("8");
+    await settings.getByLabel("Page corners").fill("12");
+    await settings.getByLabel("In full screen").selectOption("keep");
+    await page.keyboard.press("Escape");
+  });
+
+  await check("one thing is open at a time, the work item sheet and the page's menus included", async () => {
+    const open = () => page.evaluate(() => [...document.querySelectorAll("[role=dialog], [role=menu]")].map((element) => element.getAttribute("aria-label") ?? "a menu").join());
+    const only = (name) => eventually(`open is only ${name}`, open, (now) => now === name);
+    await page.keyboard.press("Control+N");
+    await only("New work item");
+    await page.keyboard.press("Control+K");
+    await only("Search");
+    await page.keyboard.press("Control+N");
+    await only("New work item");
+    await page.keyboard.press("Control+Alt+P");
+    await only("Projects");
+    await page.keyboard.press("Control+P");
+    await only("All projects");
+    await page.keyboard.press("Escape");
+    // A menu or popover in the page gives way too, and closes what was open when it opens.
+    const label = async (name) => {
+      await page.getByRole("button", { name, exact: true }).click();
+      return open();
+    };
+    expect((await label("Project actions")) !== "", "the project menu didn't open");
+    await page.keyboard.press("Control+K");
+    await only("Search");
+    await page.keyboard.press("Escape");
+    expect((await label("Display")) !== "", "the Display menu didn't open");
+    await page.keyboard.press("Control+N");
+    await only("New work item");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+P");
+    await page.getByRole("button", { name: "Display", exact: true }).press("Enter");
+    await eventually("the list closed for the Display menu", open, (now) => now !== "" && !now.includes("All projects"));
+    await page.keyboard.press("Escape");
+    await only("");
+  });
+
   await check("Ctrl+/ lists the keyboard shortcuts", async () => {
     await page.keyboard.press("Control+/");
     await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
@@ -1265,22 +1597,42 @@ async function shoot(page, name) {
 
   await check("new project from the sidebar", async () => {
     await page.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByLabel("Name", { exact: true }).fill("OpenBoard Again");
+    const form = page.getByRole("form", { name: "New project" });
+    await form.getByLabel("Name", { exact: true }).fill("OpenBoard Again");
     // The suggestion is the store's: OB is taken, so another free key.
     const suggested = ob(store, "projects").some((p) => p.key === "OB");
-    await dialog.locator(".key-hint", { hasText: /Work items show as [A-Z0-9]+-1\./ }).waitFor();
-    const hint = await dialog.locator(".key-hint").innerText();
+    await form.locator(".key-hint", { hasText: /Work items show as [A-Z0-9]+-1\./ }).waitFor();
+    const hint = await form.locator(".key-hint").innerText();
     expect(suggested && !hint.includes(" OB-1"), `hint: ${hint}`);
-    await dialog.getByLabel("Name", { exact: true }).fill("E2E Project");
-    await dialog.getByLabel("Key").fill("ep");
-    await dialog.locator(".key-hint", { hasText: "Work items show as EP-1." }).waitFor();
+    await form.getByLabel("Name", { exact: true }).fill("E2E Project");
+    // A key that is taken is refused, and the form keeps what was typed.
+    await form.getByLabel("Key").fill("ob");
+    await form.getByRole("button", { name: "Create project" }).click();
+    await form.getByRole("alert").getByText("Another project already uses the key OB.").waitFor();
+    await form.getByLabel("Key").fill("ep");
+    await form.locator(".key-hint", { hasText: "Work items show as EP-1." }).waitFor();
+    await form.getByRole("button", { name: "Choose an icon…" }).click();
+    const icons = page.getByRole("dialog", { name: "Icon of E2E Project" });
+    await icons.getByRole("tab", { name: "Emoji" }).click();
+    await icons.getByLabel("Search icons").fill("rainbow");
+    await icons.getByRole("radio", { name: "rainbow", exact: true }).click();
+    await form.getByRole("button", { name: "Choose a theme…" }).click();
+    const editor = page.getByRole("dialog", { name: "Project theme" });
+    await editor.getByRole("button", { name: "#12A594" }).click();
+    await editor.getByRole("radio", { name: "Dark sidebar" }).click();
+    await page.locator(".sidebar.scheme-dark").waitFor({ timeout: 2000 });
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    await sleep(300);
     await shoot(page, "new-project");
-    await dialog.getByRole("button", { name: "Create project" }).click();
+    await form.getByRole("button", { name: "Create project" }).click();
     await page.locator(".sidebar-row", { hasText: "E2E Project" }).waitFor();
     await page.getByRole("heading", { name: "E2E Project" }).waitFor();
     const made = ob(store, "projects").find((project) => project.name === "E2E Project");
     expect(made?.key === "EP", `in the store: ${JSON.stringify(made?.key)}`);
+    const themed = ob(store, "export", "--project", "EP").projects[0];
+    expect(themed.icon === "🌈" && themed.theme_colors.join() === "#12A594" && themed.theme_mode === "dark", `icon ${themed.icon}, theme ${themed.theme_colors} ${themed.theme_mode}`);
+    await form.waitFor({ state: "detached" });
   });
 
   await check("lane menu: add, rename and delete a lane", async () => {
@@ -1364,7 +1716,7 @@ async function shoot(page, name) {
 
   await check("Manage projects reorders with up and down, and the sidebar follows", async () => {
     const names = () => ob(store, "projects").map((p) => p.name);
-    const sidebar = () => page.locator(".sidebar > .sidebar-row:not(:first-of-type)").allInnerTexts();
+    const sidebar = () => page.locator(".sidebar-projects .sidebar-row").allInnerTexts();
     const before = names();
     const at = before.indexOf("E2E Project");
     expect(at > 0, `E2E Project is at ${at} in ${before}`);
@@ -1381,6 +1733,16 @@ async function shoot(page, name) {
     await page.getByRole("dialog").getByRole("button", { name: "Move E2E Project down" }).click();
     for (let tries = 0; names().indexOf("E2E Project") !== at && tries < 30; tries++) await sleep(100);
     expect(names().join() === before.join(), `after down: ${names()}`);
+    // Dragged onto the first row, then put back with the buttons.
+    const row = (name) => page.getByRole("dialog").locator(".manage-row", { hasText: name });
+    await dragTo(row("E2E Project").locator(".manage-name"), row(before[0]), { y: 0.3 });
+    await eventually("order after the drag", names, (now) => now[0] === "E2E Project");
+    // A drag swallows the click right after it.
+    await sleep(300);
+    for (let place = 1; place <= at; place++) {
+      await page.getByRole("dialog").getByRole("button", { name: "Move E2E Project down" }).click();
+      await eventually("one down", names, (now) => now.indexOf("E2E Project") === place);
+    }
     await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   });
 

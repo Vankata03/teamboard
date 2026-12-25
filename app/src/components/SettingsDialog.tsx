@@ -10,6 +10,7 @@ import { summary } from "./connectorText";
 import { Modal } from "./Dialogs";
 import { IS_MAC, isMod } from "../platform";
 import { RevealedSetting, SettingRow } from "./SettingRow";
+import { PageFrameSettings, SidebarSettings } from "./WindowSettings";
 
 const FILE_MANAGER = IS_MAC ? "Finder" : navigator.userAgent.includes("Windows") ? "File Explorer" : "the file manager";
 
@@ -133,6 +134,7 @@ function GeneralPane() {
           Ask before deleting a work item
         </label>
       </SettingRow>
+      <SidebarSettings />
     </>
   );
 }
@@ -183,6 +185,7 @@ function AppearancePane() {
         </label>
       </SettingRow>
       <SurfaceStyleRow id="interfaceStyle" title="Interface style" hint="Glass buttons, menus and panels let the project's theme show through." />
+      <PageFrameSettings />
     </>
   );
 }

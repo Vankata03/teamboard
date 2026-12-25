@@ -62,6 +62,9 @@ export interface Project {
   [field: string]: unknown;
 }
 
+/** What a new project starts with; an empty key is made from the name. */
+export type NewProject = Pick<Project, "name" | "key" | "icon" | "color"> & Required<Pick<Project, "theme_colors" | "theme_mode" | "theme_intensity" | "theme_grain">>;
+
 /** A project theme's sidebar: follow the system, or always light or dark. */
 export type ThemeMode = "auto" | "light" | "dark";
 
