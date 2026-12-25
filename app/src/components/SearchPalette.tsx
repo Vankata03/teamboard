@@ -60,6 +60,8 @@ export function SearchPalette() {
       { key: "c-board", group: "Commands", title: "Show board", run: () => (close(), model.setDisplay({ ...model.display, layout: "board" }), model.setView("board")) },
       { key: "c-list", group: "Commands", title: "Show list", run: () => (close(), model.setDisplay({ ...model.display, layout: "list" }), model.setView("board")) },
       { key: "c-sidebar", group: "Commands", title: "Hide or show the sidebar", detail: `${MOD}S`, run: () => (close(), model.toggleSidebar()) },
+      { key: "c-page-frame", group: "Commands", title: `${model.settings.pageFrame ? "Hide" : "Show"} page frame`, detail: commandShortcut("page-frame") ?? undefined, run: () => (close(), model.setSettings({ ...model.settings, pageFrame: !model.settings.pageFrame })) },
+      { key: "c-all-projects", group: "Commands", title: "All projects", detail: commandShortcut("all-projects") ?? undefined, run: () => model.toggleProjectList() },
       { key: "c-shortcuts", group: "Commands", title: "Keyboard shortcuts", detail: `${MOD}/`, run: () => model.present({ kind: "shortcuts" }) },
       { key: "c-backup", group: "Commands", title: "Back up now", run: () => (close(), model.backupNow()) },
       { key: "c-archived", group: "Commands", title: "Show archived work items", run: () => (close(), model.setView("archived")) },

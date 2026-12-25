@@ -17,6 +17,11 @@ export const TABS: { view: View; label: string }[] = [
   { view: "labels", label: "Labels" },
 ];
 
+/** The id of the New Project form's draft, which is in no store yet. */
+export const DRAFT_ID = "new-project";
+/** The colors a new project takes in turn. */
+const DRAFT_COLORS = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
+
 /** A one-field question: a name for a new project or lane, a rename. */
 export interface Prompt {
   kind: "prompt";
@@ -56,8 +61,10 @@ export type Presentation =
   | { kind: "addWorkspace" }
   | { kind: "search" }
   | { kind: "projectSettings" }
-  /** The open project's theme editor, beside the sidebar. */
-  | { kind: "themeEditor" }
+  /** The theme editor beside the sidebar, for the open project or the New Project form's draft. */
+  | { kind: "themeEditor"; draft?: boolean }
+  /** All projects in one list to filter, over the sidebar's bottom bar. */
+  | { kind: "projectList" }
   | { kind: "manageProjects" }
   /** A new module (none given) or one to edit. */
   | { kind: "module"; module?: Module }
@@ -83,8 +90,6 @@ export type Presentation =
   | { kind: "message"; title: string; message: string }
   /** The icon picker of a project. */
   | { kind: "projectIcon"; projectId: string }
-  /** The New Project form: name and key. */
-  | { kind: "newProject" }
   /** A project's right-click menu (sidebar row, Home tile). */
   | { kind: "projectMenu"; projectId: string; x: number; y: number }
   | Prompt
@@ -108,6 +113,10 @@ export interface State {
   /** Folded sidebar sections, kept between launches. */
   folded: string[];
   sidebarHidden: boolean;
+  /** The window fills the screen. */
+  fullScreen: boolean;
+  /** What the New Project form in the sidebar holds, under `DRAFT_ID`; its key is empty until typed. */
+  projectDraft: Project | null;
   sidebarWidth: number;
   /** The path of the last backup made in this session. */
   lastBackup: string | null;
@@ -180,6 +189,8 @@ export interface State {
   pinItem(kind: PinKind, itemId: string): Promise<void>;
   unpinItem(kind: PinKind, itemId: string): Promise<void>;
   movePin(pin: Pin, by: -1 | 1): Promise<void>;
+  /** Puts a pin at a place in the sidebar's order, counted over all of the project's pins. */
+  movePinTo(id: string, index: number): Promise<void>;
   /** Folds or unfolds a sidebar section (`pinned`, `modules`, `labels`). */
   toggleSection(section: string): void;
   /**
@@ -205,11 +216,18 @@ export interface State {
   showDataFile(): Promise<void>;
   showBackups(): Promise<void>;
 
+  /** Opens the New Project form in the sidebar, showing the sidebar when it's hidden. */
   newProject(): void;
+  editProjectDraft(patch: Partial<Project>): void;
+  cancelNewProject(): void;
   /** Creates a project from the New Project form and opens it; false when the store refused it. */
-  createProject(name: string, key: string): Promise<boolean>;
+  createProject(): Promise<boolean>;
+  /** Opens or closes the list of all projects, showing the sidebar when it's hidden. */
+  toggleProjectList(): void;
   /** Moves an active project `by` places in the sidebar order. */
   moveProject(id: string, by: -1 | 1): Promise<void>;
+  /** Puts an active project at a place in the sidebar order. */
+  moveProjectTo(id: string, index: number): Promise<void>;
   /** Edits the open project's name in the page header, or asks for the name of another one. */
   renameProject(project?: Project): void;
   /** Ends the edit in the page header; an empty name changes nothing. */
@@ -283,7 +301,20 @@ function write(key: string, value: string) {
   }
 }
 
+/** `list` with the item `id` at `index`; null when it isn't there or is there already. */
+function reordered<T extends { id: string }>(list: T[], id: string, index: number): T[] | null {
+  const item = list.find((each) => each.id === id);
+  if (!item || index < 0 || index >= list.length || list[index].id === id) return null;
+  const rest = list.filter((each) => each.id !== id);
+  return [...rest.slice(0, index), item, ...rest.slice(index)];
+}
+
 export const useModel = create<State>((set, get) => {
+  /** The hidden sidebar comes back for what opens in it. */
+  function showSidebar() {
+    if (get().sidebarHidden) get().toggleSidebar();
+  }
+
   async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
     try {
       const result = await work();
@@ -330,6 +361,8 @@ export const useModel = create<State>((set, get) => {
     home: loadSettings().openAt === "home" || (loadSettings().openAt === "last" && read("place") === "home"),
     everything: [],
     sidebarHidden: read("sidebarHidden") === "true",
+    fullScreen: false,
+    projectDraft: null,
     pins: [],
     folded: (read("folded") ?? "").split(",").filter(Boolean),
     sidebarWidth: Math.min(320, Math.max(210, Number(read("sidebarWidth")) || 240)),
@@ -391,14 +424,14 @@ export const useModel = create<State>((set, get) => {
     createLocalWorkspace: (name) =>
       attempt(async () => {
         await workspaces.createLocal(name);
-        set({ projectId: null, presentation: null });
+        set({ projectId: null, projectDraft: null, presentation: null });
         await loadWorkspace();
       }).then(() => undefined),
 
     openWorkspace: (id) =>
       attempt(async () => {
         await workspaces.open(id);
-        set({ projectId: null, selectedId: null });
+        set({ projectId: null, projectDraft: null, selectedId: null });
         await loadWorkspace();
       }).then(() => undefined),
 
@@ -413,7 +446,8 @@ export const useModel = create<State>((set, get) => {
     openProject: async (id) => {
       write("project", id);
       write("place", "project");
-      set({ projectId: id, home: false, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
+      // Opening a project leaves the New Project form, which cancels it.
+      set({ projectId: id, projectDraft: null, home: false, selectedId: null, renamingProjectId: null, filters: NO_FILTERS });
       await get().reload();
     },
 
@@ -424,9 +458,9 @@ export const useModel = create<State>((set, get) => {
     },
 
     stepProject: (by) => {
-      const { projects, projectId, home } = get();
+      const { projects, projectId, home, projectDraft } = get();
       if (projects.length === 0) return;
-      const at = home ? (by === 1 ? -1 : 0) : projects.findIndex((p) => p.id === projectId);
+      const at = home || projectDraft ? (by === 1 ? -1 : 0) : projects.findIndex((p) => p.id === projectId);
       get().openProject(projects[(at + by + projects.length) % projects.length].id);
     },
 
@@ -645,6 +679,15 @@ export const useModel = create<State>((set, get) => {
         await get().reload();
       }).then(() => undefined),
 
+    movePinTo: async (id, index) => {
+      const pins = reordered(get().pins, id, index);
+      if (!pins) return;
+      // Shown at the drop; the store's order, or the old one when it refused, comes with the reload.
+      set({ pins });
+      await attempt(() => backend.movePin(id, index));
+      await get().reload();
+    },
+
     toggleSection: (section) => {
       const folded = get().folded.includes(section) ? get().folded.filter((each) => each !== section) : [...get().folded, section];
       write("folded", folded.join(","));
@@ -768,14 +811,47 @@ export const useModel = create<State>((set, get) => {
     showDataFile: () => attempt(() => shell.showDataFile()).then(() => undefined),
     showBackups: () => attempt(() => shell.showBackups()).then(() => undefined),
 
-    newProject: () => set({ presentation: { kind: "newProject" } }),
+    newProject: () => {
+      showSidebar();
+      const color = DRAFT_COLORS[get().projects.length % DRAFT_COLORS.length];
+      const blank: Project = { id: DRAFT_ID, name: "", key: "", archived: false, sort_order: 0, color, notes: "", icon: "", theme_colors: [], theme_mode: "auto", theme_intensity: 50, theme_grain: 0 };
+      set({ projectDraft: get().projectDraft ?? blank, presentation: null });
+    },
 
-    createProject: async (name, key) => {
-      const project = await attempt(() => backend.createProjectFrom(name, key));
+    editProjectDraft: (patch) => {
+      const draft = get().projectDraft;
+      // What Create was refused for may be what changed.
+      if (draft) set({ projectDraft: { ...draft, ...patch }, error: null });
+    },
+
+    cancelNewProject: () => set({ projectDraft: null, error: null }),
+
+    createProject: async () => {
+      const draft = get().projectDraft;
+      if (!draft?.name.trim()) return false;
+      const project = await attempt(async () => {
+        const made = await backend.createProjectFrom({
+          name: draft.name.trim(),
+          key: draft.key.trim(),
+          icon: draft.icon,
+          color: draft.color,
+          theme_colors: draft.theme_colors ?? [],
+          theme_mode: draft.theme_mode ?? "auto",
+          theme_intensity: draft.theme_intensity ?? 50,
+          theme_grain: draft.theme_grain ?? 0,
+        });
+        set({ projects: await backend.projects() });
+        return made;
+      });
       if (!project) return false;
-      set({ projects: await backend.projects() });
       await get().openProject(project.id);
       return true;
+    },
+
+    toggleProjectList: () => {
+      const open = get().presentation?.kind === "projectList";
+      if (!open) showSidebar();
+      set({ presentation: open ? null : { kind: "projectList" } });
     },
 
     moveProject: (id, by) =>
@@ -785,6 +861,14 @@ export const useModel = create<State>((set, get) => {
         await backend.moveProject(id, index);
         set({ projects: await backend.projects() });
       }).then(() => undefined),
+
+    moveProjectTo: async (id, index) => {
+      const projects = reordered(get().projects, id, index);
+      if (!projects) return;
+      set({ projects });
+      await attempt(() => backend.moveProject(id, index));
+      await get().reload();
+    },
 
     renameProject: (chosen) => {
       const project = chosen ?? get().projects.find((p) => p.id === get().projectId);
@@ -813,6 +897,7 @@ export const useModel = create<State>((set, get) => {
     },
 
     setProjectIcon: async (id, icon) => {
+      if (id === DRAFT_ID) return get().editProjectDraft({ icon });
       await attempt(async () => {
         // The newest copy: saving a project saves every field of it.
         const project = (await backend.projects()).find((each) => each.id === id);

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useModel } from "../model";
+import { DRAG_REGION } from "../window";
 
 /**
  * First-run setup, and Add Workspace later (docs/adr/0004-workspaces-local-joined-or-hosted.md):
@@ -18,7 +19,7 @@ export function Setup({ onCancel }: { onCancel?(): void }) {
   };
 
   return (
-    <div className="setup">
+    <div className="setup" {...DRAG_REGION}>
       <div className="setup-box">
         <h1>{onCancel ? "Add a workspace" : "Welcome to OpenBoard"}</h1>
         <p className="setup-lead">How do you want to work?</p>

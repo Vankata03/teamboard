@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, StoreError, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -41,8 +41,8 @@ export interface Backend {
   restoreChange(seq: number): Promise<void>;
 
   createProject(name: string): Promise<Project>;
-  /** Creates a project with the key typed in the New Project form; an empty key is picked from the name. */
-  createProjectFrom(name: string, key: string): Promise<Project>;
+  /** Creates a project with what the New Project form holds; an empty key is picked from the name. */
+  createProjectFrom(draft: NewProject): Promise<Project>;
   /** The free key the store would give a project with this name. */
   suggestProjectKey(name: string): Promise<string>;
   /** Puts an active project at `index` among the active ones (sidebar order). */
@@ -261,8 +261,7 @@ export class TauriBackend implements Backend {
   createProject(name: string) {
     return this.call<Project>("create_project", { name });
   }
-  createProjectFrom(name: string, key: string) {
-    const draft = { name, key, icon: "", color: "", theme_colors: [], theme_mode: "auto", theme_intensity: 50, theme_grain: 0 };
+  createProjectFrom(draft: NewProject) {
     return this.call<Project>("create_project_from", { draft });
   }
   suggestProjectKey(name: string) {
