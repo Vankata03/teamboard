@@ -34,6 +34,10 @@ const REASON: &str = "Made here while this device wasn't syncing; discarded inst
 
 pub(crate) fn discard(conn: &Connection, after: i64) -> Result<Discarded, CoreError> {
     db::in_write(conn, || {
+        crate::sync::refuse_when_bound(
+            conn,
+            "This workspace syncs with a team server, so its changes can't be discarded here.",
+        )?;
         let device = db::device_id(conn)?;
         let ours = lines(conn, "seq > ?1 AND origin = '' AND device = ?2 ORDER BY seq", params![after, device])?;
         let Some(first) = ours.first().map(|(seq, _)| *seq) else { return Ok(Discarded::default()) };
@@ -281,7 +285,11 @@ fn older_than_feed(conn: &Connection, project: &str) -> Result<Option<String>, C
 }
 
 /// Feed rows as change lines, with their `seq`.
-fn lines(conn: &Connection, filter: &str, values: impl rusqlite::Params) -> Result<Vec<(i64, Line)>, CoreError> {
+pub(crate) fn lines(
+    conn: &Connection,
+    filter: &str,
+    values: impl rusqlite::Params,
+) -> Result<Vec<(i64, Line)>, CoreError> {
     let sql = format!(
         "SELECT seq, origin, clock, at, device, actor, entity, entity_id, project_id, op, field, old, new
          FROM change_feed WHERE {filter}"

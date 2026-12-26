@@ -799,6 +799,7 @@ impl ProjectStore {
         let claim = claim.map(|key| normalize_claim_key(&key)).transpose()?;
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
+        crate::sync::refuse_claims(&transaction)?;
         let task = db::task(&transaction, &id)?;
         let name = task_name(&transaction, &task);
         if task.archived_at.is_some() {
@@ -849,6 +850,7 @@ impl ProjectStore {
         let claim = claim.map(|key| normalize_claim_key(&key)).transpose()?;
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
+        crate::sync::refuse_claims(&transaction)?;
         let task = db::task(&transaction, &id)?;
         if !task.agent_session.holds() {
             return Ok(task);
@@ -876,6 +878,7 @@ impl ProjectStore {
         let claim = claim.map(|key| normalize_claim_key(&key)).transpose()?;
         let mut connection = self.connection();
         let transaction = db::write(&mut connection)?;
+        crate::sync::refuse_claims(&transaction)?;
         let task = db::task(&transaction, &id)?;
         if !task.agent_session.holds() {
             let name = task_name(&transaction, &task);
@@ -1483,6 +1486,7 @@ fn record_text(
         && last.actor == actor
         // Never into a change from another device, or its value would be lost.
         && last.outcome.is_empty()
+        && last.number == 0
         && now - last.at < TEXT_EDIT_WINDOW_MS
     {
         return if last.old_value == new {

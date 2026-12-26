@@ -193,6 +193,8 @@ fn dispatch(
         "data_version" => to_json(store.data_version()),
         "export_json" => to_json(store.export_json()),
         "export_project_json" => to_json(store.export_project_json_hiding(a.get("project_id")?, hidden)),
+        "sync_refused" => to_json(store.sync_refused()),
+        "sync_clear_refused" => to_json(store.sync_clear_refused(&a.get::<Vec<i64>>("ids")?)),
         "import_json" => to_json(store.import_json(a.get("json")?, a.get::<ImportMode>("mode")?)),
         _ => return Err(format!("Unknown store method '{method}'.")),
     })

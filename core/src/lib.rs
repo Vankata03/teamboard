@@ -14,6 +14,7 @@ mod restore;
 mod scope;
 mod search;
 mod store;
+pub mod sync;
 mod transfer;
 
 pub use error::CoreError;

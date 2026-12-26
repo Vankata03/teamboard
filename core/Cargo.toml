@@ -19,6 +19,8 @@ path = "src/bin/openboard.rs"
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The digest of a synced project (sync/digest.rs).
+sha2 = "0.11"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 

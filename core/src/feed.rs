@@ -66,6 +66,14 @@ pub(crate) struct Target<'a> {
     pub project_id: &'a str,
 }
 
+/// What a change taken from a team server says about itself, in place of this store's own actor and
+/// time. Its `origin` (`sync:<cursor>`) keeps it from being sent back.
+pub(crate) struct Stamp<'a> {
+    pub origin: &'a str,
+    pub actor: &'a str,
+    pub at: i64,
+}
+
 fn insert(
     conn: &Connection,
     target: &Target,
@@ -75,24 +83,37 @@ fn insert(
     new: &Value,
 ) -> Result<(), CoreError> {
     let Some(actor) = actor(conn) else { return Ok(()) };
+    insert_as(conn, target, op, field, old, new, &Stamp { origin: "", actor: &actor, at: db::now_millis() })
+}
+
+fn insert_as(
+    conn: &Connection,
+    target: &Target,
+    op: &str,
+    field: &str,
+    old: &Value,
+    new: &Value,
+    stamp: &Stamp,
+) -> Result<(), CoreError> {
     let device = db::device_id(conn)?;
     let clock = db::next_clock(conn)?;
     conn.prepare_cached(
-        "INSERT INTO change_feed (clock, at, device, actor, entity, entity_id, project_id, op, field, old, new)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO change_feed (clock, at, device, actor, entity, entity_id, project_id, op, field, old, new, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?
     .execute(params![
         clock,
-        db::now_millis(),
+        stamp.at,
         device,
-        actor,
+        stamp.actor,
         target.entity,
         target.id,
         target.project_id,
         op,
         field,
         old.to_string(),
-        new.to_string()
+        new.to_string(),
+        stamp.origin
     ])?;
     bump_clock(conn, target.entity, target.id, &clock_key(op, field), &clock)
 }
@@ -210,6 +231,57 @@ pub(crate) fn record_row<T: Serialize>(
     Ok(())
 }
 
+/// Records what a sync with a team server changed in one row: the fields as they were `before` and
+/// are `after`, `None` for no row. A task's labels are a change of their own, as everywhere.
+pub(crate) fn record_synced(
+    conn: &Connection,
+    target: &Target,
+    before: Option<&Map<String, Value>>,
+    after: Option<&Map<String, Value>>,
+    stamp: &Stamp,
+) -> Result<(), CoreError> {
+    let (null, none) = (Value::Null, json!([]));
+    let labels = |row: Option<&Map<String, Value>>| row.and_then(|row| row.get("label_ids")).unwrap_or(&none).clone();
+    match (before, after) {
+        (None, None) => return Ok(()),
+        (Some(_), None) => return insert_as(conn, target, "delete", "", &null, &null, stamp),
+        (None, Some(after)) => {
+            let mut row = after.clone();
+            row.remove("label_ids");
+            insert_as(conn, target, "create", "", &null, &Value::Object(row), stamp)?;
+        }
+        (Some(before), Some(after)) => {
+            for (field, new) in after {
+                let old = before.get(field).unwrap_or(&null);
+                if old == new || field == "label_ids" {
+                    continue;
+                }
+                match field.as_str() {
+                    "archived_at" | "archived" => {
+                        let archived = !new.is_null() && *new != Value::Bool(false);
+                        let op = if archived { "archive" } else { "restore" };
+                        insert_as(conn, target, op, "", &null, &null, stamp)?;
+                    }
+                    _ => insert_as(conn, target, "set", field, old, new, stamp)?,
+                }
+            }
+        }
+    }
+    let (old, new) = (labels(before), labels(after));
+    if old != new { insert_as(conn, target, "set", "label_ids", &old, &new, stamp) } else { Ok(()) }
+}
+
+pub(crate) fn record_synced_order(
+    conn: &Connection,
+    target: &Target,
+    field: &str,
+    before: &[String],
+    after: &[String],
+    stamp: &Stamp,
+) -> Result<(), CoreError> {
+    insert_as(conn, target, "order", field, &json!(before), &json!(after), stamp)
+}
+
 pub(crate) fn record_delete(conn: &Connection, target: &Target) -> Result<(), CoreError> {
     insert(conn, target, "delete", "", &Value::Null, &Value::Null)
 }
@@ -267,7 +339,8 @@ pub(crate) fn since(
         let device: String = row.get(4)?;
         let value = |text: String| serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
         let mut line = json!({
-            "id": if origin.is_empty() { format!("{device}:{seq}") } else { origin.clone() },
+            // One sync brings many changes under one origin, so they go by their own number.
+            "id": if origin.is_empty() || origin.starts_with("sync:") { format!("{device}:{seq}") } else { origin.clone() },
             "seq": seq,
             "clock": row.get::<_, String>(2)?,
             "at": row.get::<_, i64>(3)?,

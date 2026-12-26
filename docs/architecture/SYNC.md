@@ -35,6 +35,8 @@ interface SyncRequest {
 }
 interface SyncAnswer {
   revision: number;          // as in X-OpenBoard-Revision
+  core: number;              // the server's export format version
+  clock: string;             // the server's edit clock, past every change in the answer
   cursor: string;
   results: Result[];         // one for each line, in order
   projects: { id: string; role: "owner" | "admin" | "member" | "viewer" }[];  // all the user can see
@@ -48,11 +50,21 @@ interface Changes {
   rows: { [entity: string]: { row: object; actor: string; at: number }[] };   // project, lane, label, cycle, module, task, link, outside, pin
   gone: { entity: string; id: string; project_id: string; actor: string; at: number }[];
   orders: { entity: "project" | "lane"; id: string; field: "projects" | "lanes" | "tasks" | "pins"; ids: string[] }[];
+  history_from: Record<string, number>;  // by task: its History from this number on is what `history` has
   history: HistoryRow[];     // task_change and entity_change rows with their numbers on the server
+}
+interface HistoryRow {
+  kind: "task" | "item";     // task_change or entity_change; the two are numbered apart
+  number: number;
+  entity: string; entity_id: string; project_id: string;
+  at: number; field: string; old_value: string; new_value: string; actor: string;
+  device: string; clock: string; origin: string; outcome: string;
+  old_raw: string; new_raw: string; reason: string;
+  target_project: string;    // of the other item, when the entry names one
 }
 ```
 
-`GET /sync/v1/workspaces/{id}/projects/{project_id}?core=14` answers one project whole: `{ revision, project_id, changes, digest }`, with every row, order and History entry of it.
+`GET /sync/v1/workspaces/{id}/projects/{project_id}?core=14` answers one project whole: `{ revision, core, clock, project_id, changes, digest }`. `changes` has every row, order and History entry of it, its links in both directions, the History entries of other projects' items that name one of its items, and the order of projects. A project the user can't see is `not_found`.
 
 The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger.
 
@@ -60,15 +72,18 @@ The server holds the workspace for the whole request, so an answer is one consis
 
 In order, each on a savepoint of its own:
 
-1. A line whose `device` is not the request's is refused. A device id belongs to the user who first synced with it in that workspace; for anybody else the whole request answers `conflict`.
+1. A line whose `device` is not the request's is refused, and so is one whose id isn't `<device>:<number>` or that can't be read. The others go on. A device id belongs to the user who first synced with it in that workspace; for anybody else the whole request answers `conflict`.
 2. A line whose id the server has already, with the same clock, is `known`. With another clock, the replica is a copy or was restored from a backup, and the whole request answers `device_conflict` (409) with nothing applied. The client then takes a new device id (see below) and tries again.
-3. The projects the line touches are read from the store, never from the line: the item's, the lane's, both ends of a link, and for a create also the ones its row names. The user needs `member` in each, and `admin` to delete a project. A line that touches something hidden is refused as if the item didn't exist. The order of projects needs `member` in the workspace, and hidden projects keep their places.
+3. The projects the line touches are read from the store, never from the line: the item's, the lane's, both ends of a link, and for a create also the ones its row names. The user needs `member` in each, and `admin` to delete a project. A line that touches something hidden is refused as if the item didn't exist. The order of projects needs `member` in the workspace, and hidden projects keep their places. A new project needs `member` in the workspace and goes last.
 4. `actor` becomes the user's handle, or `<handle>/<actor>` when the line has one (`sam/claude`).
 5. `apply` merges it, with these differences from `openboard apply`:
-   - A delete deletes, as it does in the browser, when nothing newer was written to the item. Otherwise it is `older` and the item stays.
-   - An item created with a number that is taken gets the next free one. The item the server had keeps its number.
+   - A delete deletes, as it does in the browser, when nothing newer was written to the item. Otherwise it is `older` and the item stays. For an item that is gone or hidden it is `applied` and does nothing.
+   - A lane that has work items isn't deleted, because the replica hadn't seen them. The backlog isn't either, and a project has one.
+   - An item created with a number that is taken gets the next free one. The item the server had keeps its number, whichever was made first. A `set` of a number is `older`.
    - An item created in, or moved to, a lane that is gone goes to the project's backlog.
    - A module, cycle or label that is gone is left off a new item. A `set` that names one is refused.
+   - Something that somebody else made meanwhile is `older`: the same link, a pin of the same item. So is a create of an item that was deleted later, an order of a container that is gone or hidden, and a `status` that isn't its lane's. These leave nothing in the feed or in History.
+   - History reads as if the edit was made in the browser. An order leaves no entry, title and notes edits of one person on one device within a minute are one entry, and a link or an outside link is in its item's History.
 
 A refused line changes nothing and its reason is a sentence for the user. It isn't kept in the server's History. A link refused because of a hidden item says only "That link can't be added."
 
@@ -76,10 +91,11 @@ A refused line changes nothing and its reason is a sentence for the user. It isn
 
 ### What comes back
 
-- **The cursor** names a place in the server's feed and in both History tables, with the clock of the feed row it stands on. If that row is missing or has another clock, the server's store was restored or replaced: every project is in `missing`. Clients treat a cursor as opaque.
+- **The cursor** names a place in the server's feed and in both History tables, with the clock of the feed row it stands on. If that row is missing or has another clock, or the History tables haven't given out those numbers, the server's store was restored or replaced: every project is in `missing`. So it is when the user became an admin or stopped being one, because admins see more of History. Clients treat a cursor as opaque.
 - **`changes`** holds every item that a feed row after the cursor names, every item that a pushed line names, and every item those changed with them (the tasks of a retyped lane, both items of a settled number). An item that no longer exists, or that the user can't see, is in `gone`. `orders` has the whole order of each container that changed.
-- Only projects in `have` get `changes`. Projects the user can see that aren't in `have` are in `missing`. So is a project whose refused line was a delete, because the replica lost what went with it, and any project when `core` differs from what the cursor was made with.
-- `rows`, `history` and links leave out what the user can't see, by the rules in SERVER-API.md.
+- Only projects in `have` get `changes`. Projects the user can see that aren't in `have` are in `missing`. So is a project in which something exists that a line of the request or a feed row after the cursor deletes (a project, lane, label, cycle, module or task), whatever the line's outcome: the replica lost what went with it. So is one created after the cursor, and any project when `core` differs from what the cursor was made with.
+- `rows`, `history` and links leave out what the user can't see, by the rules in SERVER-API.md. A History entry that names another project's item shows only while that project exists and the user sees it. One from before entries kept that project shows to admins only.
+- **`history_from`** is there because typing makes the newest entry longer or takes it away. The client drops the task's entries from that number on and takes the ones in `history`.
 - A request with no lines writes nothing to the workspace, so it doesn't move the revision.
 - **`digests`** has an entry for each project in `have` that `changes` touches.
 
@@ -87,20 +103,20 @@ A refused line changes nothing and its reason is a sentence for the user. It isn
 
 In one transaction, for the cursor and the lines it asked with. If another process has synced meanwhile (the stored cursor or `pushed` differs), it drops the answer.
 
-1. Refused lines go to `sync_refused`, with the reason and the item's title, for the user to read and copy.
-2. `pushed` moves to the last line sent. Local History entries up to the moment the lines were read are deleted; the server's entries take their place.
-3. A project the replica has that isn't in `projects` is **forgotten**: its rows, History, feed rows and clocks are deleted, nothing is sent, and its pending lines go to `sync_refused`.
+1. Refused lines go to `sync_refused`, with the reason and the item's title, for the user to read and copy. A task's `status` and `completed_at` follow its lane and aren't listed, and an order is only listed when nothing else of its project was refused.
+2. `pushed` moves to the last line sent. Local History entries older than the first line that is still pending are deleted in the projects that are loaded; the server's entries take their place. `have` becomes what this answer covered.
+3. A project the replica has that isn't in `projects` is **forgotten**: its rows, History, feed rows and clocks are deleted, nothing is sent, and its pending lines go to `sync_refused`. What other projects' History says about it goes too. One feed row, without a name, says that it's gone. A project whose create is still pending stays.
 4. Rows are written, gone items deleted, orders set and History added, by the server's numbers so that nothing is added twice. A link whose other end isn't here is left out.
-5. Pending edits are put back on top, without a feed row or History entry. An edit that no longer fits is left out; the server will decide about it. A pending new item whose number is now taken shows the next free one.
-6. Claims are set to exactly `claims`.
+5. Pending edits are put back on top, without a feed row or History entry. An edit that no longer fits is left out; the server will decide about it. A pending new item whose number is now taken shows the next free one. Rows of a project whose delete is pending are left out.
+6. Claims are set to exactly `claims`, but for tasks that a pending edit finished or archived.
 7. The net difference between before and after goes into the feed with an `origin` of `sync:<cursor>`, the server's actor and time, so connectors see it and it is never sent back. No difference, no row.
-8. The replica's clock moves past every clock it saw.
+8. The replica's clock moves past `clock`, however far ahead that is, so an edit made after seeing the server's state wins over it.
 
-Then it loads each project in `missing` in the same way, and asks again until nothing is pending and nothing is missing. Local fields (repository paths, agent claims' keys, connector state) stay out of all of this.
+Then it loads each project in `missing` in the same way, and asks again until nothing is pending and nothing is missing. A project's state whose `revision` is lower than the last answer's is dropped; the next answer names the project again. Local fields (repository paths, agent claims' keys, connector state) stay out of all of this.
 
 ### Digest
 
-SHA-256 in hex over the canonical JSON of a project's state: its rows by entity and id, with keys sorted, without `sort_order`, claim fields and local fields, then the orders of its lanes, tasks by lane, and pins, and links whose ends the caller can see. History isn't in it. Both sides compute it with one function in the core. The client compares it only when nothing is pending and both `core` versions are equal, and drops the project from `have` when it differs. If it still differs right after a full load, the client writes that to its log and leaves it.
+SHA-256 in hex over the canonical JSON of a project's state: its rows by entity and id, with keys sorted, without claim fields and local fields, and without the `sort_order` of projects, lanes, tasks and pins (labels, cycles and modules keep theirs), then the orders of its lanes, tasks by lane, and pins, and links that touch it. For an answer, a link counts when both ends are in projects the replica has loaded; for a full load, when the user sees both, and the client adds the links it couldn't store. History isn't in it. Both sides compute it with one function in the core. The client compares it only when nothing is pending and both `core` versions are equal, and drops the project from `have` when it differs. If it still differs right after a full load, the client writes that to its log and leaves it.
 
 ### A new device id
 
@@ -127,7 +143,7 @@ The client opens `GET /api/v1/workspaces/{id}/events` with its token and syncs w
 - **Join:** a new, empty store is bound with a null cursor and an empty `have`. Everything arrives as `missing`.
 - **Share a local workspace:** the client signs in to a server where the user may create workspaces, reads a full export and the last feed number in one transaction, makes the workspace, imports the export through `POST W/import?mode=merge`, and binds the store with `pushed` at that number. The server's state then replaces the local rows. If anything fails before the bind, the local workspace is unchanged and the new one is deleted or named in the message.
 - **Leave:** the client sends what is pending if it can, unbinds, and the store is an ordinary local workspace. Claims end there. The device's membership stays unless the user also leaves the workspace.
-- **Import** into a bound store can merge but not replace.
+- **Import** into a bound store can merge but not replace. The file's History is left out, because the server writes History. `openboard apply` and `discard-changes` refuse on a bound store.
 - When the token ended, sync stops and asks for the password of the same user. Another user can't take over a replica.
 - When the user is no longer in the workspace, sync stops and the app offers to keep the replica as a local workspace or remove it. Pending lines are kept until then.
 
@@ -206,7 +222,7 @@ impl ProjectStore {
     pub fn sync_bind(&self, binding: NewBinding) -> Result<(), CoreError>;
     pub fn sync_unbind(&self) -> Result<(), CoreError>;
     pub fn sync_export(&self) -> Result<(String, i64), CoreError>;          // for sharing: export and feed number
-    pub fn sync_request(&self, limit: usize) -> Result<Outgoing, CoreError>; // the request, and what take_answer needs
+    pub fn sync_request(&self, limit: usize) -> Result<Outgoing, CoreError>; // the request, and what sync_take needs
     pub fn sync_take(&self, asked: &Outgoing, answer: &SyncAnswer) -> Result<Taken, CoreError>;
     pub fn sync_take_project(&self, state: &ProjectState) -> Result<Taken, CoreError>;
     pub fn sync_new_device(&self) -> Result<(), CoreError>;
@@ -216,9 +232,19 @@ impl ProjectStore {
 }
 ```
 
+- `SyncRequest.lines` is raw JSON, so one line that can't be read is refused alone. `sync_request` stops at `limit`, at 500 lines, or at 8 MiB, whichever comes first.
+- `Outgoing` is `{ request, pushed, last, more }`: `pushed` before and after the answer, and whether more lines wait.
+- `Taken` is `{ dropped, missing, pending, refused, forgotten, mismatched }`. After an answer the projects in `mismatched` aren't in `have` any more, so the next answer names them as missing. After a full load there is nothing left but the log.
+- `Binding` is `{ server, workspace, user, cursor, pushed, revision, have }`, and `NewBinding` its first three with `pushed`.
+- `Permits::role_in` is also asked about projects that the same request made.
+- Device ids aren't tied to users here; the server crate does that before it calls `sync_answer`.
+- Lines that came from the server have the id `<device>:<seq>` in `openboard changes`, like the store's own.
+
 `SyncError` is `DeviceConflict` or a `CoreError`. The bridge gets `sync_refused` and `sync_clear_refused` only; the server denies both to browsers.
 
 ## Kept for later
 
 - The server's feed is never compacted. A cursor from before a compaction would already be handled: every project is loaded again.
+- The digest reads the whole project, so an edit in a project of 5,000 items costs both sides tens of milliseconds.
+- The two dates of a cycle are two lines. Edits of one each, made at the same time, can leave a cycle that ends before it starts.
 - Lines for fields that an older server doesn't know are refused, and stay in the refused list.

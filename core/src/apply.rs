@@ -129,6 +129,10 @@ pub(crate) enum Outcome {
 /// Applies `lines` in one write transaction and says what became of them.
 pub(crate) fn apply(conn: &Connection, lines: &[Value]) -> Result<Summary, CoreError> {
     db::in_write(conn, || {
+        crate::sync::refuse_when_bound(
+            conn,
+            "This workspace syncs with a team server, so changes from other devices come through it.",
+        )?;
         let device = db::device_id(conn)?;
         let mut summary = Summary::default();
         for value in lines {
@@ -235,7 +239,7 @@ pub(crate) fn apply_line(conn: &Connection, line: &Line, summary: &mut Summary) 
 /// Fields a `set` never changes: what an item is and where it was made.
 const NOT_SET: [&str; 4] = ["id", "project_id", "created_at", "sort_order"];
 
-fn older(conn: &Connection, line: &Line) -> Result<Outcome, CoreError> {
+pub(crate) fn older(conn: &Connection, line: &Line) -> Result<Outcome, CoreError> {
     record(conn, line, "older", shown(conn, line)?, "")?;
     Ok(Outcome::Older)
 }
@@ -319,7 +323,7 @@ fn in_project(conn: &Connection, entity: &str, id: &str, project_id: &str) -> Re
 
 // MARK: Create
 
-fn create(conn: &Connection, line: &Line, summary: &mut Summary) -> Result<(), CoreError> {
+pub(crate) fn create(conn: &Connection, line: &Line, summary: &mut Summary) -> Result<(), CoreError> {
     let mut row = match &line.new {
         Value::Object(map) => map.clone(),
         _ => return Err(CoreError::invalid("The change has no item.")),
