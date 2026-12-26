@@ -1,10 +1,18 @@
-//! The web app, embedded at build time from `app/dist` (`build.rs`).
+//! The web app, embedded at build time from `app/dist` (`build.rs`). Without the feature `web` there is
+//! only a short page in its place.
 
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
+#[cfg(feature = "web")]
 include!(concat!(env!("OUT_DIR"), "/web.rs"));
+#[cfg(not(feature = "web"))]
+static FILES: &[(&str, &[u8])] = &[];
 
+#[cfg(not(feature = "web"))]
+const NOT_BUILT: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>OpenBoard server</title>\
+    <p>This OpenBoard server works with the desktop app only. Open the invite link you got there.</p></html>";
+#[cfg(feature = "web")]
 const NOT_BUILT: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>OpenBoard server</title>\
     <p>The server is running, but the web app wasn't built into it. Run <code>pnpm install</code> and \
     <code>pnpm build</code> in <code>app/</code>, then build <code>openboard-server</code> again.</p></html>";

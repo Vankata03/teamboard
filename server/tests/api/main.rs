@@ -3,6 +3,8 @@
 
 mod accounts;
 mod data;
+mod devices;
+mod hosting;
 mod live;
 mod permissions;
 mod support;

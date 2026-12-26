@@ -37,7 +37,7 @@ OPENBOARD_IMAGE=openboard-server
 
 ### Set it up
 
-While the server has no accounts, it prints a setup code in its log each time it starts:
+While the server has no accounts, it prints a setup code in its log each time it starts, unless you chose one with `OPENBOARD_SETUP_CODE`:
 
 ```bash
 docker compose logs openboard
@@ -72,11 +72,12 @@ An owner or admin can also narrow what one member or viewer may do in a single p
 
 The server itself speaks plain HTTP, so on the internet it needs a reverse proxy in front that adds HTTPS. Without HTTPS, passwords and everything else can be read on the way. In the example, Caddy gets the certificate and renews it, and the server's own port isn't published, so nobody can go around Caddy.
 
-You can use another proxy, such as nginx or Traefik. It has to do four things:
+You can use another proxy, such as nginx or Traefik. It has to do five things:
 
 - **Pass WebSockets on.** The app gets its live updates through one, at `/api/v1/workspaces/…/events`. Caddy and Traefik do this by themselves; nginx needs the `Upgrade` and `Connection` headers set. The server sends something every 30 seconds, so a timeout for silent connections must be longer than that.
 - **Add the visitor's address to `X-Forwarded-For`**, as the last entry or the only one. The server needs it to count failed sign-ins for each address.
 - **Serve the app at the root of its domain.** An address with a path, like `https://example.com/board`, doesn't work.
+- **Keep its own passwords to itself.** If the proxy asks visitors for a password (basic authentication), it must remove the `Authorization` header before it passes a request on. The server takes that header for a desktop app's sign-in, and wouldn't look at the browser's cookie.
 - **Let large requests through** if you import large files. The server takes imports of up to 256 MiB; nginx stops at 1 MB unless `client_max_body_size` is set.
 
 This is an nginx `location` that does all of it, for a server on the same computer:
@@ -159,6 +160,29 @@ On a new computer, run `docker compose create` first, which makes the volume, an
 
 Sessions, invites and passwords are as they were when the backup was made. A person who was removed since then is a member again, so check the members after restoring an old backup.
 
+## Restore a deleted workspace
+
+When an owner deletes a workspace, it's gone for everybody at once, but the server keeps its files in `/data/deleted`, in a folder named after the time and the workspace's id. The log has the folder's name too. They stay until you remove them:
+
+```bash
+docker run --rm -v openboard-data:/data busybox ls /data/deleted
+docker run --rm -v openboard-data:/data busybox rm -r "/data/deleted/the-folder"
+```
+
+To bring a workspace back, make a new one in the app (**New workspace…**), which gets an empty file under `/data/workspaces`. Its folder is the newest one there. Then put the kept file in its place while the server is stopped:
+
+```bash
+docker compose stop openboard
+docker run --rm -v openboard-data:/data busybox sh -c '
+  rm -f /data/workspaces/the-new-id/OpenBoard.sqlite*
+  cp /data/deleted/the-folder/OpenBoard.sqlite* /data/workspaces/the-new-id/
+  chown -R 65532:65532 /data/workspaces/the-new-id
+'
+docker compose start openboard
+```
+
+The projects and their history are back. The members aren't, so invite them again.
+
 ## Update
 
 Make a backup first. A new version may change the databases, and an older version may not be able to open them afterwards; going back then means restoring that backup.
@@ -213,6 +237,7 @@ To move on to the Compose example later, remove the container with `docker rm -f
 | "Not connected to the server. Trying again…" stays at the bottom, though the app works, and changes by others show only after reloading | The proxy doesn't pass WebSockets on |
 | "Too many attempts", for people who did nothing wrong | `OPENBOARD_TRUST_PROXY` isn't `1` behind a proxy, so all share one count |
 | The container restarts, and the log says it can't use the data folder or open a file in it | The mounted folder doesn't belong to user 65532 |
+| "Another OpenBoard server is running on the data folder" | Two containers or programs use the same data. Stop one of them |
 | No certificate | `docker compose logs caddy` says why. The domain must point here, and ports 80 and 443 must be open |
 
 `docker compose ps` shows whether the server is `healthy`, and `docker compose logs openboard` shows its log.

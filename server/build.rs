@@ -1,9 +1,13 @@
 //! Lists the built web app (`app/dist`) for `src/web.rs` to embed. Without it the server still builds,
-//! and serves a page that says the web app isn't in this build.
+//! and serves a page that says the web app isn't in this build. Without the feature `web` it does nothing.
 
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var_os("CARGO_FEATURE_WEB").is_none() {
+        return;
+    }
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/dist");
     println!("cargo:rerun-if-changed={}", dist.display());
     if !dist.is_dir() {

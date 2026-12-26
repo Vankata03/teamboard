@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::accounts::{Accounts, normalized_email};
+use crate::accounts::{Accounts, normalized_email, now_millis};
 use crate::config::Config;
+use crate::folder::{make_private_folder, write_private_file};
+use crate::tls::{CERTIFICATE_FILE, KEY_FILE};
 use crate::{api, secrets};
 
 const STORE_FILE: &str = "OpenBoard.sqlite";
@@ -49,14 +51,15 @@ pub fn reset_password(config: &Config, email: &str, input: impl BufRead) -> Resu
 }
 
 /// Copies every database into `folder`, laid out like the data folder, so the copy is one. Each file is
-/// as of one moment; a workspace added after the copy started isn't in it. Answers how many workspaces.
+/// as of one moment; a workspace added after the copy started isn't in it. A certificate the server made
+/// is, or clients that trust it would refuse the restored server. Answers how many workspaces.
 pub fn backup(config: &Config, folder: &Path) -> Result<usize, String> {
     existing_accounts(&config.data)?;
     let failed = |error: std::io::Error| format!("Can't write to {}: {error}", folder.display());
     if folder.exists() && std::fs::read_dir(folder).map_err(failed)?.next().is_some() {
         return Err(format!("{} isn't empty. Give a new folder, so no older backup is lost.", folder.display()));
     }
-    crate::make_private_folder(folder).map_err(failed)?;
+    make_private_folder(folder).map_err(failed)?;
     let copy = |from: &Path, to: &Path| {
         copy_database(from, to).map_err(|error| format!("Can't copy {}: {error}", from.display()))
     };
@@ -66,6 +69,13 @@ pub fn backup(config: &Config, folder: &Path) -> Result<usize, String> {
     let ids = Accounts::open(&accounts_copy).and_then(|copy| copy.workspace_ids()).map_err(|error| error.message)?;
     for id in &ids {
         copy(&workspace_file(&config.data, id), &workspace_file(folder, id))?;
+    }
+    for name in [CERTIFICATE_FILE, KEY_FILE] {
+        match std::fs::read(config.data.join(name)) {
+            Ok(content) => write_private_file(&folder.join(name), &content).map_err(failed)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Can't copy {name}: {error}")),
+        }
     }
     Ok(ids.len())
 }
@@ -81,6 +91,25 @@ pub(crate) fn copy_database(from: &Path, to: &Path) -> Result<(), Box<dyn std::e
     connection.busy_timeout(Duration::from_secs(10))?;
     connection.execute("VACUUM INTO ?1", [to.to_str().ok_or("the path isn't UTF-8")?])?;
     Ok(())
+}
+
+/// Moves a deleted workspace's folder out of `workspaces`, into `deleted`. Answers where it is now.
+pub(crate) fn set_aside(data: &Path, id: &str) -> std::io::Result<PathBuf> {
+    let from = data.join("workspaces").join(id);
+    let trash = data.join("deleted");
+    make_private_folder(&trash)?;
+    let to = trash.join(format!("{}-{id}", now_millis()));
+    // On Windows a virus scanner or the `openboard` command may have a file open for a moment.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&from, &to) {
+            Err(error) if tries < 20 && error.kind() != std::io::ErrorKind::NotFound => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            moved => return moved.map(|()| to),
+        }
+    }
 }
 
 /// Asks the server that listens where `config` says whether it's well.

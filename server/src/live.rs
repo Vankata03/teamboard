@@ -43,8 +43,10 @@ pub(crate) async fn events(
         return ApiError::bad_call("Open this address as a WebSocket.").into_response();
     };
     upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(async move |mut socket| {
-        // The socket goes on counting as one of the server's connections.
+        // The socket goes on counting as one of the server's connections. That ends last, after the app
+        // is let go: a server that stopped has then closed its files.
         let _connection = connection;
+        let app = app;
         let code = match caller {
             Ok(caller) => follow(&app, &mut socket, caller.session, workspace_id).await,
             Err(_) => Some(SIGNED_OUT),

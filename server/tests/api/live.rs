@@ -1,4 +1,3 @@
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use openboard_core::ProjectStore;
@@ -7,21 +6,28 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
 
-use crate::support::{Client, Items, TestServer, id};
+use crate::support::{Client, Items, Stream, TestServer, id};
 
-struct Socket(WebSocket<TcpStream>);
+pub struct Socket(WebSocket<Box<dyn Stream>>);
 
-fn connect(server: &TestServer, client: &Client, workspace: &str) -> Result<Socket, u16> {
+pub fn connect(server: &TestServer, client: &Client, workspace: &str) -> Result<Socket, u16> {
     let address = server.config.listen;
     let mut request = format!("ws://{address}/api/v1/workspaces/{workspace}/events").into_client_request().unwrap();
     if let Some(cookie) = &client.cookie {
         request.headers_mut().insert("Cookie", cookie.parse().unwrap());
     }
+    if let Some(token) = &client.token {
+        request.headers_mut().insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    }
     if let Some(origin) = &client.origin {
         request.headers_mut().insert("Origin", origin.parse().unwrap());
     }
-    let stream = TcpStream::connect(address).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    for (name, value) in &client.extra {
+        let name: tungstenite::http::HeaderName = name.parse().unwrap();
+        request.headers_mut().append(name, value.parse().unwrap());
+    }
+    let stream = client.connect().unwrap();
+    stream.wait(Duration::from_secs(10));
     match tungstenite::client(request, stream) {
         Ok((socket, _)) => Ok(Socket(socket)),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => Err(answer.status().as_u16()),
@@ -30,7 +36,7 @@ fn connect(server: &TestServer, client: &Client, workspace: &str) -> Result<Sock
 }
 
 impl Socket {
-    fn revision(&mut self) -> u64 {
+    pub fn revision(&mut self) -> u64 {
         match self.0.read().unwrap() {
             Message::Text(text) => serde_json::from_str::<Value>(&text).unwrap()["revision"].as_u64().unwrap(),
             other => panic!("not a revision: {other:?}"),
@@ -38,7 +44,7 @@ impl Socket {
     }
 
     /// Reads until a revision above `after`: several changes may come as one message or as more.
-    fn revision_after(&mut self, after: u64) -> u64 {
+    pub fn revision_after(&mut self, after: u64) -> u64 {
         loop {
             let revision = self.revision();
             assert!(revision >= after, "a revision went back");
@@ -48,7 +54,7 @@ impl Socket {
         }
     }
 
-    fn close_code(mut self) -> u16 {
+    pub fn close_code(mut self) -> u16 {
         loop {
             if let Message::Close(frame) = self.0.read().unwrap() {
                 return frame.unwrap().code.into();
@@ -57,9 +63,9 @@ impl Socket {
     }
 
     fn quiet_for(&mut self, time: Duration) {
-        self.0.get_ref().set_read_timeout(Some(time)).unwrap();
+        self.0.get_ref().wait(time);
         assert!(self.0.read().is_err(), "a message came without a change");
-        self.0.get_ref().set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        self.0.get_ref().wait(Duration::from_secs(10));
     }
 }
 

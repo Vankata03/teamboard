@@ -91,6 +91,19 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE project_grant;
     ALTER TABLE kept_grant RENAME TO project_grant;
 ",
+    // A session of a desktop app has both; a browser's has neither. The id is for the user to name it by.
+    r"
+    ALTER TABLE session ADD COLUMN device_id TEXT;
+    ALTER TABLE session ADD COLUMN device_name TEXT;
+    CREATE UNIQUE INDEX session_by_device ON session (device_id);
+    -- Whose a synced copy of a workspace is: the user who synced with that device id first.
+    CREATE TABLE replica (
+        workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+        device_id    TEXT NOT NULL,
+        user_id      TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+        PRIMARY KEY (workspace_id, device_id)
+    );
+",
 ];
 
 /// A member's role. A later one may do all that an earlier one may.
@@ -239,6 +252,26 @@ pub(crate) struct Grant {
     pub role: ProjectRole,
 }
 
+/// A session of a desktop app, as its user sees it.
+#[derive(Debug, Serialize)]
+pub(crate) struct Device {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    /// To the hour, like the session's end that it comes from.
+    pub last_used: i64,
+    /// Whether the request came from it.
+    pub current: bool,
+}
+
+/// A session to start.
+pub(crate) struct NewSession {
+    /// The hash of its token.
+    pub hash: String,
+    /// The name of the device it's for; `None` for a browser.
+    pub device: Option<String>,
+}
+
 /// A new account as asked for, with its password hashed.
 pub(crate) struct NewUser {
     pub email: String,
@@ -335,7 +368,13 @@ impl Accounts {
     }
 
     /// The first account: the server's administrator, and owner of its first workspace. Once only.
-    pub fn set_up(&self, user: &NewUser, workspace_id: &str, workspace: &str, session: &str) -> Result<Me, ApiError> {
+    pub fn set_up(
+        &self,
+        user: &NewUser,
+        workspace_id: &str,
+        workspace: &str,
+        session: &NewSession,
+    ) -> Result<Me, ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         if user_count(&transaction)? > 0 {
@@ -356,12 +395,12 @@ impl Accounts {
     }
 
     /// Starts a session for a user whose password was just checked against `password_hash`. `None` when
-    /// the password has changed since. `replaces` is the browser's session until now, which ends.
+    /// the password has changed since. `replaces` is the session of the same browser or device until now, which ends.
     pub fn sign_in(
         &self,
         user_id: &str,
         password_hash: &str,
-        session: &str,
+        session: &NewSession,
         replaces: Option<&str>,
     ) -> Result<Option<Me>, ApiError> {
         let mut connection = self.lock();
@@ -402,6 +441,73 @@ impl Accounts {
             connection.execute("UPDATE session SET expires_at = ?2 WHERE token_hash = ?1", params![session, end])?;
         }
         Ok(Some((user, moved)))
+    }
+
+    /// The desktop apps the session's user is signed in on.
+    pub fn devices(&self, session: &str) -> Result<Vec<Device>, ApiError> {
+        let connection = self.lock();
+        let user = session_user(&connection, session)?;
+        let mut statement = connection.prepare_cached(
+            "SELECT device_id, device_name, created_at, expires_at - ?3, token_hash = ?2 FROM session
+             WHERE user_id = ?1 AND device_id IS NOT NULL AND expires_at > ?4 ORDER BY created_at, device_id",
+        )?;
+        let devices = statement
+            .query_map(params![user.id, session, SESSION_DAYS * DAY, now_millis()], |row| {
+                Ok(Device {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    last_used: row.get(3)?,
+                    current: row.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(devices)
+    }
+
+    /// Signs one of the user's own devices out. Somebody else's isn't found.
+    pub fn end_device(&self, session: &str, id: &str) -> Result<(), ApiError> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let user = session_user(&transaction, session)?;
+        let ended =
+            transaction.execute("DELETE FROM session WHERE device_id = ?1 AND user_id = ?2", params![id, user.id])?;
+        if ended == 0 {
+            return Err(ApiError::no_item(id));
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Gives the device id of a synced copy to the user who asks for it first in the workspace.
+    /// `conflict` for anybody else: two people's copies under one id would mix up their changes. The
+    /// caller has checked that the user is in the workspace.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for `/sync/v1`, which comes next"))]
+    pub fn claim_replica(&self, workspace_id: &str, device_id: &str, user_id: &str) -> Result<(), ApiError> {
+        // As the core makes them (`clock.rs`).
+        if device_id.len() != 16 || !device_id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(ApiError::bad_call("A device id is 16 lowercase hexadecimal digits."));
+        }
+        let connection = self.lock();
+        let owner = || {
+            connection
+                .prepare_cached("SELECT user_id FROM replica WHERE workspace_id = ?1 AND device_id = ?2")?
+                .query_row([workspace_id, device_id], |row| row.get::<_, String>(0))
+                .optional()
+        };
+        let mut found = owner()?;
+        // Only the first sync writes.
+        if found.is_none() {
+            connection.execute(
+                "INSERT INTO replica (workspace_id, device_id, user_id) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                [workspace_id, device_id, user_id],
+            )?;
+            found = owner()?;
+        }
+        if found.as_deref() == Some(user_id) {
+            return Ok(());
+        }
+        Err(ApiError::conflict("This copy of the workspace belongs to somebody else's account."))
     }
 
     pub fn me(&self, user_id: &str) -> Result<Me, ApiError> {
@@ -464,6 +570,16 @@ impl Accounts {
         transaction.execute("UPDATE workspace SET name = ?2 WHERE id = ?1", params![id, name])?;
         transaction.commit()?;
         Ok(WorkspaceInfo { id: id.into(), name, role: access.role })
+    }
+
+    /// Takes the workspace and all that hangs on it out of the accounts. Its files are the caller's.
+    pub fn delete_workspace(&self, session: &str, id: &str) -> Result<(), ApiError> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        access(&transaction, session, id)?.require(Role::Owner)?;
+        transaction.execute("DELETE FROM workspace WHERE id = ?1", [id])?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Ids of all workspaces, for `backup`.
@@ -681,7 +797,7 @@ impl Accounts {
     }
 
     /// A new account through an invite. When the email or handle is taken, the invite isn't used up.
-    pub fn join(&self, token: &str, user: &NewUser, session: &str) -> Result<Joined, ApiError> {
+    pub fn join(&self, token: &str, user: &NewUser, session: &NewSession) -> Result<Joined, ApiError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let (workspace_id, role) = use_invite(&transaction, token)?;
@@ -836,12 +952,20 @@ fn use_invite(transaction: &Transaction<'_>, token: &str) -> Result<(String, Rol
         .ok_or_else(invite_gone)
 }
 
-fn insert_session(transaction: &Transaction<'_>, session: &str, user_id: &str) -> Result<(), ApiError> {
+fn insert_session(transaction: &Transaction<'_>, session: &NewSession, user_id: &str) -> Result<(), ApiError> {
     let now = now_millis();
     transaction.execute("DELETE FROM session WHERE expires_at <= ?1", [now])?;
     transaction.execute(
-        "INSERT INTO session (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
-        params![session, user_id, now, now + SESSION_DAYS * DAY],
+        "INSERT INTO session (token_hash, user_id, created_at, expires_at, device_id, device_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            session.hash,
+            user_id,
+            now,
+            now + SESSION_DAYS * DAY,
+            session.device.as_ref().map(|_| new_id()),
+            session.device
+        ],
     )?;
     Ok(())
 }
@@ -959,6 +1083,51 @@ mod tests {
         NewUser { email: email.into(), name: name.into(), handle: None, password_hash: "hash".into() }
     }
 
+    fn browser(session: &str) -> NewSession {
+        NewSession { hash: session.into(), device: None }
+    }
+
+    #[test]
+    fn a_devices_session_slides_and_shows_when_it_was_used() {
+        let accounts = accounts();
+        accounts
+            .set_up(&user("a@x", "Ana"), "w", "Team", &NewSession { hash: "d".into(), device: Some("Mac".into()) })
+            .unwrap();
+        let device = accounts.devices("d").unwrap().remove(0);
+        assert!(device.current && device.last_used == device.created_at && device.id != "d");
+        // Used ten days ago.
+        let used = now_millis() - 10 * DAY;
+        accounts.lock().execute("UPDATE session SET expires_at = ?1", [used + SESSION_DAYS * DAY]).unwrap();
+        assert_eq!(accounts.devices("d").unwrap()[0].last_used, used);
+        assert!(accounts.use_session("d").unwrap().unwrap().1);
+        assert!(accounts.devices("d").unwrap()[0].last_used > now_millis() - DAY);
+    }
+
+    #[test]
+    fn a_replica_belongs_to_whoever_synced_it_first() {
+        let accounts = accounts();
+        let ana = accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("ana")).unwrap().user.id;
+        accounts.create_workspace("ana", "w2", "Second").unwrap();
+        accounts.create_invite("ana", "w", Role::Member, None, "for-bo").unwrap();
+        let bo = accounts.join("for-bo", &user("b@x", "Bo"), &browser("bo")).unwrap().me.user.id;
+        let device = "0123456789abcdef";
+        for _ in 0..2 {
+            accounts.claim_replica("w", device, &ana).unwrap();
+            assert_eq!(accounts.claim_replica("w", device, &bo).unwrap_err().kind, "conflict");
+        }
+        accounts.claim_replica("w2", device, &bo).unwrap();
+        accounts.claim_replica("w", "fedcba9876543210", &bo).unwrap();
+        // It outlives the membership, or somebody else could take it over meanwhile.
+        accounts.remove_member("ana", "w", &bo).unwrap();
+        assert_eq!(accounts.claim_replica("w", "fedcba9876543210", &ana).unwrap_err().kind, "conflict");
+        for wrong in ["", "0123456789ABCDEF", "0123456789abcde"] {
+            assert_eq!(accounts.claim_replica("w", wrong, &ana).unwrap_err().kind, "bad_call");
+        }
+        accounts.delete_workspace("ana", "w").unwrap();
+        let left: i64 = accounts.lock().query_row("SELECT COUNT(*) FROM replica", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 1);
+    }
+
     #[test]
     fn a_grant_narrows_and_never_widens() {
         let access = |role, grant| Access {
@@ -979,7 +1148,7 @@ mod tests {
     #[test]
     fn a_session_slides_and_then_ends() {
         let accounts = accounts();
-        accounts.set_up(&user("a@x", "Ana"), "w", "Team", "session").unwrap();
+        accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("session")).unwrap();
         let set_end = |end: i64| accounts.lock().execute("UPDATE session SET expires_at = ?1", [end]).unwrap();
         assert!(!accounts.use_session("session").unwrap().unwrap().1);
         set_end(now_millis() + DAY);
@@ -1019,22 +1188,22 @@ mod tests {
     #[test]
     fn an_expired_invite_does_not_work() {
         let accounts = accounts();
-        accounts.set_up(&user("a@x", "Ana"), "w", "Team", "session").unwrap();
+        accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("session")).unwrap();
         accounts.create_invite("session", "w", Role::Member, Some(1), "token").unwrap();
         assert_eq!(accounts.look_at_invite("token").unwrap().invited_by, "Ana");
         accounts.lock().execute("UPDATE invite SET expires_at = ?1", [now_millis()]).unwrap();
         assert!(accounts.invites("session", "w").unwrap().is_empty());
         assert_eq!(accounts.look_at_invite("token").unwrap_err().kind, "not_found");
-        assert_eq!(accounts.join("token", &user("b@x", "Bo"), "s2").unwrap_err().kind, "not_found");
+        assert_eq!(accounts.join("token", &user("b@x", "Bo"), &browser("s2")).unwrap_err().kind, "not_found");
         assert_eq!(accounts.accept_invite("session", "token").unwrap_err().kind, "not_found");
     }
 
     #[test]
     fn losing_a_role_ends_the_invites_it_allowed() {
         let accounts = accounts();
-        accounts.set_up(&user("a@x", "Ana"), "w", "Team", "ana").unwrap();
+        accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("ana")).unwrap();
         accounts.create_invite("ana", "w", Role::Owner, None, "for-bo").unwrap();
-        let bo = accounts.join("for-bo", &user("b@x", "Bo"), "bo").unwrap().me.user;
+        let bo = accounts.join("for-bo", &user("b@x", "Bo"), &browser("bo")).unwrap().me.user;
         let invite = |role, token| accounts.create_invite("bo", "w", role, None, token).unwrap();
         invite(Role::Owner, "owner");
         invite(Role::Member, "member");
@@ -1048,7 +1217,7 @@ mod tests {
     #[test]
     fn revisions_grow_past_every_reserved_block() {
         let accounts = accounts();
-        accounts.set_up(&user("a@x", "Ana"), "w", "Team", "s").unwrap();
+        accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("s")).unwrap();
         let first = accounts.reserve_revisions("w").unwrap();
         let second = accounts.reserve_revisions("w").unwrap();
         assert!(second >= first + REVISION_BLOCK);
@@ -1058,12 +1227,12 @@ mod tests {
     #[test]
     fn a_password_changed_meanwhile_starts_no_session() {
         let accounts = accounts();
-        let me = accounts.set_up(&user("a@x", "Ana"), "w", "Team", "s").unwrap();
+        let me = accounts.set_up(&user("a@x", "Ana"), "w", "Team", &browser("s")).unwrap();
         assert!(accounts.set_password(&me.user.id, Some("hash"), "new", None).unwrap());
         assert!(!accounts.set_password(&me.user.id, Some("hash"), "newer", None).unwrap());
-        assert!(accounts.sign_in(&me.user.id, "hash", "s2", None).unwrap().is_none());
+        assert!(accounts.sign_in(&me.user.id, "hash", &browser("s2"), None).unwrap().is_none());
         assert!(accounts.use_session("s").unwrap().is_none());
-        assert!(accounts.sign_in(&me.user.id, "new", "s2", None).unwrap().is_some());
+        assert!(accounts.sign_in(&me.user.id, "new", &browser("s2"), None).unwrap().is_some());
     }
 
     #[test]

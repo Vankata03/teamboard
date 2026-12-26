@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use openboard_server::{Config, Server};
@@ -8,6 +9,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_rustls::rustls;
+use tokio_rustls::rustls::pki_types::ServerName;
 
 pub const CODE: &str = "test-setup-code";
 pub const PASSWORD: &str = "a long password";
@@ -15,6 +18,9 @@ pub const PASSWORD: &str = "a long password";
 /// A server on a free port of 127.0.0.1, stopped and cleaned up when it's dropped.
 pub struct TestServer {
     pub config: Config,
+    /// Serves TLS, with the certificate of the data folder.
+    tls: bool,
+    pub fingerprint: String,
     running: Option<Running>,
 }
 
@@ -30,10 +36,18 @@ impl TestServer {
     }
 
     pub fn start_with(change: impl FnOnce(&mut Config)) -> Self {
+        Self::start_as(false, change)
+    }
+
+    pub fn start_tls() -> Self {
+        Self::start_as(true, |_| {})
+    }
+
+    fn start_as(tls: bool, change: impl FnOnce(&mut Config)) -> Self {
         let data = std::env::temp_dir().join(format!("openboard-server-{}", uuid::Uuid::new_v4()));
         let mut config = Config { data, setup_code: Some(CODE.into()), ..Config::default() };
         change(&mut config);
-        let mut server = Self { config, running: None };
+        let mut server = Self { config, tls, fingerprint: String::new(), running: None };
         server.run();
         server
     }
@@ -49,14 +63,23 @@ impl TestServer {
             .unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         self.config.listen = listener.local_addr().unwrap();
-        if !self.config.public_url.starts_with("https") {
+        if self.tls {
+            self.config.public_url = format!("https://{}", self.config.listen);
+        } else if !self.config.public_url.starts_with("https") {
             self.config.public_url = format!("http://{}", self.config.listen);
         }
         let server = Server::open(&self.config).unwrap();
         let (stop, stopped) = oneshot::channel();
-        let served = runtime.spawn(server.serve(listener, async {
+        let stopped = async {
             let _ = stopped.await;
-        }));
+        };
+        let served = if self.tls {
+            let certificate = server.certificate().unwrap();
+            self.fingerprint = certificate.fingerprint().to_string();
+            runtime.spawn(async move { server.serve_tls(listener, &certificate, stopped).await })
+        } else {
+            runtime.spawn(server.serve(listener, stopped))
+        };
         self.running = Some(Running { runtime, stop, served });
     }
 
@@ -73,13 +96,23 @@ impl TestServer {
             address: self.config.listen,
             origin: Some(self.config.public_url.clone()),
             cookie: None,
+            token: None,
+            tls: self.tls.then(|| pinned(&self.fingerprint)),
             extra: Vec::new(),
         }
     }
 
     /// Sets the server up: Ana owns its first workspace.
     pub fn owner(&self) -> Client {
-        let mut client = self.client();
+        self.set_up(self.client())
+    }
+
+    /// The same from the desktop app, which sends no origin.
+    pub fn owner_without_origin(&self) -> Client {
+        self.set_up(Client { origin: None, ..self.client() })
+    }
+
+    fn set_up(&self, mut client: Client) -> Client {
         let body = json!({
             "code": CODE, "email": "ana@example.com", "name": "Ana", "password": PASSWORD, "workspace": "Team"
         });
@@ -99,12 +132,87 @@ impl Drop for TestServer {
     }
 }
 
-/// One browser: it keeps its cookie, and sends the page's origin.
+/// A connection to the server, plain or TLS.
+pub trait Stream: Read + Write + Send {
+    /// How long a read waits.
+    fn wait(&self, time: Duration);
+}
+
+impl Stream for TcpStream {
+    fn wait(&self, time: Duration) {
+        self.set_read_timeout(Some(time)).unwrap();
+    }
+}
+
+impl Stream for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn wait(&self, time: Duration) {
+        self.sock.wait(time);
+    }
+}
+
+/// Trusts exactly the certificate with this fingerprint, as the desktop app does.
+#[derive(Debug)]
+struct Pin(String, rustls::crypto::CryptoProvider);
+
+pub fn pinned(fingerprint: &str) -> Arc<rustls::ClientConfig> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider.clone()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.into(), provider)))
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+impl rustls::client::danger::ServerCertVerifier for Pin {
+    fn verify_server_cert(
+        &self,
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::Digest;
+        let seen: String = sha2::Sha256::digest(certificate).iter().map(|byte| format!("{byte:02x}")).collect();
+        if seen == self.0 {
+            return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        }
+        Err(rustls::Error::General("another certificate".into()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signed: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, certificate, signed, &self.1.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signed: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, certificate, signed, &self.1.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.1.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// One browser, which keeps its cookie and sends the page's origin; or a device, which has a token.
 #[derive(Clone)]
 pub struct Client {
     address: SocketAddr,
     pub origin: Option<String>,
     pub cookie: Option<String>,
+    pub token: Option<String>,
+    pub tls: Option<Arc<rustls::ClientConfig>>,
     pub extra: Vec<(String, String)>,
 }
 
@@ -186,21 +294,36 @@ impl Client {
         self.send(method, &format!("/api/v1{path}"), headers, &body.map(|body| body.to_string()).unwrap_or_default())
     }
 
+    /// A new connection, with the TLS handshake done.
+    pub fn connect(&self) -> std::io::Result<Box<dyn Stream>> {
+        let mut stream = TcpStream::connect(self.address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let Some(config) = &self.tls else { return Ok(Box::new(stream)) };
+        let name = ServerName::from(self.address.ip());
+        let mut connection = rustls::ClientConnection::new(config.clone(), name).unwrap();
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream)?;
+        }
+        Ok(Box::new(rustls::StreamOwned::new(connection, stream)))
+    }
+
     /// One request on a connection of its own.
     pub fn send(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
-        let mut stream = TcpStream::connect(self.address).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let mut stream = self.connect().unwrap();
         let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", self.address);
         let origin = self.origin.iter().map(|value| ("Origin", value.as_str()));
         let cookie = self.cookie.iter().map(|value| ("Cookie", value.as_str()));
+        let token = self.token.as_ref().map(|token| format!("Bearer {token}"));
+        let token = token.iter().map(|value| ("Authorization", value.as_str()));
         let extra = self.extra.iter().map(|(name, value)| (name.as_str(), value.as_str()));
-        for (name, value) in origin.chain(cookie).chain(extra).chain(headers.iter().copied()) {
+        for (name, value) in origin.chain(cookie).chain(token).chain(extra).chain(headers.iter().copied()) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
         head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
         stream.write_all(head.as_bytes()).unwrap();
         // The server may answer and stop reading before a body that's too large has arrived.
         let _ = stream.write_all(body.as_bytes());
+        let _ = stream.flush();
         let mut answer = Vec::new();
         let _ = stream.read_to_end(&mut answer);
         let answer = String::from_utf8_lossy(&answer);
@@ -220,6 +343,18 @@ impl Client {
 
     pub fn sign_in(&mut self, email: &str, password: &str) -> Reply {
         self.post("/session", json!({ "email": email, "password": password }))
+    }
+
+    /// The same person on a desktop app, signed in with a token.
+    pub fn device(&self, email: &str, name: &str) -> Client {
+        let mut device = Client { origin: None, cookie: None, token: None, ..self.clone() };
+        let body = json!({ "email": email, "password": PASSWORD, "device": { "name": name } });
+        device.take_token(&device.clone().post("/session", body).ok());
+        device
+    }
+
+    pub fn take_token(&mut self, answer: &Value) {
+        self.token = Some(answer["token"].as_str().unwrap().to_string());
     }
 
     /// The id of the user's first workspace.
@@ -243,7 +378,7 @@ impl Client {
     /// Has somebody new join the workspace through an invite of this client's user.
     pub fn bring(&mut self, workspace: &str, name: &str, role: &str) -> Client {
         let token = self.invite(workspace, role);
-        let mut client = Client { cookie: None, ..self.clone() };
+        let mut client = Client { cookie: None, token: None, ..self.clone() };
         client.post("/invites/join", new_account(&token, name)).ok();
         client
     }

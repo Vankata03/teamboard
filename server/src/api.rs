@@ -16,14 +16,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
-use openboard_core::{ImportMode, ItemKind};
+use openboard_core::{ImportMode, ItemKind, ProjectStore};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::{
-    NewUser, ProjectRole, Role, SESSION_DAYS, User, checked_email, checked_handle, new_id, normalized_email,
-    now_millis, required_name, setup_done,
+    NewSession, NewUser, ProjectRole, Role, SESSION_DAYS, User, checked_email, checked_handle, new_id,
+    normalized_email, now_millis, required_name, setup_done,
 };
 use crate::error::ApiError;
 use crate::limits::{
@@ -38,6 +38,8 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_IMPORT: usize = 256 * 1024 * 1024;
 /// How long an import whose file has arrived waits for another workspace's to end.
 const IMPORT_WAIT: Duration = Duration::from_secs(2 * 60);
+/// The first and last version of the device sync protocol (`docs/architecture/SYNC.md`) spoken here.
+const SYNC_VERSIONS: (u32, u32) = (1, 1);
 const COOKIE: &str = "openboard_session";
 const REVISION: HeaderName = HeaderName::from_static("x-openboard-revision");
 /// The user a request is meant for. Every tab of a browser has the same cookie, so after another user
@@ -58,8 +60,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/session", post(sign_in).delete(sign_out))
         .route("/me", get(me).patch(rename_me))
         .route("/me/password", post(change_password))
+        .route("/me/devices", get(devices))
+        .route("/me/devices/{device_id}", delete(end_device))
         .route("/workspaces", post(create_workspace))
-        .route("/workspaces/{id}", patch(rename_workspace))
+        .route("/workspaces/{id}", patch(rename_workspace).delete(delete_workspace))
         .route("/workspaces/{id}/members", get(members))
         .route("/workspaces/{id}/members/{user_id}", patch(set_member_role).delete(remove_member))
         .route("/workspaces/{id}/grants", get(grants))
@@ -93,12 +97,42 @@ async fn other(method: Method, uri: Uri) -> Response {
     web::serve(method, uri).await
 }
 
-/// The signed-in user of a request, from its cookie.
+/// The signed-in user of a request, from its cookie or its token.
 #[derive(Clone)]
 pub(crate) struct Caller {
     pub user: User,
     /// The hash of the session's token, which names the session in the database.
     pub session: String,
+}
+
+/// What a request brings to say who sent it.
+#[derive(Clone)]
+enum Credential {
+    None,
+    /// A browser's cookie.
+    Cookie(String),
+    /// A device's token from `Authorization: Bearer`, or `None` when the header holds something else.
+    Bearer(Option<String>),
+}
+
+impl Credential {
+    /// A request with `Authorization` never counts for its cookie, not even when the header is of no use:
+    /// it would act for somebody else than it says.
+    fn of(headers: &HeaderMap) -> Self {
+        let mut given = headers.get_all(header::AUTHORIZATION).iter();
+        let Some(value) = given.next() else {
+            return cookie_token(headers).map_or(Self::None, Self::Cookie);
+        };
+        let token = value
+            .to_str()
+            .ok()
+            .filter(|_| given.next().is_none())
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace));
+        Self::Bearer(token.map(str::to_string))
+    }
 }
 
 /// The address a request came from, as the limits count it.
@@ -163,6 +197,7 @@ async fn arriving(request: Request, wait: Duration) -> Result<Bytes, ApiError> {
 /// headers that all answers have.
 async fn guard(State(app): Shared, mut request: Request, next: Next) -> Response {
     let api = in_api(request.uri().path());
+    let bearer = request.headers().contains_key(header::AUTHORIZATION);
     let mut renewed = None;
     let mut response = match check_source(&app, &request).and(Ok(api)) {
         Err(error) => error.into_response(),
@@ -180,6 +215,9 @@ async fn guard(State(app): Shared, mut request: Request, next: Next) -> Response
         && !headers.contains_key(header::SET_COOKIE)
     {
         headers.insert(header::SET_COOKIE, cookie);
+    }
+    if bearer {
+        headers.remove(header::SET_COOKIE);
     }
     if api {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -215,12 +253,18 @@ fn check_source(app: &App, request: &Request) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Puts the caller and their address on the request. Answers the cookie again when the session's end
+/// Puts the caller, their credential and their address on the request. Answers the cookie again when the session's end
 /// moved.
 async fn find_caller(app: &Arc<App>, request: &mut Request) -> Result<Option<HeaderValue>, ApiError> {
     let address = address_key(client_address(app, request));
     request.extensions_mut().insert(Address(address));
-    let Some(token) = session_token(request.headers()) else { return Ok(None) };
+    let credential = Credential::of(request.headers());
+    request.extensions_mut().insert(credential.clone());
+    let (token, browser) = match credential {
+        Credential::Cookie(token) => (token, true),
+        Credential::Bearer(Some(token)) => (token, false),
+        Credential::Bearer(None) | Credential::None => return Ok(None),
+    };
     let session = token_hash(&token);
     let used = session.clone();
     let found = app.blocking(move |app| app.accounts.use_session(&used)).await?;
@@ -229,7 +273,7 @@ async fn find_caller(app: &Arc<App>, request: &mut Request) -> Result<Option<Hea
         return Err(ApiError::signed_out());
     }
     request.extensions_mut().insert(Caller { user, session });
-    Ok(if moved { Some(cookie(app, &token, SESSION_DAYS)?) } else { None })
+    Ok(if moved && browser { Some(cookie(app, &token, SESSION_DAYS)?) } else { None })
 }
 
 fn client_address(app: &App, request: &Request) -> IpAddr {
@@ -243,7 +287,7 @@ fn client_address(app: &App, request: &Request) -> IpAddr {
     forwarded.or(peer).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
 }
 
-fn session_token(headers: &HeaderMap) -> Option<String> {
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -266,7 +310,37 @@ fn ok(value: impl Serialize) -> Response {
     Json(json!({ "ok": value })).into_response()
 }
 
-fn signed_in(app: &App, me: impl Serialize, token: &str) -> Answer {
+/// The device that asks to be signed in, in place of a browser.
+#[derive(Deserialize)]
+struct DeviceBody {
+    name: String,
+}
+
+/// A session about to start, with the token that will be its user's.
+struct Starting {
+    token: String,
+    session: NewSession,
+}
+
+impl Starting {
+    /// Before anything is checked or counted: a request that can't get an answer it could use is wrong.
+    fn new(device: Option<DeviceBody>, credential: &Credential) -> Result<Self, ApiError> {
+        let device = device.map(|device| required_name(&device.name, "The device's name")).transpose()?;
+        if device.is_none() && matches!(credential, Credential::Bearer(_)) {
+            return Err(ApiError::bad_call("A request with an Authorization header signs in a device. Name it."));
+        }
+        let token = new_token()?;
+        Ok(Self { session: NewSession { hash: token_hash(&token), device }, token })
+    }
+}
+
+/// The answer that signs in: a browser gets its token as a cookie, a device in the answer.
+fn signed_in(app: &App, me: impl Serialize, token: &str, device: bool) -> Answer {
+    if device {
+        let mut me = serde_json::to_value(me).map_err(ApiError::internal)?;
+        me["token"] = json!(token);
+        return Ok(ok(me));
+    }
     let mut response = ok(me);
     response.headers_mut().insert(header::SET_COOKIE, cookie(app, token, SESSION_DAYS)?);
     Ok(response)
@@ -333,7 +407,23 @@ impl App {
 
 async fn server(State(app): Shared) -> Answer {
     let setup_needed = app.blocking(|app| app.accounts.setup_needed()).await?;
-    Ok(ok(json!({ "version": env!("CARGO_PKG_VERSION"), "setup_needed": setup_needed })))
+    Ok(ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "setup_needed": setup_needed,
+        "sync": { "min": SYNC_VERSIONS.0, "max": SYNC_VERSIONS.1 },
+        "core": app.export_version,
+    })))
+}
+
+/// The version of the core's export format. The core has it in private, so this reads it from an export
+/// of an empty store; a constant from `openboard_core` can take its place.
+pub(crate) fn export_version() -> Result<u32, ApiError> {
+    #[derive(Deserialize)]
+    struct Export {
+        version: u32,
+    }
+    let export = ProjectStore::open(":memory:".into())?.export_json()?;
+    serde_json::from_str(&export).map(|Export { version }| version).map_err(ApiError::internal)
 }
 
 #[derive(Deserialize)]
@@ -348,12 +438,20 @@ struct AccountBody {
 struct SetupBody {
     code: String,
     workspace: String,
+    device: Option<DeviceBody>,
     #[serde(flatten)]
     account: AccountBody,
 }
 
-async fn set_up(State(app): Shared, Extension(Address(address)): Extension<Address>, body: Body) -> Answer {
-    let SetupBody { code, workspace, account } = read(body)?;
+async fn set_up(
+    State(app): Shared,
+    Extension(Address(address)): Extension<Address>,
+    Extension(credential): Extension<Credential>,
+    body: Body,
+) -> Answer {
+    let SetupBody { code, workspace, device, account } = read(body)?;
+    let Starting { token, session } = Starting::new(device, &credential)?;
+    let device = session.device.is_some();
     app.limits.take(&SETUP_ADDRESS, &address)?;
     let needed = app.blocking(|app| app.accounts.setup_needed()).await?;
     let Some(expected) = app.setup_code.as_ref().filter(|_| needed) else { return Err(setup_done()) };
@@ -363,26 +461,28 @@ async fn set_up(State(app): Shared, Extension(Address(address)): Extension<Addre
     app.limits.refund(&SETUP_ADDRESS, &address);
     let workspace = required_name(&workspace, "The workspace's name")?;
     let user = app.new_user(account).await?;
-    let token = new_token()?;
-    let session = token_hash(&token);
     let me =
         app.blocking(move |app| app.new_workspace(|id| app.accounts.set_up(&user, id, &workspace, &session))).await?;
-    signed_in(&app, me, &token)
+    signed_in(&app, me, &token, device)
 }
 
 #[derive(Deserialize)]
 struct SignInBody {
     email: String,
     password: String,
+    device: Option<DeviceBody>,
 }
 
 async fn sign_in(
     State(app): Shared,
     Extension(Address(address)): Extension<Address>,
+    Extension(credential): Extension<Credential>,
     old: Result<Caller, ApiError>,
     body: Body,
 ) -> Answer {
-    let SignInBody { email, password } = read(body)?;
+    let SignInBody { email, password, device } = read(body)?;
+    let Starting { token, session } = Starting::new(device, &credential)?;
+    let device = session.device.is_some();
     let email = normalized_email(&email);
     let attempt = PasswordAttempt::new(&email, &address);
     let [pair, account] = attempt.rules();
@@ -393,9 +493,9 @@ async fn sign_in(
         app.hashing(move || Ok(password_matches(&password, checked.as_ref().map(|(_, hash)| hash.as_str())))).await?;
     let wrong = || ApiError::invalid("The email or the password isn't right.");
     let (user_id, hash) = stored.filter(|_| matches).ok_or_else(wrong)?;
-    let token = new_token()?;
-    let session = token_hash(&token);
-    let old = old.ok().map(|caller| caller.session);
+    // A browser that signs a device in keeps its own session.
+    let same_kind = device == matches!(credential, Credential::Bearer(_));
+    let old = old.ok().filter(|_| same_kind).map(|caller| caller.session);
     let me = app
         .blocking(move |app| {
             let me = app.accounts.sign_in(&user_id, &hash, &session, old.as_deref())?;
@@ -406,7 +506,7 @@ async fn sign_in(
         .ok_or_else(wrong)?;
     app.limits.refund(&SIGN_IN_ADDRESS, &address);
     attempt.succeeded(&app);
-    signed_in(&app, me, &token)
+    signed_in(&app, me, &token, device)
 }
 
 async fn sign_out(State(app): Shared, caller: Result<Caller, ApiError>) -> Answer {
@@ -476,6 +576,20 @@ async fn change_password(
     if changed { Ok(ok(Value::Null)) } else { Err(wrong()) }
 }
 
+async fn devices(State(app): Shared, caller: Caller) -> Answer {
+    app.blocking(move |app| app.accounts.devices(&caller.session)).await.map(ok)
+}
+
+async fn end_device(State(app): Shared, Path(id): Path<String>, caller: Caller) -> Answer {
+    app.blocking(move |app| {
+        app.accounts.end_device(&caller.session, &id)?;
+        app.access_changed();
+        Ok(())
+    })
+    .await
+    .map(ok)
+}
+
 // Workspaces, members and invites
 
 impl App {
@@ -508,6 +622,10 @@ async fn create_workspace(State(app): Shared, caller: Caller, body: Body) -> Ans
 async fn rename_workspace(State(app): Shared, Path(id): Path<String>, caller: Caller, body: Body) -> Answer {
     let NameBody { name } = read(body)?;
     app.changing_members(caller, id, move |app, session, id| app.accounts.rename_workspace(session, id, &name)).await
+}
+
+async fn delete_workspace(State(app): Shared, Path(id): Path<String>, caller: Caller) -> Answer {
+    app.delete_workspace(&caller.session, &id).await.map(ok)
 }
 
 async fn members(State(app): Shared, Path(id): Path<String>, caller: Caller) -> Answer {
@@ -668,27 +786,33 @@ async fn accept_invite(
 #[derive(Deserialize)]
 struct JoinBody {
     token: String,
+    device: Option<DeviceBody>,
     #[serde(flatten)]
     account: AccountBody,
 }
 
-async fn join(State(app): Shared, Extension(Address(address)): Extension<Address>, body: Body) -> Answer {
-    let JoinBody { token: invite, account } = read(body)?;
+async fn join(
+    State(app): Shared,
+    Extension(Address(address)): Extension<Address>,
+    Extension(credential): Extension<Credential>,
+    body: Body,
+) -> Answer {
+    let JoinBody { token: invite, device, account } = read(body)?;
+    let Starting { token, session } = Starting::new(device, &credential)?;
+    let device = session.device.is_some();
     // The invite first: nobody without one learns whether an email is taken, or keeps the server
     // hashing.
     let rules = [(&INVITE_ADDRESS, address.as_str())];
     let looked = invite.clone();
     app.trying_invite(&rules, move |app| app.accounts.look_at_invite(&looked)).await?;
     let user = app.new_user(account).await?;
-    let token = new_token()?;
-    let session = token_hash(&token);
     let joining = app.trying_invite(&rules, move |app| {
         let joined = app.accounts.join(&invite, &user, &session)?;
         app.joined(&joined.workspace_id);
         Ok(joined)
     });
     let joined = joining.await?;
-    signed_in(&app, joined, &token)
+    signed_in(&app, joined, &token, device)
 }
 
 // The workspace's data
