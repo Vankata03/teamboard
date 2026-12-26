@@ -69,9 +69,8 @@ fn a_request_with_a_token_ignores_the_cookie() {
 
     // A header that is no use doesn't fall back to the cookie either.
     let token = both.token.take().unwrap();
-    let mut wrong: Vec<Vec<String>> = ["", "Bearer", "Bearer ", "Basic YTpi", "Bearer nobody", "nonsense"]
-        .map(|value| vec![value.to_string()])
-        .into();
+    let mut wrong: Vec<Vec<String>> =
+        ["", "Bearer", "Bearer ", "Bearer nobody", "nonsense"].map(|value| vec![value.to_string()]).into();
     wrong.extend([
         vec![token.clone()],
         vec![format!("Bearer {token} {token}")],
@@ -86,7 +85,9 @@ fn a_request_with_a_token_ignores_the_cookie() {
         assert_eq!(both.delete("/session").header("set-cookie"), None);
         both.get("/server").ok();
     }
-    ana.get("/me").ok();
+    // A proxy's own password check goes on every request of a browser, and changes nothing.
+    both.extra = vec![("Authorization".into(), "Basic YTpi".into())];
+    assert_eq!(both.get("/me").ok()["user"]["handle"], "ana");
     both.extra = vec![("Authorization".into(), format!("bearer {token}"))];
     assert_eq!(both.get("/me").ok()["user"]["handle"], "bo");
 }

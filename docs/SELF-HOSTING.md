@@ -72,12 +72,11 @@ An owner or admin can also narrow what one member or viewer may do in a single p
 
 The server itself speaks plain HTTP, so on the internet it needs a reverse proxy in front that adds HTTPS. Without HTTPS, passwords and everything else can be read on the way. In the example, Caddy gets the certificate and renews it, and the server's own port isn't published, so nobody can go around Caddy.
 
-You can use another proxy, such as nginx or Traefik. It has to do five things:
+You can use another proxy, such as nginx or Traefik. It has to do four things:
 
 - **Pass WebSockets on.** The app gets its live updates through one, at `/api/v1/workspaces/…/events`. Caddy and Traefik do this by themselves; nginx needs the `Upgrade` and `Connection` headers set. The server sends something every 30 seconds, so a timeout for silent connections must be longer than that.
 - **Add the visitor's address to `X-Forwarded-For`**, as the last entry or the only one. The server needs it to count failed sign-ins for each address.
 - **Serve the app at the root of its domain.** An address with a path, like `https://example.com/board`, doesn't work.
-- **Keep its own passwords to itself.** If the proxy asks visitors for a password (basic authentication), it must remove the `Authorization` header before it passes a request on. The server takes that header for a desktop app's sign-in, and wouldn't look at the browser's cookie.
 - **Let large requests through** if you import large files. The server takes imports of up to 256 MiB; nginx stops at 1 MB unless `client_max_body_size` is set.
 
 This is an nginx `location` that does all of it, for a server on the same computer:

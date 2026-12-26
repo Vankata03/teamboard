@@ -119,7 +119,7 @@ impl Credential {
     /// A request with `Authorization` never counts for its cookie, not even when the header is of no use:
     /// it would act for somebody else than it says.
     fn of(headers: &HeaderMap) -> Self {
-        let mut given = headers.get_all(header::AUTHORIZATION).iter();
+        let mut given = authorizations(headers);
         let Some(value) = given.next() else {
             return cookie_token(headers).map_or(Self::None, Self::Cookie);
         };
@@ -133,6 +133,14 @@ impl Credential {
             .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace));
         Self::Bearer(token.map(str::to_string))
     }
+}
+
+/// The `Authorization` headers that are for this server. A browser sends the password that a proxy in
+/// front asked for with every request, as `Basic`; that one is the proxy's.
+fn authorizations(headers: &HeaderMap) -> impl Iterator<Item = &HeaderValue> {
+    let for_proxy =
+        |value: &HeaderValue| value.as_bytes().get(..6).is_some_and(|start| start.eq_ignore_ascii_case(b"basic "));
+    headers.get_all(header::AUTHORIZATION).iter().filter(move |value| !for_proxy(value))
 }
 
 /// The address a request came from, as the limits count it.
@@ -197,7 +205,7 @@ async fn arriving(request: Request, wait: Duration) -> Result<Bytes, ApiError> {
 /// headers that all answers have.
 async fn guard(State(app): Shared, mut request: Request, next: Next) -> Response {
     let api = in_api(request.uri().path());
-    let bearer = request.headers().contains_key(header::AUTHORIZATION);
+    let bearer = authorizations(request.headers()).next().is_some();
     let mut renewed = None;
     let mut response = match check_source(&app, &request).and(Ok(api)) {
         Err(error) => error.into_response(),
