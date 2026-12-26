@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db;
 use crate::error::CoreError;
+use crate::feed::{self, Target};
 use crate::model::{
     AgentSession, Cycle, DEFAULT_PROJECT_ICON, ItemLink, Lane, LinkKind, Module, OutsideLink, PROJECT_COLORS, Pin,
     Project, TaskChange, TaskItem, TaskLabel, TaskStatus, normalize_agent, normalized_key, normalized_theme_colors,
@@ -20,7 +21,7 @@ const FORMAT: &str = "openboard";
 /// Older files still import:
 /// tasks land in lanes by status and get keys and numbers on the way in, and projects get the
 /// default theme.
-const VERSION: u32 = 14;
+pub(crate) const VERSION: u32 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +62,36 @@ struct ExportFile {
     /// Version 13: tasks' links to items outside OpenBoard, made by connectors.
     #[serde(default)]
     outside_links: Vec<OutsideLink>,
+}
+
+/// The orders an import can change without a field of its own to say so: of projects, and of each
+/// file project's lanes, pins, and tasks by lane. Kept from before and recorded after.
+type Orders = Vec<(&'static str, String, String, &'static str, Vec<String>)>;
+
+fn orders(connection: &Connection, file: &ExportFile) -> Result<Orders, CoreError> {
+    let sql = "SELECT id FROM project WHERE ?1 = ?1 ORDER BY sort_order, created_at";
+    let mut orders: Orders = vec![("project", String::new(), String::new(), "projects", db::ids(connection, sql, "")?)];
+    for project in &file.projects {
+        let id = &project.id;
+        let lanes: Vec<String> = db::lanes(connection, id)?.into_iter().map(|lane| lane.id).collect();
+        for lane in &lanes {
+            orders.push(("lane", lane.clone(), id.clone(), "tasks", db::task_ids_in_lane(connection, lane)?));
+        }
+        orders.push(("project", id.clone(), id.clone(), "lanes", lanes));
+        let pins = db::pins(connection, Some(id))?.into_iter().map(|pin| pin.id).collect();
+        orders.push(("project", id.clone(), id.clone(), "pins", pins));
+    }
+    Ok(orders)
+}
+
+/// Records each order that isn't what it was, so the feed has all of an import.
+fn record_orders(connection: &Connection, before: &Orders, after: &Orders) -> Result<(), CoreError> {
+    for (entity, id, project_id, field, order) in after {
+        let old = before.iter().find(|old| (old.0, &old.1, old.3) == (*entity, id, *field));
+        let target = Target { entity, id, project_id };
+        feed::record_order(connection, &target, field, old.map_or(&[][..], |old| &old.4), order, false)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn export(connection: &Connection) -> Result<String, CoreError> {
@@ -164,7 +195,13 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     validate(&file)?;
 
     let transaction = db::write(connection)?;
+    let bound = crate::sync::is_bound(&transaction)?;
+    let orders_before = orders(&transaction, &file)?;
     if mode == ImportMode::Replace {
+        crate::sync::refuse_when_bound(
+            &transaction,
+            "This workspace syncs with a team server, so a file can't replace it. Merge the file instead.",
+        )?;
         record_replaced(&transaction, &file)?;
         transaction.execute_batch(
             "DELETE FROM outside_link; DELETE FROM item_link; DELETE FROM task_change; DELETE FROM pin; DELETE FROM task; DELETE FROM label; \
@@ -251,14 +288,16 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
          OR lane_id IN (SELECT id FROM lane WHERE status = 'done'))",
         [],
     )?;
-    // History of tasks in the file replaces what the store had for them.
-    let with_history: HashSet<&str> = file.history.iter().map(|change| change.task_id.as_str()).collect();
+    // History of tasks in the file replaces what the store had for them, except on a synced store:
+    // there the server writes History, and what the file says never reaches it.
+    let history: &[TaskChange] = if bound { &[] } else { &file.history };
+    let with_history: HashSet<&str> = history.iter().map(|change| change.task_id.as_str()).collect();
     for task_id in &with_history {
         if db::task(&transaction, task_id).is_ok() {
             transaction.execute("DELETE FROM task_change WHERE task_id = ?1", [task_id])?;
         }
     }
-    for change in &file.history {
+    for change in history {
         if with_history.contains(change.task_id.as_str()) && db::task(&transaction, &change.task_id).is_ok() {
             db::record_change(&transaction, change, false)?;
         }
@@ -306,6 +345,7 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
             db::upsert_outside_link(&transaction, &link)?;
         }
     }
+    record_orders(&transaction, &orders_before, &orders(&transaction, &file)?)?;
     transaction.commit()?;
 
     Ok(ImportSummary { projects: file.projects.len() as u32, tasks: file.tasks.len() as u32 })

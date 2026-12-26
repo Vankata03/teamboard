@@ -140,6 +140,8 @@ const DENIED: &[(&str, &str)] = &[
     ("connector_state", "connectors run on a desktop"),
     ("set_connector_state", "connectors run on a desktop"),
     ("data_version", "the revision and the socket take its place"),
+    ("sync_refused", "a list a desktop keeps for itself"),
+    ("sync_clear_refused", "a list a desktop keeps for itself"),
     ("export_json", "GET …/export"),
     ("export_project_json", "GET …/export?project="),
     ("import_json", "POST …/import"),

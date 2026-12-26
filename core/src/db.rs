@@ -37,6 +37,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     add_connector_state,
     ensure_task_agent,
     add_link_target_project,
+    add_device_sync,
 ];
 
 pub(crate) const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
@@ -684,6 +685,44 @@ fn add_link_target_project(conn: &Connection) -> Result<(), CoreError> {
     add_column(conn, "task_change", "target_project", "TEXT NOT NULL DEFAULT ''")
 }
 
+/// A store bound to a workspace on a server (`sync`): the binding with its place there, the projects
+/// it has whole, and changes the server refused. History keeps the server's number of an entry that
+/// came from there (0 for one made here), and an entry about a deleted link the project of its target.
+fn add_device_sync(conn: &Connection) -> Result<(), CoreError> {
+    add_column(conn, "task_change", "number", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "entity_change", "number", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "entity_change", "target_project", "TEXT NOT NULL DEFAULT ''")?;
+    conn.execute_batch(
+        r"
+        CREATE TABLE IF NOT EXISTS sync_binding (
+            one        INTEGER PRIMARY KEY CHECK (one = 1),
+            server     TEXT NOT NULL,
+            workspace  TEXT NOT NULL,
+            user       TEXT NOT NULL,
+            cursor     TEXT,
+            pushed     INTEGER NOT NULL DEFAULT 0,
+            revision   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS sync_have (project_id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS sync_refused (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            at          INTEGER NOT NULL,
+            project_id  TEXT NOT NULL,
+            entity      TEXT NOT NULL,
+            entity_id   TEXT NOT NULL,
+            title       TEXT NOT NULL,
+            op          TEXT NOT NULL,
+            field       TEXT NOT NULL,
+            value       TEXT NOT NULL,
+            reason      TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS task_change_made_here ON task_change (seq) WHERE number = 0;
+        CREATE INDEX IF NOT EXISTS entity_change_by_number ON entity_change (number) WHERE number != 0;
+        ",
+    )?;
+    Ok(())
+}
+
 /// What device sync and connectors need to keep every incoming change: the newest clock of each
 /// field, and History entries that say where a change came from and what became of it.
 fn add_sync_history(conn: &Connection) -> Result<(), CoreError> {
@@ -781,12 +820,14 @@ pub(crate) struct LatestChange {
     pub actor: String,
     /// Empty for an edit made here; `applied`, `older`, … for one that came from another device.
     pub outcome: String,
+    /// The entry's number on the team server it came from; 0 for one made here.
+    pub number: i64,
 }
 
 /// The task's most recently kept change: its row number, time, field, old value, actor, and outcome.
 pub(crate) fn latest_change(conn: &Connection, task_id: &str) -> Result<Option<LatestChange>, CoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT seq, at, field, old_value, actor, outcome FROM task_change WHERE task_id = ?1
+        "SELECT seq, at, field, old_value, actor, outcome, number FROM task_change WHERE task_id = ?1
          ORDER BY seq DESC LIMIT 1",
     )?;
     let mut rows = statement.query([task_id])?;
@@ -798,6 +839,7 @@ pub(crate) fn latest_change(conn: &Connection, task_id: &str) -> Result<Option<L
             old_value: row.get(3)?,
             actor: row.get(4)?,
             outcome: row.get(5)?,
+            number: row.get(6)?,
         }),
         None => None,
     })
@@ -864,7 +906,7 @@ pub(crate) fn task_changes(conn: &Connection, task_id: Option<&str>) -> Result<V
     let order = if task_id.is_some() { "DESC" } else { "ASC" };
     let sql = format!(
         "SELECT task_id, at, field, old_value, new_value, actor, outcome, target_project, seq FROM task_change
-         WHERE ?1 IS NULL OR task_id = ?1 ORDER BY at {order}, seq {order}"
+         WHERE ?1 IS NULL OR task_id = ?1 ORDER BY at {order}, number = 0 {order}, number {order}, seq {order}"
     );
     let changes = conn
         .prepare_cached(&sql)?
@@ -1407,6 +1449,15 @@ pub(crate) fn all_tasks(conn: &Connection) -> Result<Vec<TaskItem>, CoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A project's tasks, archived ones too, in no order.
+pub(crate) fn all_tasks_of(conn: &Connection, project_id: &str) -> Result<Vec<TaskItem>, CoreError> {
+    let sql =
+        format!("SELECT {TASK_COLUMNS} FROM task t WHERE t.lane_id IN (SELECT id FROM lane WHERE project_id = ?1)");
+    let mut statement = conn.prepare_cached(&sql)?;
+    let rows = statement.query_map([project_id], task_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub(crate) fn task(conn: &Connection, id: &str) -> Result<TaskItem, CoreError> {
     let sql = format!("SELECT {TASK_COLUMNS} FROM task t WHERE t.id = ?1");
     conn.query_row(&sql, [id], task_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
@@ -1528,12 +1579,12 @@ pub(crate) fn in_write<T>(conn: &Connection, write: impl FnOnce() -> Result<T, C
     }
 }
 
-fn pin(conn: &Connection, id: &str) -> Result<Option<Pin>, CoreError> {
+pub(crate) fn pin(conn: &Connection, id: &str) -> Result<Option<Pin>, CoreError> {
     let sql = format!("SELECT {PIN_COLUMNS} FROM pin WHERE id = ?1");
     Ok(conn.query_row(&sql, [id], pin_from_row).optional()?)
 }
 
-fn ids(conn: &Connection, sql: &str, key: &str) -> Result<Vec<String>, CoreError> {
+pub(crate) fn ids(conn: &Connection, sql: &str, key: &str) -> Result<Vec<String>, CoreError> {
     let mut statement = conn.prepare_cached(sql)?;
     let rows = statement.query_map([key], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1710,7 +1761,7 @@ pub(crate) fn delete_row(conn: &Connection, entity: &str, id: &str) -> Result<us
 
 /// A History entry for a deleted item that outlives it (a task's own History goes with the task),
 /// with the whole row as it was, so it can be brought back.
-fn keep_deleted(conn: &Connection, entity: &str, id: &str, project_id: &str) -> Result<(), CoreError> {
+pub(crate) fn keep_deleted(conn: &Connection, entity: &str, id: &str, project_id: &str) -> Result<(), CoreError> {
     let Some(actor) = feed::actor(conn) else { return Ok(()) };
     let json = |value: Result<serde_json::Value, serde_json::Error>| value.unwrap_or_default();
     let (name, row) = match entity {
@@ -1725,9 +1776,14 @@ fn keep_deleted(conn: &Connection, entity: &str, id: &str, project_id: &str) -> 
             .map(|row| (format!("{} {}", row.connector, row.outside_id), json(serde_json::to_value(row))))?,
         _ => (String::new(), json(serde_json::to_value(pin(conn, id)?))),
     };
+    let target_project = match row["target_item"].as_str() {
+        Some(target) if entity == "link" => task(conn, target)?.project_id,
+        _ => String::new(),
+    };
     conn.prepare_cached(
-        "INSERT INTO entity_change (entity, entity_id, project_id, at, field, old_value, actor, device, clock, old_raw)
-         VALUES (?1, ?2, ?3, ?4, 'deleted', ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO entity_change (entity, entity_id, project_id, at, field, old_value, actor, device, clock, old_raw,
+                                    target_project)
+         VALUES (?1, ?2, ?3, ?4, 'deleted', ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute(params![
         entity,
@@ -1738,7 +1794,8 @@ fn keep_deleted(conn: &Connection, entity: &str, id: &str, project_id: &str) -> 
         actor,
         device_id(conn)?,
         next_clock(conn)?,
-        row.to_string()
+        row.to_string(),
+        target_project
     ])?;
     Ok(())
 }
