@@ -19,7 +19,7 @@ RUN pnpm build
 FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS build
 WORKDIR /src
 ARG TARGETARCH
-# SQLite and libdbus are C code compiled into the server, so another processor needs its C compiler and
+# SQLite, libdbus and aws-lc (TLS) are C code compiled into the server, so another processor needs its C compiler and
 # linker too.
 RUN <<'EOF'
 set -eu

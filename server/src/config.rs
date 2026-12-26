@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use axum::http::Uri;
 
-/// How a server runs. The binary reads it from the environment; the desktop app will fill it in.
+/// How a server runs. The binary reads it from the environment; the desktop app fills it in.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Folder with `server.sqlite` and `workspaces/<id>/OpenBoard.sqlite`.

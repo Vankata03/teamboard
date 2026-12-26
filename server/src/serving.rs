@@ -16,9 +16,13 @@ use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_rustls::server::TlsStream;
+use tokio_rustls::{Accept, TlsAcceptor};
 
 use crate::{App, api};
 
@@ -32,7 +36,12 @@ pub(crate) struct Connection {
     _permit: Arc<OwnedSemaphorePermit>,
 }
 
-pub(crate) async fn serve(app: &Arc<App>, listener: TcpListener, stop: impl Future<Output = ()> + Send) {
+pub(crate) async fn serve(
+    app: &Arc<App>,
+    listener: TcpListener,
+    tls: Option<&TlsAcceptor>,
+    stop: impl Future<Output = ()> + Send,
+) {
     let router = TowerToHyperService::new(api::router(app.clone()));
     let connections = Arc::new(Semaphore::new(app.bounds.connections as usize));
     let mut open = JoinSet::new();
@@ -43,7 +52,18 @@ pub(crate) async fn serve(app: &Arc<App>, listener: TcpListener, stop: impl Futu
             Some(_) = open.join_next() => {}
             (stream, peer, permit) = accept(&listener, &connections) => {
                 let connection = Connection { _permit: Arc::new(permit) };
-                open.spawn(converse(app.clone(), router.clone(), stream, peer, connection));
+                let (app, router) = (app.clone(), router.clone());
+                match tls {
+                    None => drop(open.spawn(converse(app, router, stream, peer, connection))),
+                    Some(tls) => {
+                        let handshake = tls.accept(stream);
+                        open.spawn(async move {
+                            if let Some(stream) = shake_hands(&app, handshake).await {
+                                converse(app, router, stream, peer, connection).await;
+                            }
+                        });
+                    }
+                }
             }
         }
     }
@@ -51,7 +71,21 @@ pub(crate) async fn serve(app: &Arc<App>, listener: TcpListener, stop: impl Futu
     drop(listener);
     app.stopping.send_replace(true);
     // Sockets are tasks of their own; they too have ended when every permit is back.
-    let _ = tokio::time::timeout(STOP_WITHIN, connections.acquire_many(app.bounds.connections)).await;
+    let deadline = Instant::now() + STOP_WITHIN;
+    let _ = tokio::time::timeout_at(deadline, connections.acquire_many(app.bounds.connections)).await;
+    open.shutdown().await;
+    drop(router);
+    app.leave_folder(deadline).await;
+}
+
+/// Finishes a TLS handshake. `None` when it fails, takes too long, or the server stops meanwhile.
+async fn shake_hands(app: &App, handshake: Accept<TcpStream>) -> Option<TlsStream<TcpStream>> {
+    let mut stopping = app.stopping.subscribe();
+    tokio::select! {
+        // One that failed is the client's affair, like a connection that broke.
+        done = tokio::time::timeout(app.bounds.handshake, handshake) => done.ok()?.ok(),
+        _ = async { stopping.wait_for(|stopping| *stopping).await.map(drop) } => None,
+    }
 }
 
 async fn accept(listener: &TcpListener, connections: &Arc<Semaphore>) -> (TcpStream, SocketAddr, OwnedSemaphorePermit) {
@@ -78,7 +112,7 @@ async fn accept(listener: &TcpListener, connections: &Arc<Semaphore>) -> (TcpStr
 async fn converse(
     app: Arc<App>,
     router: TowerToHyperService<axum::Router>,
-    stream: TcpStream,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: SocketAddr,
     connection: Connection,
 ) {

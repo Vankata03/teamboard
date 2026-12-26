@@ -8,6 +8,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::accounts::{Accounts, REVISION_BLOCK};
 use crate::error::ApiError;
+use crate::folder::DataFolder;
 
 /// How often a workspace that somebody follows is checked for changes made straight in its file.
 const POLL: Duration = Duration::from_millis(500);
@@ -20,7 +21,6 @@ pub(crate) const MAX_WAITING: usize = 256;
 pub(crate) struct Workspace {
     id: String,
     path: PathBuf,
-    store: Arc<ProjectStore>,
     accounts: Arc<Accounts>,
     /// Only whoever has the turn takes this lock, so nobody waits for it.
     seen: Mutex<Seen>,
@@ -32,9 +32,13 @@ pub(crate) struct Workspace {
     /// Moves with every change; sockets follow it.
     revision: watch::Sender<u64>,
     polling: AtomicBool,
+    /// Last, so the file is closed before another server may have the data folder.
+    _folder: Arc<DataFolder>,
 }
 
 struct Seen {
+    /// `None` once the workspace is deleted.
+    store: Option<Arc<ProjectStore>>,
     /// The store's `data_version`, which moves when another process changed the file.
     data_version: i64,
     /// Revisions from here on aren't set aside yet.
@@ -44,6 +48,7 @@ struct Seen {
 /// A workspace held for one call.
 pub(crate) struct Held<'a> {
     workspace: &'a Workspace,
+    store: Arc<ProjectStore>,
     seen: MutexGuard<'a, Seen>,
     _turn: OwnedSemaphorePermit,
 }
@@ -51,17 +56,17 @@ pub(crate) struct Held<'a> {
 impl Workspace {
     /// Opens the file at `path`, which must be there (`create` made it): a missing one is a fault to
     /// notice, not a reason to start empty.
-    pub fn open(id: &str, path: PathBuf, accounts: Arc<Accounts>) -> Result<Self, ApiError> {
+    pub fn open(id: &str, path: PathBuf, accounts: Arc<Accounts>, folder: Arc<DataFolder>) -> Result<Self, ApiError> {
         if !path.is_file() {
             return Err(ApiError::storage(format!("the workspace file {} is missing", path.display())));
         }
         let store = open_store(&path)?;
         let first = accounts.reserve_revisions(id)?;
-        let seen = Seen { data_version: store.data_version()?, reserved_to: first + REVISION_BLOCK };
+        let data_version = store.data_version()?;
+        let seen = Seen { store: Some(store), data_version, reserved_to: first + REVISION_BLOCK };
         Ok(Self {
             id: id.into(),
             path,
-            store,
             accounts,
             seen: Mutex::new(seen),
             turns: Arc::new(Semaphore::new(1)),
@@ -69,6 +74,7 @@ impl Workspace {
             importing: Arc::new(Semaphore::new(1)),
             revision: watch::Sender::new(first),
             polling: AtomicBool::new(false),
+            _folder: folder,
         })
     }
 
@@ -87,7 +93,8 @@ impl Workspace {
     /// Blocks while it reads, so call it where that is fine.
     pub fn lock(&self, turn: OwnedSemaphorePermit) -> Result<Held<'_>, ApiError> {
         let seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut held = Held { workspace: self, seen, _turn: turn };
+        let store = seen.store.clone().ok_or_else(|| ApiError::no_item(&self.id))?;
+        let mut held = Held { workspace: self, store, seen, _turn: turn };
         held.notice_outside_changes()?;
         Ok(held)
     }
@@ -122,10 +129,12 @@ impl Workspace {
         if self.polling.swap(true, Ordering::SeqCst) {
             return;
         }
-        let workspace = self.clone();
+        // Weak, so a workspace that everybody let go of closes its file at once.
+        let workspace = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(POLL).await;
+                let Some(workspace) = workspace.upgrade() else { return };
                 if workspace.revision.receiver_count() == 0 {
                     workspace.polling.store(false, Ordering::SeqCst);
                     // Somebody may have come between the count and the flag; then they left it to us.
@@ -146,7 +155,13 @@ fn open_store(path: &Path) -> Result<Arc<ProjectStore>, ApiError> {
 
 impl Held<'_> {
     pub fn store(&self) -> &ProjectStore {
-        &self.workspace.store
+        &self.store
+    }
+
+    /// Closes the file of a workspace that was just deleted, so it can be moved. Calls that still wait
+    /// for their turn then find no workspace.
+    pub fn close(mut self) {
+        self.seen.store = None;
     }
 
     pub fn revision(&self) -> u64 {

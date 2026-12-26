@@ -35,6 +35,10 @@ impl Drop for Folder {
 
 impl Running {
     fn start(bounds: Bounds) -> Self {
+        Self::start_as(bounds, false)
+    }
+
+    fn start_as(bounds: Bounds, tls: bool) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();
@@ -47,9 +51,15 @@ impl Running {
         Arc::get_mut(&mut server.app).unwrap().bounds = bounds;
         let app = server.app.clone();
         let (stop, stopped) = oneshot::channel();
-        let served = runtime.spawn(server.serve(listener, async {
-            let _ = stopped.await;
-        }));
+        let served = runtime.spawn(async move {
+            let stopped = async { drop(stopped.await) };
+            if tls {
+                let certificate = server.certificate().unwrap();
+                server.serve_tls(listener, &certificate, stopped).await
+            } else {
+                server.serve(listener, stopped).await
+            }
+        });
         Self { runtime: Some(runtime), app, address, stop: Some(stop), served, _data: Folder(config.data) }
     }
 
@@ -130,6 +140,55 @@ fn connections_over_the_cap_wait_until_one_closes() {
     drop(open);
     waiting.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     assert!(rest(waiting).starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn handshakes_count_as_connections_and_end_in_time() {
+    let server = Running::start_as(Bounds { connections: 2, handshake: SHORT * 3, ..Bounds::default() }, true);
+    let start = Instant::now();
+    let silent = [server.connect(), server.connect()];
+    std::thread::sleep(SHORT);
+    // Not TLS, so its answer is an alert, once it gets a turn.
+    let mut waiting = server.send("GET /api/v1/health", "", 0, "");
+    waiting.set_read_timeout(Some(SHORT)).unwrap();
+    assert!(waiting.read(&mut [0]).is_err(), "a third connection was answered");
+    for stream in silent {
+        assert_eq!(rest(stream), "");
+    }
+    waiting.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert!(!rest(waiting).contains("HTTP/1.1"));
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_folder_stays_taken_while_work_on_it_goes_on() {
+    let mut server = Running::start(Bounds::default());
+    let (started, starts) = mpsc::channel();
+    let (finish, finishes) = mpsc::channel::<()>();
+    let app = server.app.clone();
+    let config = Config { data: app.data.clone(), ..Config::default() };
+    let work = app.clone();
+    server.runtime.as_ref().unwrap().spawn(async move {
+        let long = move |_: &Arc<App>| {
+            started.send(()).unwrap();
+            let _ = finishes.recv();
+            Ok(())
+        };
+        work.blocking(long).await
+    });
+    starts.recv().unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(SHORT);
+        assert!(Server::open(&config).is_err());
+        finish.send(()).unwrap();
+    });
+    let start = Instant::now();
+    server.stop();
+    assert!(start.elapsed() >= SHORT, "it didn't wait for the work");
+    // Nothing starts on the folder after that, whoever still has the app.
+    let after = server.runtime.as_ref().unwrap().block_on(app.blocking(|_| Ok(())));
+    assert_eq!(after.unwrap_err().kind, "rate_limited");
+    drop(Server::open(&Config { data: app.data.clone(), ..Config::default() }).unwrap());
 }
 
 #[test]

@@ -1,13 +1,16 @@
 //! The OpenBoard team server: accounts, workspaces and roles over the core's stores, an HTTP API, live
 //! updates, and the web app. `docs/architecture/SERVER-API.md` is its contract.
 //!
-//! The binary is a thin shell over this library, which the desktop app will embed to host a workspace:
-//! open a [`Server`] from a [`Config`], then [`serve`](Server::serve) it on a listener.
+//! The binary is a thin shell over this library, which the desktop app embeds to host a workspace: open a
+//! [`Server`] from a [`Config`], then [`serve`](Server::serve) it on a listener, or
+//! [`serve_tls`](Server::serve_tls) with its own [`Certificate`]. When that returns, the data folder is
+//! free, and the same process can open it again. [`log_to`] takes the log for a host without a console.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -15,6 +18,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
 
 use accounts::{Access, Accounts};
 use error::ApiError;
+use folder::DataFolder;
 use limits::Limits;
 use workspace::{Held, Workspace};
 
@@ -24,19 +28,34 @@ mod calls;
 pub mod commands;
 mod config;
 mod error;
+mod folder;
 mod limits;
 mod live;
 mod secrets;
 mod serving;
+mod tls;
 mod web;
 mod workspace;
 
 pub use config::Config;
+pub use tls::Certificate;
 
-/// One line in the server's log, which is its standard error. Never give it a password, a token, or
-/// what a request sent.
+type Log = Box<dyn Fn(&str) + Send + Sync>;
+static LOG: OnceLock<Log> = OnceLock::new();
+
+/// Sends the log of every server in this process, a line at a time, to `log` in place of standard error.
+/// Only the first call counts; answers whether this was it.
+pub fn log_to(log: impl Fn(&str) + Send + Sync + 'static) -> bool {
+    LOG.set(Box::new(log)).is_ok()
+}
+
+/// One line in the server's log. Never give it a password, a token, or what a request sent.
 pub(crate) fn log(line: std::fmt::Arguments<'_>) {
-    eprintln!("openboard-server: {line}");
+    match LOG.get() {
+        Some(log) => log(&line.to_string()),
+        // `eprintln!` would panic where nothing takes the standard error.
+        None => drop(writeln!(std::io::stderr(), "openboard-server: {line}")),
+    }
 }
 
 /// A server with its database open, not listening yet.
@@ -48,6 +67,9 @@ pub struct Server {
 pub(crate) struct App {
     accounts: Arc<Accounts>,
     data: PathBuf,
+    /// The lock on `data`, until the server has stopped. Work on the databases holds a copy, so another
+    /// server gets the folder only when that has ended.
+    folder: Mutex<Option<Arc<DataFolder>>>,
     /// A cell each, so the requests that wait for one to open hold up no other.
     open: Mutex<HashMap<String, Arc<OnceCell<Arc<Workspace>>>>>,
     limits: Limits,
@@ -61,6 +83,8 @@ pub(crate) struct App {
     stopping: watch::Sender<bool>,
     /// SHA-256 of the setup code, while the server had no users when it started.
     setup_code: Option<String>,
+    /// The core's export format, which clients compare with theirs.
+    export_version: u32,
     origin: String,
     secure: bool,
     content_policy: String,
@@ -71,6 +95,8 @@ pub(crate) struct App {
 pub(crate) struct Bounds {
     /// Connections at once, live updates included. More wait in the system's queue until one closes.
     connections: u32,
+    /// For the TLS handshake, before a connection's first request.
+    handshake: Duration,
     /// For a request's headers, also on a connection that has made requests before.
     headers: Duration,
     /// For the body of an ordinary request.
@@ -85,6 +111,7 @@ impl Default for Bounds {
     fn default() -> Self {
         Self {
             connections: 1024,
+            handshake: Duration::from_secs(10),
             headers: Duration::from_secs(30),
             body: Duration::from_secs(30),
             file: Duration::from_secs(10 * 60),
@@ -94,20 +121,27 @@ impl Default for Bounds {
 }
 
 impl Server {
-    /// Opens the data folder, making it when it isn't there. While there are no users yet, the log
-    /// gets the setup code that the first one needs.
+    /// Opens the data folder, making it when it isn't there. Refused while another server has it, which
+    /// ends when that one's `serve` returns, or when its process dies. While there are no users yet, the
+    /// log gets the setup code that the first one needs, unless `config` has one. Reads files and hashes,
+    /// so an async host calls it where blocking is fine.
     pub fn open(config: &Config) -> Result<Self, String> {
         let origin = config.origin()?;
-        make_private_folder(&config.data)
-            .map_err(|error| format!("Can't use the data folder {}: {error}", config.data.display()))?;
+        let folder = DataFolder::take(&config.data)?;
         let accounts = Accounts::open(&commands::accounts_file(&config.data)).map_err(|error| error.message)?;
         let mut setup_code = None;
         if accounts.setup_needed().map_err(|error| error.message)? {
             let code = match &config.setup_code {
-                Some(code) => code.clone(),
-                None => secrets::new_token().map_err(|error| error.message)?,
+                Some(code) => {
+                    log(format_args!("No accounts yet. Open {origin} and set the server up with the code you chose."));
+                    code.clone()
+                }
+                None => {
+                    let code = secrets::new_token().map_err(|error| error.message)?;
+                    log(format_args!("No accounts yet. Open {origin} and set the server up with this code: {code}"));
+                    code
+                }
             };
-            log(format_args!("No accounts yet. Open {origin} and set the server up with this code: {code}"));
             setup_code = Some(secrets::token_hash(&code));
         }
         secrets::prepare();
@@ -115,6 +149,7 @@ impl Server {
         let app = App {
             accounts: Arc::new(accounts),
             data: config.data.clone(),
+            folder: Mutex::new(Some(Arc::new(folder))),
             open: Mutex::default(),
             limits: Limits::default(),
             hashing: Arc::new(Semaphore::new(processors.clamp(1, 4))),
@@ -123,6 +158,7 @@ impl Server {
             access: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
             setup_code,
+            export_version: api::export_version().map_err(|error| error.message)?,
             secure: origin.starts_with("https://"),
             content_policy: web::content_policy(&origin),
             origin,
@@ -138,10 +174,27 @@ impl Server {
         api::router(self.app.clone())
     }
 
+    /// The certificate in the data folder (`certificate.pem` and `key.pem`), made the first time.
+    pub fn certificate(&self) -> Result<Certificate, String> {
+        Certificate::in_folder(&self.app.data)
+    }
+
     /// Serves on `listener` until `stop` is ready. Then sockets close, and requests under way get a few
     /// seconds to finish.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send) -> std::io::Result<()> {
-        serving::serve(&self.app, listener, stop).await;
+        serving::serve(&self.app, listener, None, stop).await;
+        Ok(())
+    }
+
+    /// Like [`serve`](Self::serve), over TLS only. The config's public URL is an `https` one then, or
+    /// cookies wouldn't be `Secure`.
+    pub async fn serve_tls(
+        self,
+        listener: TcpListener,
+        certificate: &Certificate,
+        stop: impl Future<Output = ()> + Send,
+    ) -> std::io::Result<()> {
+        serving::serve(&self.app, listener, Some(certificate.acceptor()), stop).await;
         Ok(())
     }
 }
@@ -164,10 +217,38 @@ impl App {
         work: impl FnOnce(&Arc<App>) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
         let app = self.clone();
-        match tokio::task::spawn_blocking(move || work(&app)).await {
+        // The server has stopped, and the folder may be another's by now.
+        let Some(folder) = self.folder() else { return Err(ApiError::busy()) };
+        let run = move || {
+            let answer = work(&app);
+            drop(app);
+            drop(folder);
+            answer
+        };
+        match tokio::task::spawn_blocking(run).await {
             Ok(answer) => answer,
             Err(error) => Err(ApiError::internal(error)),
         }
+    }
+
+    fn folder(&self) -> Option<Arc<DataFolder>> {
+        self.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Gives the data folder back once the work under way has ended, or leaves that to the work when it
+    /// takes longer than `deadline`.
+    async fn leave_folder(&self, deadline: tokio::time::Instant) {
+        self.open_workspaces().clear();
+        let folder = self.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let held = folder.as_ref().map(Arc::downgrade).unwrap_or_default();
+        drop(folder);
+        while held.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn open_workspaces(&self) -> MutexGuard<'_, HashMap<String, Arc<OnceCell<Arc<Workspace>>>>> {
+        self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn workspace_file(&self, id: &str) -> PathBuf {
@@ -176,23 +257,30 @@ impl App {
 
     /// The open workspace. Check that the user is in it first: the id becomes part of a path.
     pub async fn workspace(self: &Arc<Self>, id: &str) -> Result<Arc<Workspace>, ApiError> {
-        let cell = {
-            let mut open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            open.entry(id.into()).or_default().clone()
-        };
+        let cell = self.open_workspaces().entry(id.into()).or_default().clone();
         let id = id.to_string();
         let opening = async || {
-            self.blocking(move |app| Workspace::open(&id, app.workspace_file(&id), app.accounts.clone()).map(Arc::new))
-                .await
+            self.blocking(move |app| {
+                let folder = app.folder().ok_or_else(ApiError::busy)?;
+                Workspace::open(&id, app.workspace_file(&id), app.accounts.clone(), folder).map(Arc::new)
+            })
+            .await
         };
         cell.get_or_try_init(opening).await.cloned()
     }
 
     /// The open workspace, for a session whose user is in it.
     async fn members_workspace(self: &Arc<Self>, session: &str, id: &str) -> Result<Arc<Workspace>, ApiError> {
-        let (session, checked) = (session.to_string(), id.to_string());
-        self.blocking(move |app| app.accounts.access(&session, &checked)).await?;
-        self.workspace(id).await
+        let check = || {
+            let (session, checked) = (session.to_string(), id.to_string());
+            self.blocking(move |app| app.accounts.access(&session, &checked).map(drop))
+        };
+        check().await?;
+        match self.workspace(id).await {
+            Ok(workspace) => Ok(workspace),
+            // It may have been deleted in between, which is no fault.
+            Err(error) => Err(check().await.err().unwrap_or(error)),
+        }
     }
 
     /// The revision a workspace is at, for somebody who is in it.
@@ -227,6 +315,29 @@ impl App {
         done.await.unwrap_or_else(|error| (Err(error), None))
     }
 
+    /// Deletes a workspace for its owner, once the calls under way are done. Its files are moved to
+    /// `deleted` in the data folder, where the server never looks again.
+    pub async fn delete_workspace(self: &Arc<Self>, session: &str, id: &str) -> Result<(), ApiError> {
+        let workspace = self.members_workspace(session, id).await?;
+        let turn = workspace.turn().await?;
+        let (session, id) = (session.to_string(), id.to_string());
+        self.blocking(move |app| {
+            let held = workspace.lock(turn)?;
+            app.accounts.delete_workspace(&session, &id)?;
+            app.open_workspaces().remove(&id);
+            // Windows moves no file that is open.
+            held.close();
+            app.access_changed();
+            match commands::set_aside(&app.data, &id) {
+                Ok(folder) => log(format_args!("workspace {id} was deleted; its files are in {}", folder.display())),
+                // It's gone for everybody all the same.
+                Err(error) => log(format_args!("workspace {id} was deleted, but can't move its files: {error}")),
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Tells everybody who follows the workspace that somebody joined it, when it's free. Call it from
     /// `blocking`, right after the change.
     pub fn joined(self: &Arc<Self>, id: &str) {
@@ -243,16 +354,6 @@ impl App {
     pub fn access_changed(&self) {
         self.access.send_modify(|count| *count += 1);
     }
-}
-
-/// Makes the folder, for the owner's eyes only where the system has such permissions: it holds
-/// password hashes. One that's there keeps the permissions it has.
-fn make_private_folder(path: &std::path::Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
 }
 
 #[cfg(test)]

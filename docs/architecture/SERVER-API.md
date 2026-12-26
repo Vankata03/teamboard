@@ -1,13 +1,14 @@
 # Server HTTP API, version 1
 
-The contract between `openboard-server` (`server/`) and the browser client (`HttpBackend` in `app/`). The reasons behind it are in [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md); the plan is in [PLAN.md](PLAN.md). Device sync will get its own protocol, `/sync/v1`, in Phase 3.
+The contract between `openboard-server` (`server/`) and its clients: the browser (`HttpBackend` in `app/`) and, for accounts and workspaces, the desktop app. The reasons behind it are in [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md); the plan is in [PLAN.md](PLAN.md). Device sync has its own protocol, `/sync/v1`, in [SYNC.md](SYNC.md); it isn't built yet.
 
 ## Conventions
 
 - Everything is under `/api/v1`. Bodies are JSON in UTF-8, field names in snake_case, times in Unix milliseconds.
 - A success answers with status 200 and `{"ok": <value>}`. A failure answers with `{"error": {"kind", "message"}}`, where `message` is a sentence that can be shown to the user.
 - A request that changes something must send `Content-Type: application/json`, with `{}` when there is nothing to say. When it carries an `Origin` header, that origin must be the server's own.
-- Sign-in sets the cookie `openboard_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when the public URL is https). There are no other credentials yet.
+- Sign-in sets the cookie `openboard_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when the public URL is https).
+- A desktop app signs in with a token in place of the cookie: `Authorization: Bearer <token>`, on every request and on the upgrade to the events WebSocket. A request with an `Authorization` header is judged by that header alone. Its cookie is ignored, and the answer never sets one. A header the server can't use (another scheme, no token, two headers, a token that ended) counts as no session, so what needs one answers `signed_out`. The rules for `Origin`, `Content-Type` and `X-OpenBoard-User` are the same as for a browser.
 - A request may carry `X-OpenBoard-User`, the id of the user it is meant for. When the session belongs to somebody else, the server answers `signed_out` and does nothing. All tabs of a browser share one cookie, so without it a tab left open would write as whoever signed in last in another tab.
 
 | Kind | Status | Meaning |
@@ -35,6 +36,7 @@ interface Me { user: User; workspaces: MyWorkspace[] }
 interface Joined extends Me { workspace_id: string }
 interface Member { user_id: string; email: string; name: string; handle: string; role: Role; joined_at: number }
 interface Invite { id: string; role: Role; created_by: string; created_at: number; expires_at: number }
+interface Device { id: string; name: string; created_at: number; last_used: number; current: boolean }
 interface Grant { user_id: string; project_id: string; role: ProjectRole }
 ```
 
@@ -49,15 +51,21 @@ An invite's `created_by` is the handle of who made it.
 | Request | Body | Answer |
 | --- | --- | --- |
 | `GET /health` | | `{ status: "ok" }`; also used by Docker |
-| `GET /server` | | `{ version, setup_needed: boolean }`, without a session |
-| `POST /setup` | `{ code, email, name, handle?, password, workspace }` | `Me`, signed in. Works once, while there are no users |
-| `POST /session` | `{ email, password }` | `Me`, signed in |
+| `GET /server` | | `{ version, setup_needed: boolean, sync: { min, max }, core }`, without a session. `sync` has the versions of the device sync protocol the server speaks, 1 and 1 now; `core` is the version of its export format |
+| `POST /setup` | `{ code, email, name, handle?, password, workspace, device? }` | `Me`, signed in. Works once, while there are no users |
+| `POST /session` | `{ email, password, device? }` | `Me`, signed in |
 | `DELETE /session` | `{}` | `null`, signed out |
 | `GET /me` | | `Me` |
 | `PATCH /me` | `{ name }` | `Me` |
-| `POST /me/password` | `{ current, password }` | `null`; ends the user's other sessions |
+| `POST /me/password` | `{ current, password }` | `null`; ends the user's other sessions, on devices too |
+| `GET /me/devices` | | `Device[]`, the desktop apps the user is signed in on |
+| `DELETE /me/devices/{id}` | `{}` | `null`; signs that device out. Only the user's own: any other id answers `not_found` |
 
-The setup code is printed in the server's log on each start while there are no users. It keeps a stranger who finds a fresh server from becoming its owner. The first user is the server's administrator and the owner of the first workspace.
+`device` is `{ name }`, one line of at most 100 characters. With it, `POST /setup`, `/session` and `/invites/join` start a session for a desktop app: the answer is the usual one plus `token`, which is shown this once, and no cookie is set. A device that sends its old token with `POST /session` ends that session; a browser that signs a device in keeps its own. A request with an `Authorization` header must name a `device`, or it answers `bad_call`, because it gets no cookie.
+
+A device's session is like a browser's: it ends 30 days after it was last used, and with a new password, `reset-password`, or `DELETE /session`. Removing a member closes the workspace to their devices, as it does to their browsers. `last_used` is right to the hour. A device's `id` is good for ending it and nothing else.
+
+The setup code is printed in the server's log on each start while there are no users, unless `OPENBOARD_SETUP_CODE` sets it. It keeps a stranger who finds a fresh server from becoming its owner. The first user is the server's administrator and the owner of the first workspace.
 
 Passwords have at least 10 characters. A wrong email and a wrong password get the same answer, `invalid_input`; `signed_out` always means that there is no session for the user who asks. A session ends 30 days after it was last used.
 
@@ -69,6 +77,7 @@ Passwords have at least 10 characters. A wrong email and a wrong password get th
 | --- | --- | --- | --- |
 | `POST /workspaces` | `{ name }` | server administrator | `WorkspaceInfo` |
 | `PATCH W` | `{ name }` | admin | `WorkspaceInfo` |
+| `DELETE W` | `{}` | owner | `null`; see below |
 | `GET W/members` | | everyone | `Member[]` |
 | `PATCH W/members/{user_id}` | `{ role }` | admin | `Member` |
 | `DELETE W/members/{user_id}` | `{}` | admin, or the member | `null` |
@@ -79,13 +88,14 @@ Passwords have at least 10 characters. A wrong email and a wrong password get th
 | `DELETE W/invites/{id}` | `{}` | admin | `null` |
 | `POST /invites/look` | `{ token }` | anyone | `{ workspace, role, invited_by }`, with names |
 | `POST /invites/accept` | `{ token }` | signed in | `Joined` |
-| `POST /invites/join` | `{ token, email, name, handle?, password }` | anyone | `Joined`, signed in to a new account |
+| `POST /invites/join` | `{ token, email, name, handle?, password, device? }` | anyone | `Joined`, signed in to a new account |
 
 - An invite works once and expires after 7 days unless `days` (1 to 30) says otherwise. The link is `<server>/#/join/<token>`; the part after `#` is never sent to a server, so tokens stay out of access logs.
 - Only an owner can make, change or remove an owner or an admin. A workspace always keeps at least one owner.
 - Accepting an invite never changes the role of somebody who is a member already. The invite isn't used up then.
 - `workspace_id` in `Joined` is the workspace the invite leads to, also for somebody who was in it already.
 - When a member is removed or gets a lower role, the invites they made that they could no longer make stop working.
+- `DELETE W` ends the workspace for everybody at once, with its members, grants and invites: requests answer `not_found`, and events close with 4403. It waits for the calls under way. No request brings the workspace back, but nothing is erased either: its folder, imports' backups included, moves to `deleted/<time>-<id>` in the data folder, for the server's operator to restore or remove. The last workspace of a user may go too.
 - `GET W/grants` leaves out grants for projects that were deleted, and those of people who left. They are kept, so a project that an import brings back is still narrowed, and so is a member who returns through another invite.
 
 ## Store calls
@@ -135,11 +145,15 @@ Every answer to `W/call/…` and `W/import`, refusals included, carries the head
 
 The client sends nothing. The server pings every 30 seconds. It checks the `Origin` header on the upgrade, and closes the socket with code 4401 when the session ends and 4403 when the user is no longer a member; the client does not reconnect after either. An upgrade without a session, or by somebody who isn't a member, is accepted and closed at once with the same codes, because a browser can't read why an upgrade was refused. A request that isn't an upgrade at all answers `bad_call`. When the server stops, it closes with 1001, and the client reconnects.
 
+## TLS
+
+The binary speaks plain HTTP. A host that embeds the library can serve the same API over TLS only (1.2 and 1.3, HTTP/1.1), with a certificate the server signs itself. It's made once and kept in the data folder as `certificate.pem` and `key.pem`. Clients accept it by its fingerprint, the SHA-256 of the certificate in DER, as lowercase hex.
+
 ## Limits
 
 2 MiB per request body, 256 MiB for an import. Sign-in, setup and invite tokens are limited per address and per account, counting only attempts that failed: in 15 minutes, 10 wrong passwords for one account from one address, 100 for one account from anywhere, and 50 wrong sign-ins from one address; 10 wrong setup codes per address; and 30 invite tokens that don't work per address and per account. `POST /me/password` counts a wrong `current` with the account's wrong sign-ins. An attempt that one limit refuses counts towards none.
 
-A request's headers have 30 seconds to arrive and its body another 30, or the connection closes; the body that was too slow answers `bad_call`. An import's file has 10 minutes. A connection without a request closes after 30 seconds. The server takes 1024 connections at once, live updates included, and more wait.
+A TLS handshake has 10 seconds. A request's headers have 30 seconds to arrive and its body another 30, or the connection closes; the body that was too slow answers `bad_call`. An import's file has 10 minutes. A connection without a request closes after 30 seconds. The server takes 1024 connections at once, live updates and handshakes included, and more wait.
 
 Calls to one workspace run one at a time. When 256 wait already, the next answers `rate_limited`. So does an import while another one into the same workspace is still arriving or running, and one whose turn doesn't come within 2 minutes because other workspaces are importing. Such a request changed nothing and can be sent again.
 
@@ -147,10 +161,10 @@ Calls to one workspace run one at a time. When 256 wait already, the next answer
 
 | Variable | Default | |
 | --- | --- | --- |
-| `OPENBOARD_DATA` | `./data` (`/data` in Docker) | Folder with `server.sqlite` and `workspaces/<id>/OpenBoard.sqlite` |
+| `OPENBOARD_DATA` | `./data` (`/data` in Docker) | Folder with `server.sqlite` and `workspaces/<id>/OpenBoard.sqlite`. One server at a time has it: a second one stops with an error. The commands below work beside a running server |
 | `OPENBOARD_LISTEN` | `127.0.0.1:7440` (`0.0.0.0:7440` in Docker) | Address to listen on |
 | `OPENBOARD_PUBLIC_URL` | `http://localhost:7440` | The address people open. Decides the allowed origin and whether cookies are `Secure`. It has no path |
 | `OPENBOARD_TRUST_PROXY` | off | `1` reads the client's address from the last entry of `X-Forwarded-For`; only behind a reverse proxy |
 | `OPENBOARD_SETUP_CODE` | random | A fixed setup code, for scripted installs and tests |
 
-`openboard-server` with no arguments serves. `openboard-server reset-password EMAIL` reads a new password from standard input and ends that user's sessions. `openboard-server backup FOLDER` copies all databases safely while the server runs, into a folder that is new or empty. `openboard-server health` asks the running server and exits with 0 or 1.
+`openboard-server` with no arguments serves. `openboard-server reset-password EMAIL` reads a new password from standard input and ends that user's sessions. `openboard-server backup FOLDER` copies all databases, and the certificate if there is one, safely while the server runs, into a folder that is new or empty. `openboard-server health` asks the running server and exits with 0 or 1.

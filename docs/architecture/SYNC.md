@@ -15,7 +15,7 @@ The contract between `openboard-server` and the desktop app's sync client (`sync
 A device uses the ordinary API with a token in place of the cookie.
 
 - `POST /api/v1/session`, `/setup` and `/invites/join` take an optional `device: { name }`. With it, the answer is the usual one plus `token`, and no cookie is set. The token is a session: it ends 30 days after its last use, and with the same events.
-- Every request may carry `Authorization: Bearer <token>`. When it does, a cookie is ignored. The rules for `Origin`, `Content-Type` and `X-OpenBoard-User` stay.
+- Every request may carry `Authorization: Bearer <token>`. When it does, a cookie is ignored, also when the header is of no use. The rules for `Origin`, `Content-Type` and `X-OpenBoard-User` stay.
 - `GET /api/v1/server` also answers `sync: { min, max }`, the protocol versions it speaks (1 and 1 now), and `core`, the version of the export format.
 - `GET /api/v1/me/devices` lists `{ id, name, created_at, last_used, current }`; `DELETE /api/v1/me/devices/{id}` ends one.
 
