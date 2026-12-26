@@ -1,11 +1,11 @@
 //! The `openboard` command itself on a workspace that is on a team server.
 
-#[allow(dead_code)]
 #[path = "../../sync/tests/support/mod.rs"]
 mod support;
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{Desktop, TestServer};
@@ -69,4 +69,49 @@ fn claims_go_through_the_server_and_other_changes_stay_local() {
     assert!(error.contains("needs a connection to the team server"), "{error}");
     answer(&openboard(&mac, &["edit", "WEB-1", "--title", "Offline"], ""));
     assert_eq!(mac.store().sync_pending().unwrap(), 1);
+}
+
+#[test]
+fn mcp_answers_while_the_server_does_not() {
+    let folder = support::folder("command-silent");
+    // It takes connections and says nothing.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let desktop = Desktop::local(&folder, "mac");
+    let store = desktop.store();
+    let project = store.create_project("Website".into()).unwrap();
+    support::add(&store, &project.id, "Header");
+    openboard_sync::Tokens::for_store(&desktop.open().place.path).set("w", "u", "a-token").unwrap();
+    let server = format!("http://{}", silent.local_addr().unwrap());
+    let binding = openboard_core::sync::NewBinding { server, workspace: "w".into(), user: "u".into(), pushed: 0 };
+    store.sync_bind(binding).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openboard"))
+        .args(["--store", &desktop.path(), "mcp"])
+        .env("OPENBOARD_SECRETS", "file")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (heard, answers) = std::sync::mpsc::channel();
+    let out = BufReader::new(child.stdout.take().unwrap());
+    std::thread::spawn(move || out.lines().map_while(Result::ok).for_each(|line| drop(heard.send(line))));
+    let call = |id: u32, name: &str, arguments: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        call(1, "claim_task", json!({ "id": "WEB-1", "agent": "claude" })),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        call(3, "update_task", json!({ "id": "WEB-1", "title": "Meanwhile" })),
+    ] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    let said: Vec<Value> = (0..2)
+        .map_while(|_| answers.recv_timeout(Duration::from_secs(10)).ok())
+        .map(|line| serde_json::from_str(&line).unwrap())
+        .collect();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(said.iter().map(|answer| answer["id"].clone()).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(said[1]["result"]["isError"], false, "{}", said[1]);
+    drop(desktop);
+    let _ = std::fs::remove_dir_all(folder);
 }

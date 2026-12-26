@@ -1,6 +1,7 @@
 //! Keeping one open workspace in sync: a thread of its own that syncs when something changed here or on
 //! the server, says how it's going, and tries again when it can't.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -27,11 +28,15 @@ const FALLBACK: Duration = Duration::from_secs(60);
 /// With them, in case one got lost.
 const LIVE_FALLBACK: Duration = Duration::from_secs(10 * 60);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
-/// The workspace's name and the user's role are read again after this long, if nothing hinted at a
-/// change before.
+/// The workspace's name and the user's role are read again after this long, though the revision hasn't
+/// moved.
 const ACCOUNT_AGE: Duration = Duration::from_secs(10 * 60);
-/// The same while others work in the workspace.
-const BUSY_ACCOUNT_AGE: Duration = Duration::from_secs(30);
+/// They may have changed with every new revision, but while others work they aren't read more often.
+const BUSY_ACCOUNT_AGE: Duration = Duration::from_secs(1);
+/// Live updates that lasted this long were well, so the next attempt needn't wait.
+const LASTED: Duration = Duration::from_secs(60);
+/// Between two revisions taken from the socket, whatever the server sends.
+const APART: Duration = Duration::from_millis(10);
 /// A tick that took this much longer than it should: the computer slept.
 const SLEPT: Duration = Duration::from_secs(10);
 
@@ -79,6 +84,24 @@ pub trait Observer: Send + Sync {
     fn log(&self, line: &str);
 }
 
+/// An observer whose faults don't end the thread that tells it things. One in `account` makes the sync fail
+/// that called it, so it is told again.
+struct Unfailing(Arc<dyn Observer>);
+
+impl Observer for Unfailing {
+    fn state(&self, state: &TeamState) {
+        let _ = catch_unwind(AssertUnwindSafe(|| self.0.state(state)));
+    }
+
+    fn account(&self, workspace: &str, account: &Account) {
+        self.0.account(workspace, account);
+    }
+
+    fn log(&self, line: &str) {
+        let _ = catch_unwind(AssertUnwindSafe(|| self.0.log(line)));
+    }
+}
+
 enum Event {
     /// The server's revision; the first one of a connection may be lower than before, after a restore.
     Revision {
@@ -107,7 +130,8 @@ impl Engine {
         let binding = store.sync_binding()?.ok_or_else(not_bound)?;
         let state = TeamState {
             workspace: workspace.into(),
-            phase: if binding.cursor.is_none() { Phase::Loading } else { Phase::Synced },
+            // Nobody has asked the server yet.
+            phase: if binding.cursor.is_none() { Phase::Loading } else { Phase::Sending },
             message: None,
             progress: None,
             pending: store.sync_pending()?,
@@ -124,7 +148,7 @@ impl Engine {
             server_workspace: binding.workspace,
             user: binding.user,
             revision: binding.revision,
-            observer,
+            observer: Arc::new(Unfailing(observer)),
             state,
             latest: latest.clone(),
             events: events.clone(),
@@ -135,6 +159,7 @@ impl Engine {
             live: false,
             socket: None,
             account: None,
+            account_moved: false,
             due: Instant::now(),
             held_until: None,
             failures: 0,
@@ -202,6 +227,8 @@ struct Running {
     live: bool,
     socket: Option<tokio::task::JoinHandle<()>>,
     account: Option<(Account, Instant)>,
+    /// The revision has moved since `account` was read.
+    account_moved: bool,
     /// The store's `data_version` at the last look.
     seen: i64,
     /// The server's revision in the last answer.
@@ -248,9 +275,13 @@ impl Running {
             Event::Revision { revision, first } => {
                 self.live = true;
                 let new = if first { revision != self.revision } else { revision > self.revision };
-                if new || self.failures > 0 {
-                    // It answers, so there's nothing to wait for.
+                let back = first && self.state.phase == Phase::Offline;
+                if back {
+                    // It answers again, so there's nothing to wait for. Others' edits say nothing about
+                    // why a sync failed.
                     self.held_until = None;
+                }
+                if new || back {
                     self.due = Instant::now();
                 }
             }
@@ -268,11 +299,11 @@ impl Running {
         }
     }
 
+    /// Starts afresh, with the token that is saved now and new connections: those from before the computer
+    /// slept are dead, and only silence would say so.
     fn wake(&mut self) {
         (self.due, self.held_until, self.failures) = (Instant::now(), None, 0);
-        if !self.live {
-            self.end_socket();
-        }
+        self.replica = None;
     }
 
     fn end_socket(&mut self) {
@@ -290,8 +321,12 @@ impl Running {
         }
         self.seen = version;
         self.count();
+        if self.state.pending > 0 && self.state.phase == Phase::Synced {
+            self.state.phase = Phase::Sending;
+        }
         self.publish();
-        if self.state.pending > 0 {
+        // Also when another process has sent it all: this one still says that it's sending.
+        if self.state.pending > 0 || self.state.phase == Phase::Sending {
             self.due = self.due.min(Instant::now() + GATHER);
         }
     }
@@ -315,7 +350,12 @@ impl Running {
     }
 
     fn sync(&mut self) {
-        let result = self.attempt();
+        // A fault in the core, the shell or here must not end syncing without a word.
+        let attempt = catch_unwind(AssertUnwindSafe(|| self.attempt()));
+        let result = attempt.unwrap_or_else(|_| {
+            self.replica = None;
+            Err(Error::new("internal", "Something went wrong while syncing. It will be tried again."))
+        });
         if *self.stopped.borrow() {
             return;
         }
@@ -324,10 +364,17 @@ impl Running {
         match result {
             Ok(()) => {
                 (self.failures, self.held_until) = (0, None);
-                self.state.phase = Phase::Synced;
+                // An edit made meanwhile still waits; `look` has it sent.
+                self.state.phase = if self.state.pending == 0 { Phase::Synced } else { Phase::Sending };
                 self.state.message = None;
                 self.state.last_sync = Some(now_millis());
                 self.due = Instant::now() + if self.live { LIVE_FALLBACK } else { FALLBACK };
+                if let (true, Some((_, read))) = (self.account_moved, &self.account) {
+                    self.due = self.due.min(*read + BUSY_ACCOUNT_AGE);
+                }
+                if self.state.pending > 0 {
+                    self.due = self.due.min(Instant::now() + GATHER);
+                }
             }
             Err(error) => self.failed(&error),
         }
@@ -346,7 +393,10 @@ impl Running {
             "incompatible" => (Phase::Incompatible, FALLBACK),
             "untrusted" => (Phase::Untrusted, FALLBACK),
             // Said to be busy: that isn't being offline, and there is nothing to tell.
-            "rate_limited" => (self.state.phase, error.retry_after.unwrap_or(growing)),
+            "rate_limited" => {
+                let phase = if self.state.phase == Phase::Synced { Phase::Sending } else { self.state.phase };
+                (phase, error.retry_after.unwrap_or_default().max(growing))
+            }
             "offline" => (Phase::Offline, growing + spread),
             _ => (Phase::Failed, growing + spread),
         };
@@ -371,11 +421,13 @@ impl Running {
         result
     }
 
-    /// Has a replica with the token that is saved now: `sign_in_again` may have brought another.
+    /// Has a replica with the token that is saved now: `sign_in_again` may have brought another, and then
+    /// wakes this.
     fn connect(&mut self) -> Result<()> {
         if self.replica.is_none() || self.failures > 0 || self.state.phase == Phase::SignedOut {
             let token = Tokens::for_store(&self.path).get(&self.server_workspace, &self.user)?;
             let token = token.ok_or_else(Error::signed_out)?;
+            // The WebSocket goes with the connection.
             if self.replica.is_none() || self.token.as_ref() != Some(&token) {
                 let binding = self.store.sync_binding()?.ok_or_else(not_bound)?;
                 let replica = Replica::with_token(self.store.clone(), &binding, &token)?;
@@ -418,11 +470,11 @@ impl Running {
         for project in &synced.mismatched {
             self.observer.log(&format!("sync: project {project} differed from the server's and was loaded again"));
         }
-        // A new name or role moves the revision and changes no item. When others change items at the same
-        // moment, it shows with a later one.
-        let moved = synced.revision != before;
-        let hinted = synced.access || self.failures > 0 || moved && !synced.changed;
-        let age = if moved { BUSY_ACCOUNT_AGE } else { ACCOUNT_AGE };
+        // A new name, role or grant moves the revision too. Nothing in the answer tells it from others' edits
+        // made at the same moment, so it's read after those as well, once a second at most.
+        self.account_moved |= synced.revision != before;
+        let hinted = synced.access || self.failures > 0 || self.account_moved && !synced.changed;
+        let age = if self.account_moved { BUSY_ACCOUNT_AGE } else { ACCOUNT_AGE };
         if hinted || self.account.as_ref().is_none_or(|(_, read)| read.elapsed() > age) {
             self.read_account(replica.client())?;
         }
@@ -430,14 +482,20 @@ impl Running {
     }
 
     fn read_account(&mut self, client: &Client) -> Result<()> {
+        // What changes from here on moves the revision again.
+        let read = Instant::now();
         let me: Me = client.get("/api/v1/me")?;
+        if me.user.id != self.user {
+            return Err(Error::signed_out());
+        }
         let Some(account) = Account::of(client.address(), me, &self.server_workspace) else {
             return Err(Error::new("not_found", "You aren't in this workspace any more."));
         };
         if self.account.as_ref().is_none_or(|(known, _)| *known != account) {
             self.observer.account(&self.state.workspace, &account);
         }
-        self.account = Some((account, Instant::now()));
+        self.account = Some((account, read));
+        self.account_moved = false;
         Ok(())
     }
 }
@@ -446,23 +504,29 @@ impl Running {
 async fn follow(client: Client, workspace: String, events: Sender<Event>) {
     let mut wait = FIRST_WAIT;
     loop {
+        let mut ended = Ended::Broken;
         if let Ok(mut socket) = client.events(&workspace).await {
+            let opened = Instant::now();
             let mut first = true;
-            let ended = loop {
+            ended = loop {
                 match socket.next().await {
                     Ok(revision) => {
-                        wait = FIRST_WAIT;
                         if events.send(Event::Revision { revision, first }).is_err() {
                             return;
                         }
                         first = false;
+                        tokio::time::sleep(APART).await;
                     }
                     Err(ended) => break ended,
                 }
             };
-            if events.send(Event::Ended(ended)).is_err() || ended != Ended::Broken {
-                return;
+            if opened.elapsed() > LASTED {
+                wait = FIRST_WAIT;
             }
+        }
+        // Also when it didn't open: the server may be gone, and only a request tells.
+        if events.send(Event::Ended(ended)).is_err() || ended != Ended::Broken {
+            return;
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(FALLBACK);

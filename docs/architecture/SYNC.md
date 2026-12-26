@@ -68,7 +68,7 @@ interface HistoryRow {
 
 `GET /sync/v1/workspaces/{id}/projects/{project_id}?core=14` answers one project whole: `{ revision, core, clock, project_id, changes, digest }`. `changes` has every row, order and History entry of it, its links in both directions, the History entries of other projects' items that name one of its items, and the order of projects. A project the user can't see is `not_found`.
 
-The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger. One line that is too large by itself goes to `sync_refused` without its values being sent: the client sends a line with its id that can't be applied in its place.
+The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger. One user has at most 16 requests under `/sync/v1` under way at once, on all devices together, from the body's first byte to the answer's last; the next answers `rate_limited`. One line that is too large by itself goes to `sync_refused` without its values being sent: the client sends a line with its id that can't be applied in its place.
 
 Only a line that is `applied` or `older` moves the revision, so a request that is sent again wakes nobody.
 
@@ -136,7 +136,7 @@ On a bound store, claims are calls to the server:
 | `POST …/release` | `{ agent?, claim? }` | `{}` |
 | `POST …/session` | `{ session, agent?, claim? }` | `{}` |
 
-They need `member` in the project and run `claim_task`, `release_task` and `set_agent_session` with the core's own checks. The client syncs before the call, so that an item made a moment ago is there, and after it, so that the replica shows the result. Without a connection a claim is refused: "Claiming needs a connection to the team server." On a bound store the core's own claim methods refuse as well, so nothing can claim behind the server's back. `openboard batch` refuses claims there, because its calls are one transaction in the local store.
+They need `member` in the project and run `claim_task`, `release_task` and `set_agent_session` with the core's own checks. The client syncs before the call, so that an item made a moment ago is there, and after it, so that the replica shows the result. Without a connection a claim is refused: "Claiming needs a connection to the team server." On a bound store the core's own claim methods refuse as well, so nothing can claim behind the server's back. `openboard batch` refuses claims there, because its calls are one transaction in the local store. `openboard mcp` makes these calls one after the other on a thread of their own, so it goes on answering other messages while the server doesn't; their answers may come after later ones.
 
 The client makes the key and sends it as `claim`. When the answer gets lost it asks again with the same key, which goes on with the claim if it was made. History names `<handle>/<agent>` for a claim and for a request with a key, and the handle alone when the user releases an item in the app.
 
@@ -144,10 +144,14 @@ The client makes the key and sends it as `claim`. When the answer gets lost it a
 
 The client opens `GET /api/v1/workspaces/{id}/events` with its token and syncs when the revision differs from the last answer's. While that is down, it asks every 60 seconds and reconnects with growing waits up to 60 seconds. A local change is sent about 200 ms after it was made. The loop notices one by the store's `data_version`, whichever process made it.
 
+A new name, role or grant moves the revision like an edit does, so the client reads `GET /api/v1/me` again after the revision moved: at once when the answer had no changes, and otherwise at most once a second, with one last read after the last change.
+
+A sync that fails is tried again after 1 second, then 2, 4 and so on, up to about a minute, and not before the time in `Retry-After`. New revisions don't shorten that wait. Only a socket that connects again after the server couldn't be reached does, and so do `sync_now`, signing in again, and the computer waking up, which also start with new connections. Live updates that break off within a minute of connecting are opened again with growing waits too. An answer may have 512 MiB under `/sync/v1` and 16 MiB elsewhere, and is given up when it comes slower than 4 KiB a second after its first minute.
+
 ## Binding, sharing, leaving
 
 - **Join:** a new, empty store is bound with a null cursor and an empty `have`. Everything arrives as `missing`.
-- **Share a local workspace:** the client signs in to a server where the user may create workspaces, reads a full export and the last feed number in one transaction, makes the workspace, imports the export through `POST W/import?mode=merge`, and binds the store with `pushed` at that number. The server's state then replaces the local rows. If anything fails before the bind, the local workspace is unchanged and the new one is deleted or named in the message.
+- **Share a local workspace:** the client signs in to a server where the user may create workspaces, reads a full export and the last feed number in one transaction, makes the workspace, imports the export through `POST W/import?mode=merge`, and binds the store with `pushed` at that number. The server's state then replaces the local rows. An export has the History of work items only, without device and clock, so just before the bind the whole store is copied to `Backups/before-sharing-<time>.sqlite` beside it. If anything fails before the bind, the local workspace is unchanged and the new one is deleted or named in the message.
 - **Leave:** the client sends what is pending if it can, unbinds, and the store is an ordinary local workspace. Claims end there. The device's membership stays unless the user also leaves the workspace.
 - **Import** into a bound store can merge but not replace. The file's History is left out, because the server writes History. `openboard apply` and `discard-changes` refuse on a bound store.
 - When the token ended, sync stops and asks for the password of the same user. Another user can't take over a replica.
@@ -207,6 +211,8 @@ interface TeamState {
 }
 ```
 
+`synced` is only said once the server has answered and nothing waits. Until the first answer after a start, while an edit waits, and while the server says it's busy, the phase is `sending`, with `pending` 0 when there is nothing to send.
+
 It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. The shell also emits `team_state` when only the open workspace's entry in `workspace_list` changed (its name, role, read-only projects or user), and the page reads the list again after each event. `me` brings that entry up to date before it answers, and so do `rename` and `rename_workspace`. What changes in the store reaches the screens through `data_version`, as a change by the command does.
 
 The store's own claim methods refuse on a bound store, so the shell answers `store_call` of `release_task` there with the server call of "Claims".
@@ -250,6 +256,7 @@ impl ProjectStore {
 
 ## Kept for later
 
+- Sharing leaves the History of projects, lanes, labels, cycles, modules and deleted items in the copy of the store. Carrying it to the server needs a place for it in the export format.
 - The server's feed is never compacted. A cursor from before a compaction would already be handled: every project is loaded again.
 - The digest reads the whole project, so an edit in a project of 5,000 items costs both sides tens of milliseconds.
 - The two dates of a cycle are two lines. Edits of one each, made at the same time, can leave a cycle that ends before it starts.

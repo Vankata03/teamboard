@@ -1156,7 +1156,8 @@ fn update_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result
     }
 
     if task != saved {
-        task = store.update_task(task)?;
+        // Only what the call names: a sync or another agent may have changed the rest since it was read.
+        task = store.update_task_from(saved.clone(), task)?;
     }
     let mut sorted_old = saved.label_ids.clone();
     sorted_old.sort();
@@ -1902,6 +1903,37 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_edit_leaves_what_others_change_meanwhile() {
+        let folder = std::env::temp_dir().join(format!("openboard-meanwhile-{}", uuid::Uuid::new_v4()));
+        let open = || ProjectStore::open(folder.join("OpenBoard.sqlite").to_string_lossy().into_owned()).unwrap();
+        let (agent, other) = (open(), open());
+        let project = agent.create_project("Website".into()).unwrap();
+        let lane = agent.lanes(project.id).unwrap().remove(1);
+        let id = agent.create_task(lane.id, "Header".into(), false).unwrap().id;
+        let pause = |millis| std::thread::sleep(std::time::Duration::from_millis(millis));
+        let lost = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 0..400 {
+                    call(&agent, "update_task", &json!({ "id": "WEB-1", "title": format!("Header {round}") })).unwrap();
+                    pause(1);
+                }
+            });
+            // Another process: the app, a sync, another agent.
+            let edits = (0..100).filter(|round| {
+                let base = other.task(id.clone()).unwrap().unwrap();
+                let edited = TaskItem { notes: format!("Notes {round}"), ..base.clone() };
+                other.update_task_from(base, edited.clone()).unwrap();
+                pause(10);
+                other.task(id.clone()).unwrap().unwrap().notes != edited.notes
+            });
+            edits.count()
+        });
+        assert_eq!(lost, 0, "of 100 edits");
+        drop((agent, other));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn the_built_in_guide_stops_before_the_notes_for_code_changes() {
         let guide = super::guide();

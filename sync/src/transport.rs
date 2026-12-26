@@ -53,8 +53,12 @@ const UPLOAD_PER_SECOND: usize = 32 * 1024;
 const PIECE: Duration = Duration::from_secs(30);
 /// The server closes a connection 30 seconds after its last request.
 const IDLE: Duration = Duration::from_secs(20);
+/// An answer that comes slower than this on the whole, after its first minute, isn't worth waiting for.
+const SLOWEST_PER_SECOND: usize = 4 * 1024;
 /// The largest answer is a project with all its History.
-const MAX_ANSWER: usize = 512 * 1024 * 1024;
+const MAX_SYNC_ANSWER: usize = 512 * 1024 * 1024;
+/// Any other. The form before joining asks servers that nobody has a reason to trust yet.
+const MAX_ANSWER: usize = 16 * 1024 * 1024;
 /// The server pings every 30 seconds, so a socket silent for longer is dead.
 const SILENCE: Duration = Duration::from_secs(75);
 const LONGEST_MESSAGE: usize = 500;
@@ -92,6 +96,8 @@ struct Inner {
     connection: Mutex<Option<Open>>,
     /// True once nobody wants the answers any more.
     stopped: Option<watch::Receiver<bool>>,
+    /// For a whole call, when that is less than its parts may take.
+    limit: Option<Duration>,
 }
 
 struct Open {
@@ -113,8 +119,15 @@ struct Reply {
 impl Client {
     pub fn new(address: ServerAddress) -> Result<Self> {
         let tls = if address.is_tls() { Some(tls::config(address.cert())?) } else { None };
-        let inner =
-            Inner { address, tls, authorization: None, user: None, connection: Mutex::default(), stopped: None };
+        let inner = Inner {
+            address,
+            tls,
+            authorization: None,
+            user: None,
+            connection: Mutex::default(),
+            stopped: None,
+            limit: None,
+        };
         Ok(Self { inner: Arc::new(inner) })
     }
 
@@ -135,6 +148,11 @@ impl Client {
         self.with(|inner| inner.stopped = Some(stopped))
     }
 
+    /// One whose calls take this long at most.
+    pub(crate) fn within(&self, limit: Duration) -> Self {
+        self.with(|inner| inner.limit = Some(limit))
+    }
+
     fn with(&self, change: impl FnOnce(&mut Inner)) -> Self {
         let mut inner = Inner {
             address: self.inner.address.clone(),
@@ -143,6 +161,7 @@ impl Client {
             user: self.inner.user.clone(),
             connection: Mutex::default(),
             stopped: self.inner.stopped.clone(),
+            limit: self.inner.limit,
         };
         change(&mut inner);
         Self { inner: Arc::new(inner) }
@@ -193,6 +212,9 @@ impl Client {
             tokio::select! {
                 answer = work => answer,
                 () = until_stopped(&mut stopped) => Err(Error::offline("Syncing has stopped.")),
+                () = tokio::time::sleep(self.inner.limit.unwrap_or_default()), if self.inner.limit.is_some() => {
+                    Err(Error::offline("The server takes too long to answer."))
+                }
             }
         })
     }
@@ -226,7 +248,8 @@ impl Client {
                 Ok(Err(_)) => return Err(Error::offline("The connection to the server broke off.")),
                 Err(_) => return Err(Error::offline("The server takes too long to answer.")),
             };
-            let reply = receive(answer).await?;
+            let most = if path.starts_with("/sync/") { MAX_SYNC_ANSWER } else { MAX_ANSWER };
+            let reply = receive(answer, most).await?;
             open.used = Instant::now();
             *connection = Some(open);
             return Ok(reply);
@@ -359,17 +382,25 @@ async fn reach(address: &ServerAddress) -> Result<TcpStream> {
     Err(Error::offline(format!("Can't reach {name}. The server may be off, or this computer offline.")))
 }
 
-async fn receive(answer: Response<Incoming>) -> Result<Reply> {
+/// How long an answer may have taken until now, with so many bytes here.
+fn allowed(received: usize) -> Duration {
+    ANSWER + Duration::from_secs((received / SLOWEST_PER_SECOND) as u64)
+}
+
+async fn receive(answer: Response<Incoming>, most: usize) -> Result<Reply> {
     let (head, mut body) = answer.into_parts();
+    let start = Instant::now();
     let mut bytes = Vec::new();
     loop {
-        let piece = match timeout(PIECE, body.frame()).await {
+        let wait = allowed(bytes.len()).saturating_sub(start.elapsed()).min(PIECE);
+        let piece = match timeout(wait, body.frame()).await {
             Ok(None) => break,
             Ok(Some(Ok(frame))) => frame.into_data().unwrap_or_default(),
             _ => return Err(Error::offline("The server's answer broke off.")),
         };
-        if bytes.len() + piece.len() > MAX_ANSWER {
-            return Err(Error::new("too_large", "The server's answer is too large."));
+        if bytes.len() + piece.len() > most {
+            // Not `too_large`, which is the server's word for what it was sent.
+            return Err(Error::new("internal", "The server's answer is too large."));
         }
         bytes.extend_from_slice(&piece);
     }
@@ -487,5 +518,17 @@ impl AsyncWrite for Stream {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(context),
             Self::Tls(stream) => Pin::new(stream).poll_shutdown(context),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_that_only_trickles_in_is_given_up() {
+        // A byte every 20 seconds keeps every single piece in time.
+        assert!(allowed(3) < Duration::from_secs(61));
+        assert!(allowed(MAX_ANSWER) > Duration::from_secs(60 * 60));
     }
 }

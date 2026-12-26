@@ -156,7 +156,7 @@ The binary speaks plain HTTP. A host that embeds the library can serve the same 
 
 A TLS handshake has 10 seconds. A request's headers have 30 seconds to arrive and its body another 30, or the connection closes; the body that was too slow answers `bad_call`. An import's file and a device's changes have 10 minutes. A connection without a request closes after 30 seconds. The server takes 1024 connections at once, live updates and handshakes included, and more wait.
 
-Calls to one workspace run one at a time. When 256 wait already, the next answers `rate_limited`. So does an import while another one into the same workspace is still arriving or running, and one whose turn doesn't come within 2 minutes because other workspaces are importing. Such a request changed nothing and can be sent again.
+Calls to one workspace run one at a time. When 256 wait already, the next answers `rate_limited`. So does an import while another one into the same workspace is still arriving or running, and one whose turn doesn't come within 2 minutes because other workspaces are importing. Such a request changed nothing and can be sent again. One user has at most 16 requests of `/sync/v1` under way, their uploads and answers included, and the next one gets the same answer.
 
 ## Server settings
 

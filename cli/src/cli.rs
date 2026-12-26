@@ -222,30 +222,53 @@ fn cli_actor_from(value: Option<String>) -> String {
     value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| "cli".into())
 }
 
-/// MCP over stdio: one JSON-RPC message per line in, one per line out.
+/// MCP over stdio: one JSON-RPC message per line in, one per line out. Claims on a team server have a
+/// thread of their own, one after the other: a server that doesn't answer keeps them waiting for a minute
+/// or more, and the client's pings and other calls shouldn't wait with them. An answer names its call, so
+/// it may come after a later one's.
 fn serve_mcp(store: &Arc<ProjectStore>, store_path: &str) -> i32 {
     let run = |tool: &str, args: &Value| openboard_sync::claims::call_tool(store, store_path, tool, args);
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+    let say = |answer: Option<Value>| {
+        let Some(answer) = answer else { return true };
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_ok()
+    };
+    let (claims, waiting) = std::sync::mpsc::channel::<Value>();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for message in waiting {
+                say(agent::handle_mcp_with(store, &message, &run));
+            }
+        });
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let said = match serde_json::from_str::<Value>(&line) {
+                Ok(message) if asks_server(store, &message) => claims.send(message).is_ok(),
+                Ok(message) => say(agent::handle_mcp_with(store, &message, &run)),
+                Err(error) => say(Some(serde_json::json!({
+                    "jsonrpc": "2.0", "id": null,
+                    "error": { "code": -32700, "message": format!("Parse error: {error}") }
+                }))),
+            };
+            if !said {
+                break;
+            }
         }
-        let answer = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => agent::handle_mcp_with(store, &message, &run),
-            Err(error) => Some(serde_json::json!({
-                "jsonrpc": "2.0", "id": null,
-                "error": { "code": -32700, "message": format!("Parse error: {error}") }
-            })),
-        };
-        if let Some(answer) = answer
-            && writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_err()
-        {
-            break;
-        }
-    }
+        // The claims under way are finished, and answered.
+        drop(claims);
+    });
     0
+}
+
+/// Whether a message calls a tool that waits for the team server.
+fn asks_server(store: &ProjectStore, message: &Value) -> bool {
+    let params = &message["params"];
+    message["method"] == "tools/call"
+        && openboard_sync::claims::needs_server(params["name"].as_str().unwrap_or_default(), &params["arguments"])
+        && store.sync_binding().is_ok_and(|binding| binding.is_some())
 }
 
 fn take_store_option(args: &mut Vec<String>) -> Option<String> {

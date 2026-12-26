@@ -139,6 +139,9 @@ fn an_answer_that_gets_lost_changes_nothing_twice() {
     let (website, tasks) = project(&ana, "Website");
     let network = Network::to(&server);
     let mac = Desktop::joined(&server.folder, &server.at(network.address), &ana.workspace, "ana", "mac");
+    // The edit needs the connection that is open: a new one gets no answer to its handshake. So the socket
+    // has to be there before, or its failure is what uses it up.
+    std::thread::sleep(Duration::from_millis(500));
     network.lose_answers();
     mac.edit(&tasks[0], |task| task.title = "Sent once".into());
     let made = add(&mac.store(), &website, "Made once");
@@ -701,4 +704,95 @@ fn what_is_no_team_server_is_said_to_be_none() {
     assert_eq!(kind("nonsense\r\n\r\n"), "offline");
     let error = "HTTP/1.1 409 Conflict\r\nContent-Length: 52\r\n\r\n{\"error\":{\"kind\":\"device_conflict\",\"message\":\"No.\"}}";
     assert_eq!(kind(error), "device_conflict");
+}
+
+#[test]
+fn a_grant_that_changes_while_others_edit_shows_soon() {
+    let server = TestServer::start("role-busy");
+    let ana = server.owner();
+    let (website, tasks) = project(&ana, "Website");
+    let bo = ana.bring("bo", "member");
+    let pc = Desktop::joined(&server.folder, &server.address(), &ana.workspace, "bo", "pc");
+    std::thread::sleep(Duration::from_millis(500));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for task in &tasks {
+            let (ana, done) = (&ana, &done);
+            scope.spawn(move || {
+                let mut round = 0;
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    round += 1;
+                    ana.edit(task, "title", json!(format!("Round {round}"))).unwrap();
+                }
+            });
+        }
+        let stop = Done(&done);
+        let known = || pc.shell.places.lock().unwrap()[0].1.clone().unwrap();
+        for (what, role) in [("read-only", json!("viewer")), ("a member again", Value::Null)] {
+            std::thread::sleep(Duration::from_millis(300));
+            let path = ana.path(&format!("/grants/{}/{website}", bo.me.user.id));
+            ana.client.put::<Value>(&path, &json!({ "role": role })).unwrap();
+            let expected: &[String] = if role.is_null() { &[] } else { std::slice::from_ref(&website) };
+            let (_, took) = within(SECOND * 2, what, || (known().read_only == expected).then_some(()));
+            println!("{what} after {took:?}");
+        }
+        ana.client.patch::<Value>(&ana.path(""), &json!({ "name": "Renamed" })).unwrap();
+        within(SECOND * 2, "the new name", || (known().name == "Renamed").then_some(()));
+        drop(stop);
+    });
+}
+
+/// Ends the other thread also when a check fails.
+struct Done<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn sharing_keeps_everything_a_local_workspace_has() {
+    let server = TestServer::start("share-all");
+    server.owner();
+    let mac = Desktop::local(&server.folder, "mac");
+    let sample = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../samples/sample-data.json")).unwrap();
+    let store = mac.store();
+    store.import_json(sample, openboard_core::ImportMode::Merge).unwrap();
+    for project in store.projects(true).unwrap() {
+        for task in store.tasks(project.id.clone()).unwrap().iter().take(3) {
+            mac.edit(&task.id, |task| task.title = format!("{} (edited)", task.title));
+        }
+    }
+    let project = store.projects(false).unwrap().remove(0);
+    let last = store.tasks(project.id.clone()).unwrap().pop().unwrap();
+    store.delete_task(last.id).unwrap();
+    let path = mac.open().place.path;
+    let before = view(&path, "seq", &[]);
+    let visit = mac.sign_in(&server.address(), "ana");
+    mac.ok("share", json!({ "visit": visit, "name": "Shared" }));
+    mac.settled();
+    let after = view(&path, "seq", &[]);
+    let gone: Vec<&String> = before.difference(&after).filter(|line| !line.contains("history")).collect();
+    assert!(gone.is_empty(), "{} lines gone, such as {:#?}", gone.len(), &gone[..gone.len().min(5)]);
+    let count = |lines: &std::collections::BTreeSet<String>| lines.iter().filter(|l| l.contains("history")).count();
+    // An export has no History of what isn't a work item, or is gone, so a copy keeps it.
+    assert_eq!(count(&after), count(&before) - 1);
+    let copies: Vec<_> = std::fs::read_dir(path.with_file_name("Backups")).unwrap().flatten().collect();
+    assert_eq!(copies.len(), 1);
+    assert!(view(&copies[0].path(), "seq", &[]) == before);
+}
+
+#[test]
+fn a_session_ends_with_the_last_workspace_that_uses_it() {
+    let server = TestServer::start("visit");
+    let ana = server.owner();
+    let mac = Desktop::joined(&server.folder, &server.address(), &ana.workspace, "ana", "mac");
+    let count = || ana.client.get::<Value>("/api/v1/me/devices").unwrap().as_array().unwrap().len();
+    // The one in the browser of this test is a device too.
+    assert_eq!(count(), 2);
+    // The page never said that it's done with the sign-in.
+    mac.ok("leave", json!({ "keep": true, "leave_team": false }));
+    mac.hub.stop();
+    assert_eq!(count(), 1);
 }

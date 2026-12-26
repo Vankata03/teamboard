@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::address::{ServerAddress, encode};
+use crate::engine::now_millis;
 use crate::error::{Error, Result};
 use crate::tokens::Tokens;
 use crate::transport::Client;
@@ -174,7 +175,8 @@ impl SignedIn {
 
 /// Makes a local workspace one of the server's: a new workspace there takes a full export, and the store
 /// is bound to it. When anything fails before that, the store is as it was, and the workspace on the
-/// server is deleted again.
+/// server is deleted again. An export leaves out some of the History, so a copy of the store stays in
+/// `Backups` beside it.
 pub fn share(signed_in: &SignedIn, name: &str, store: &Arc<ProjectStore>, store_path: &Path) -> Result<Account> {
     check_local(store)?;
     let client = &signed_in.client;
@@ -205,7 +207,13 @@ pub fn share_into(
     let (export, pushed) = store.sync_export()?;
     let path = format!("/api/v1/workspaces/{}/import?mode=merge", encode(&workspace.id));
     signed_in.client.post_file::<Value>(&path, export, IMPORT)?;
-    signed_in.bind(&workspace.id, store, store_path, pushed)?;
+    // What the server has replaces what is here, from the first sync on.
+    let copy = store_path.with_file_name("Backups").join(format!("before-sharing-{}.sqlite", now_millis()));
+    let bound = store.copy_to(&copy).map_err(Error::from);
+    if let Err(error) = bound.and_then(|()| signed_in.bind(&workspace.id, store, store_path, pushed)) {
+        let _ = std::fs::remove_file(copy);
+        return Err(error);
+    }
     Ok(Account {
         server: signed_in.client.address().url(),
         workspace_id: workspace.id.clone(),
