@@ -1,0 +1,178 @@
+# Device sync, version 1
+
+The contract between `openboard-server` and the desktop app's sync client (`sync/`, crate `openboard-sync`). The reasons are in [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md) and [ADR 0006](../adr/0006-the-server-merges-and-clients-take-its-state.md). Accounts, members and invites use the requests in [SERVER-API.md](SERVER-API.md).
+
+## Words
+
+- **Replica:** the store file of a joined workspace on one device. It has a device id (`device` table) and a feed, like every store.
+- **Line:** one change from the feed (`feed::since`), with its id `<device>:<seq>`, clock, and raw values.
+- **Pending:** a replica's own lines (`origin = ''`, its own device) after `pushed`, the highest sequence the server has answered for.
+- **State:** rows as the store has them, in the export file's field names.
+- **Bound:** a store that belongs to a workspace on a server.
+
+## Signing in a device
+
+A device uses the ordinary API with a token in place of the cookie.
+
+- `POST /api/v1/session`, `/setup` and `/invites/join` take an optional `device: { name }`. With it, the answer is the usual one plus `token`, and no cookie is set. The token is a session: it ends 30 days after its last use, and with the same events.
+- Every request may carry `Authorization: Bearer <token>`. When it does, a cookie is ignored. The rules for `Origin`, `Content-Type` and `X-OpenBoard-User` stay.
+- `GET /api/v1/server` also answers `sync: { min, max }`, the protocol versions it speaks (1 and 1 now), and `core`, the version of the export format.
+- `GET /api/v1/me/devices` lists `{ id, name, created_at, last_used, current }`; `DELETE /api/v1/me/devices/{id}` ends one.
+
+The token is kept in the system's password store, through the same vault as connector secrets. It is never written to the store, `workspaces.json`, an export or a log.
+
+## Sync
+
+`POST /sync/v1/workspaces/{id}` with
+
+```ts
+interface SyncRequest {
+  device: string;            // the replica's device id
+  core: number;              // the client's export format version
+  cursor: string | null;     // from the last answer; null at first
+  have: string[];            // projects the replica has loaded whole
+  lines: Line[];             // pending, oldest first, at most 500
+}
+interface SyncAnswer {
+  revision: number;          // as in X-OpenBoard-Revision
+  cursor: string;
+  results: Result[];         // one for each line, in order
+  projects: { id: string; role: "owner" | "admin" | "member" | "viewer" }[];  // all the user can see
+  missing: string[];         // projects to load whole
+  changes: Changes;
+  claims: { task: string; agent: string; session: "working" | "blocked" }[];  // all held items the user can see
+  digests: Record<string, string>;
+}
+interface Result { id: string; outcome: "applied" | "older" | "known" | "refused"; reason?: string }
+interface Changes {
+  rows: { [entity: string]: { row: object; actor: string; at: number }[] };   // project, lane, label, cycle, module, task, link, outside, pin
+  gone: { entity: string; id: string; project_id: string; actor: string; at: number }[];
+  orders: { entity: "project" | "lane"; id: string; field: "projects" | "lanes" | "tasks" | "pins"; ids: string[] }[];
+  history: HistoryRow[];     // task_change and entity_change rows with their numbers on the server
+}
+```
+
+`GET /sync/v1/workspaces/{id}/projects/{project_id}?core=14` answers one project whole: `{ revision, project_id, changes, digest }`, with every row, order and History entry of it.
+
+The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger.
+
+### What the server does with a line
+
+In order, each on a savepoint of its own:
+
+1. A line whose `device` is not the request's is refused. A device id belongs to the user who first synced with it in that workspace; for anybody else the whole request answers `conflict`.
+2. A line whose id the server has already, with the same clock, is `known`. With another clock, the replica is a copy or was restored from a backup, and the whole request answers `device_conflict` (409) with nothing applied. The client then takes a new device id (see below) and tries again.
+3. The projects the line touches are read from the store, never from the line: the item's, the lane's, both ends of a link, and for a create also the ones its row names. The user needs `member` in each, and `admin` to delete a project. A line that touches something hidden is refused as if the item didn't exist. The order of projects needs `member` in the workspace, and hidden projects keep their places.
+4. `actor` becomes the user's handle, or `<handle>/<actor>` when the line has one (`sam/claude`).
+5. `apply` merges it, with these differences from `openboard apply`:
+   - A delete deletes, as it does in the browser, when nothing newer was written to the item. Otherwise it is `older` and the item stays.
+   - An item created with a number that is taken gets the next free one. The item the server had keeps its number.
+   - An item created in, or moved to, a lane that is gone goes to the project's backlog.
+   - A module, cycle or label that is gone is left off a new item. A `set` that names one is refused.
+
+A refused line changes nothing and its reason is a sentence for the user. It isn't kept in the server's History. A link refused because of a hidden item says only "That link can't be added."
+
+`commit_id` and `commit_date` are taken as text after a check of their form. The server never starts Git. Claim fields are never in a line.
+
+### What comes back
+
+- **The cursor** names a place in the server's feed and in both History tables, with the clock of the feed row it stands on. If that row is missing or has another clock, the server's store was restored or replaced: every project is in `missing`. Clients treat a cursor as opaque.
+- **`changes`** holds every item that a feed row after the cursor names, every item that a pushed line names, and every item those changed with them (the tasks of a retyped lane, both items of a settled number). An item that no longer exists, or that the user can't see, is in `gone`. `orders` has the whole order of each container that changed.
+- Only projects in `have` get `changes`. Projects the user can see that aren't in `have` are in `missing`. So is a project whose refused line was a delete, because the replica lost what went with it, and any project when `core` differs from what the cursor was made with.
+- `rows`, `history` and links leave out what the user can't see, by the rules in SERVER-API.md.
+- A request with no lines writes nothing to the workspace, so it doesn't move the revision.
+- **`digests`** has an entry for each project in `have` that `changes` touches.
+
+### What the client does with an answer
+
+In one transaction, for the cursor and the lines it asked with. If another process has synced meanwhile (the stored cursor or `pushed` differs), it drops the answer.
+
+1. Refused lines go to `sync_refused`, with the reason and the item's title, for the user to read and copy.
+2. `pushed` moves to the last line sent. Local History entries up to the moment the lines were read are deleted; the server's entries take their place.
+3. A project the replica has that isn't in `projects` is **forgotten**: its rows, History, feed rows and clocks are deleted, nothing is sent, and its pending lines go to `sync_refused`.
+4. Rows are written, gone items deleted, orders set and History added, by the server's numbers so that nothing is added twice. A link whose other end isn't here is left out.
+5. Pending edits are put back on top, without a feed row or History entry. An edit that no longer fits is left out; the server will decide about it. A pending new item whose number is now taken shows the next free one.
+6. Claims are set to exactly `claims`.
+7. The net difference between before and after goes into the feed with an `origin` of `sync:<cursor>`, the server's actor and time, so connectors see it and it is never sent back. No difference, no row.
+8. The replica's clock moves past every clock it saw.
+
+Then it loads each project in `missing` in the same way, and asks again until nothing is pending and nothing is missing. Local fields (repository paths, agent claims' keys, connector state) stay out of all of this.
+
+### Digest
+
+SHA-256 in hex over the canonical JSON of a project's state: its rows by entity and id, with keys sorted, without `sort_order`, claim fields and local fields, then the orders of its lanes, tasks by lane, and pins, and links whose ends the caller can see. History isn't in it. Both sides compute it with one function in the core. The client compares it only when nothing is pending and both `core` versions are equal, and drops the project from `have` when it differs. If it still differs right after a full load, the client writes that to its log and leaves it.
+
+### A new device id
+
+Two replicas with one device id would send different edits under one line id. On `device_conflict`, and when a workspace is copied, the client makes a new device id in one transaction and gives its pending lines that id, in `device` and in their clocks. Lines before `pushed` keep the old one.
+
+## Claims
+
+On a bound store, claims are calls to the server:
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `POST /sync/v1/workspaces/{id}/tasks/{task_id}/claim` | `{ agent, claim?, force? }` | `{ claim }` |
+| `POST …/release` | `{ agent?, claim? }` | `{}` |
+| `POST …/session` | `{ session, agent?, claim? }` | `{}` |
+
+They need `member` in the project and run `claim_task`, `release_task` and `set_agent_session` with the core's own checks. The client syncs before the call, so that an item made a moment ago is there, and after it, so that the replica shows the result. Without a connection a claim is refused: "Claiming needs a connection to the team server." On a bound store the core's own claim methods refuse as well, so nothing can claim behind the server's back.
+
+## Live updates
+
+The client opens `GET /api/v1/workspaces/{id}/events` with its token and syncs when the revision differs from the last answer's. While that is down, it asks every 60 seconds and reconnects with growing waits up to 60 seconds. A local change is sent about 200 ms after it was made. The loop notices one by the store's `data_version`, whichever process made it.
+
+## Binding, sharing, leaving
+
+- **Join:** a new, empty store is bound with a null cursor and an empty `have`. Everything arrives as `missing`.
+- **Share a local workspace:** the client signs in to a server where the user may create workspaces, reads a full export and the last feed number in one transaction, makes the workspace, imports the export through `POST W/import?mode=merge`, and binds the store with `pushed` at that number. The server's state then replaces the local rows. If anything fails before the bind, the local workspace is unchanged and the new one is deleted or named in the message.
+- **Leave:** the client sends what is pending if it can, unbinds, and the store is an ordinary local workspace. Claims end there. The device's membership stays unless the user also leaves the workspace.
+- **Import** into a bound store can merge but not replace.
+- When the token ended, sync stops and asks for the password of the same user. Another user can't take over a replica.
+- When the user is no longer in the workspace, sync stops and the app offers to keep the replica as a local workspace or remove it. Pending lines are kept until then.
+
+## Embedded server
+
+The desktop app embeds the `openboard-server` library without the web app (`default-features = false`). Its data folder is `Server/` beside `workspaces.json`, with the layout the Docker image uses.
+
+- It serves TLS only, on `0.0.0.0:7443` unless the user picks another port, with a self-signed certificate made once and kept in the data folder (`certificate.pem`, `key.pem`, readable by the owner only). Clients that have a fingerprint accept exactly the certificate whose SHA-256 (DER) it is, and nothing else, whatever its name or dates. Clients without one use the system's authorities, and plain `http` only for a loopback address.
+- The host's app signs in to it and joins its workspace at `https://127.0.0.1:<port>`, pinned like everybody else's.
+- It runs while the app is open. The app can keep the computer awake meanwhile, warns that teammates sync only while it is on, and names the local addresses to use. It never opens a router's ports.
+
+## Invite links
+
+`teamboard://join?server=<url>&invite=<token>&cert=sha256:<hex>`, with `cert` only for a pinned server. The desktop app also takes a browser link, `https://…/#/join/<token>`. Opening a link only fills in the Join form; nothing is sent until the user confirms, and the form shows the server's address.
+
+## Core interface
+
+In `core/src/sync/`, public to the server and the sync crate:
+
+```rust
+// Server side
+pub trait Permits { fn role_in(&self, project_id: &str) -> Option<SyncRole>; fn role(&self) -> SyncRole; fn handle(&self) -> &str; }
+impl ProjectStore {
+    pub fn sync_answer(&self, request: &SyncRequest, who: &dyn Permits) -> Result<SyncAnswer, SyncError>;   // revision left 0 for the server
+    pub fn sync_project(&self, project_id: &str, who: &dyn Permits) -> Result<ProjectState, SyncError>;
+}
+// Client side
+impl ProjectStore {
+    pub fn sync_binding(&self) -> Result<Option<Binding>, CoreError>;       // server, workspace, user, cursor, pushed, ...
+    pub fn sync_bind(&self, binding: NewBinding) -> Result<(), CoreError>;
+    pub fn sync_unbind(&self) -> Result<(), CoreError>;
+    pub fn sync_export(&self) -> Result<(String, i64), CoreError>;          // for sharing: export and feed number
+    pub fn sync_request(&self, limit: usize) -> Result<Outgoing, CoreError>; // the request, and what take_answer needs
+    pub fn sync_take(&self, asked: &Outgoing, answer: &SyncAnswer) -> Result<Taken, CoreError>;
+    pub fn sync_take_project(&self, state: &ProjectState) -> Result<Taken, CoreError>;
+    pub fn sync_new_device(&self) -> Result<(), CoreError>;
+    pub fn sync_pending(&self) -> Result<u32, CoreError>;
+    pub fn sync_refused(&self) -> Result<Vec<RefusedChange>, CoreError>;
+    pub fn sync_clear_refused(&self, ids: &[i64]) -> Result<(), CoreError>;
+}
+```
+
+`SyncError` is `DeviceConflict` or a `CoreError`. The bridge gets `sync_refused` and `sync_clear_refused` only; the server denies both to browsers.
+
+## Kept for later
+
+- The server's feed is never compacted. A cursor from before a compaction would already be handled: every project is loaded again.
+- Lines for fields that an older server doesn't know are refused, and stay in the refused list.

@@ -1,6 +1,6 @@
 # Architecture plan: cross-platform app and team server
 
-Status: proposed on 2026-12-16; Phases 1 and 2 were reached on 2026-12-25. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md), [ADR 0004](../adr/0004-workspaces-local-joined-or-hosted.md), [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md).
+Status: proposed on 2026-12-16; Phases 1 and 2 were reached on 2026-12-25. Decisions behind it: [ADR 0001](../adr/0001-one-tauri-app-replaces-native-apps.md), [ADR 0002](../adr/0002-self-hosted-first-tenancy-ready.md), [ADR 0003](../adr/0003-local-first-sync-over-the-change-feed.md), [ADR 0004](../adr/0004-workspaces-local-joined-or-hosted.md), [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md), [ADR 0006](../adr/0006-the-server-merges-and-clients-take-its-state.md).
 
 This fork turns OpenBoard from a single-person app with three native front ends into one cross-platform app that a team can share through a server it hosts itself. The desktop app keeps working offline. The server is built so that a managed, multi-tenant service can come later without a rewrite.
 
@@ -99,7 +99,7 @@ The embedded server is the same `openboard-server` library the Docker image runs
 - **Availability.** Teammates sync only while the host machine is on and awake. Their apps keep working offline in the meantime (ADR 0003), so a sleeping host delays sync but loses nothing. The app warns about this and offers to keep the machine awake while hosting.
 - **Reachability.** The server listens on the local network by default. Reaching it from outside needs a tunnel or a mesh VPN (Tailscale, for example) or a port forward; the app documents these and never opens router ports by itself.
 - **Encryption.** The embedded server always serves HTTPS with a certificate it generates. The invite link carries the certificate's fingerprint, and joining clients pin it, so there's no certificate authority to set up and no plain HTTP on the network.
-- **The host's own access.** The host's app talks to its hosted workspace in-process through the same permission checks as any member, so the host is an ordinary owner and not a special case.
+- **The host's own access.** The host's app syncs with its own server over the loopback address like any member, so the host is an ordinary owner and not a special case, and it can work while its server is off.
 - **Firewall prompts.** macOS and Windows ask once whether the app may accept incoming connections. Setup explains this before it happens.
 
 ### Invite links
@@ -134,37 +134,30 @@ Sign-in is by email and password, with a session cookie in the browser. Sign-in 
 
 ## Sync
 
-The protocol reuses the change lines the feed already writes and `apply` already reads. It is versioned (`/sync/v1`) from the first release, because self-hosted servers and desktop clients will run different versions.
+The contract is [SYNC.md](SYNC.md). It is versioned (`/sync/v1`) from the first release, because self-hosted servers and desktop clients will run different versions.
 
-### Push
+### Push and pull
 
-1. The client sends its own change lines after the last sequence the server acknowledged.
-2. For each line, the server:
-   - sets `actor` to the authenticated user (a client can't write in another user's name);
-   - checks that the user may write to the line's `project_id`;
-   - applies it through `apply` (newest clock wins per field, renumbering, refused lines kept with a reason).
-3. The server answers with the lines it accepted and the lines it refused, with reasons.
-4. The client takes back refused lines with `discard`, then pulls the server's state for those items.
+One request does both.
 
-### Pull
-
-1. The server keeps its own feed per workspace. Each accepted line gets a server sequence number.
-2. The client asks for lines after its last server sequence, filtered to projects it may read, leaving out its own device.
-3. The client applies them through `apply`.
-4. A WebSocket message tells connected clients that new lines exist, so they pull at once instead of polling.
+1. The client sends its own change lines after the last ones the server answered for.
+2. The server checks each line against the user's permissions, sets `actor` to the user, and merges it with `apply`: the newest clock wins per field, and a refused line gets a reason.
+3. The answer has the current rows of everything that changed since the client last asked, what is gone, and the new History entries, for the projects the user can see. The client replaces its rows and puts unsent edits back on top ([ADR 0006](../adr/0006-the-server-merges-and-clients-take-its-state.md)).
+4. Projects the client doesn't have are loaded whole, and a digest shows when its copy differs from the server's.
+5. A WebSocket message tells connected clients that something changed, so they ask at once instead of polling.
 
 ### Offline
 
 - A desktop client works against its local store with no server present. Its feed collects changes until the next push.
 - The hybrid clock orders edits made offline. A losing edit stays in History as `older`, so nothing is lost silently.
-- Task numbers made offline on two devices are settled by the existing renumbering, the same way on every device.
+- Of two items made offline with one number, the one that reaches the server later gets a new number.
 
-### Problems this plan still has to solve
+### Hard cases
 
-- **Lost access.** When a user loses access to a project, the server stops sending it, and the client must delete its local copy. The core needs a "forget project" operation that writes nothing to the feed.
-- **Refused offline work.** A long offline session can produce changes that later turn out to be refused, for example edits to a project the user lost access to. The client shows these as a list the user can copy from before they're discarded.
-- **Claims.** Agent claims are local today (`agent`, `agent_session` and `agent_claim` never sync). For a team they must be server-wide, so that two agents on two machines can't take the same item. On a synced store, a claim becomes an online call to the server; an offline client can't claim.
-- **History size.** Every device keeps full History. The server may need to compact feed rows older than the oldest device's acknowledged sequence.
+- **Lost access.** The server leaves the project out of the answer, and the client forgets it: its rows, History and feed rows are deleted without a trace in what is sent.
+- **Refused offline work.** Refused edits go to a list the user can read and copy from, and the item shows the server's state again.
+- **Claims** are calls to the server on a synced store; an offline client can't claim.
+- **History size.** Every device keeps full History, and the server's feed isn't compacted yet.
 
 ## Team features
 
