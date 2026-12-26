@@ -4,6 +4,8 @@
 !Cargo.lock
 !AGENTS.md
 !core
+!sync
+!cli
 !server
 !app
 

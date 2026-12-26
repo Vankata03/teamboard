@@ -35,22 +35,23 @@ The Rust core (`core/`, about 17,000 lines) already holds every rule, and most o
 | Connectors | `connector/` | Kept on the desktop; server-side use waits for a sandbox. |
 | JSON bridge | `ffi.rs` | `ffi::call` and `ffi::connector_call` serve the Tauri app. The server runs the same methods for browsers, those on its allow-list. |
 | Visibility | `scope.rs` | Which projects an id belongs to, and reads that leave hidden projects out, for the server's permission checks. |
-| Team server | `server/` | Accounts, workspaces, roles, the HTTP API and live updates for browsers (ADR 0005). Sync is added to it in Phase 3. |
+| Team server | `server/` | Accounts, workspaces, roles, the HTTP API and live updates for browsers (ADR 0005). Its side of device sync is `sync.rs`. |
+| Device sync | `core/src/sync/`, `sync/` | The merging on both sides, and the client: connections, the loop, joining, sharing, claims. |
 
 The three native apps (`mac/`, `linux/`, `windows/`) left the tree on 2026-12-25, when the Tauri app reached parity with the Mac app. `docs/legacy/NATIVE-APPS.md` describes how they behaved and names the last commit that has them.
 
 ## Target layout
 
-`core/`, `server/` and `app/` exist. `sync/` comes with Phase 3; until `cli/` is split off, the command is a binary of `core/`.
+All of these exist. The desktop shell doesn't use `sync/` yet.
 
 ```
 core/            openboard-core: rules, models, SQLite store, feed, apply (no UI, no network)
-sync/            openboard-sync: versioned sync protocol types and the client sync loop
+sync/            openboard-sync: the client side of a team server, with the sync loop
 server/          openboard-server: axum HTTP and WebSocket server, accounts, roles, workspaces;
                  a library the desktop app embeds to host, plus a binary for Docker
 app/             the one front end (React, TypeScript, Vite single-page app) in src/
   src-tauri/     the desktop shell: Tauri 2 commands over openboard-core and openboard-sync
-cli/             the openboard command and local MCP server (moved out of core/src/bin)
+cli/             the openboard command and local MCP server
 ```
 
 ### The front end
@@ -221,6 +222,8 @@ Each phase ends with a working product.
   - The server has time limits for receiving a request, but none for a client that takes its answer too slowly. Such a client keeps one of the server's 1024 connections until it hangs up. A reverse proxy in front takes most of that wait on itself.
 
 ### Phase 3: Desktop sync
+
+The core, the server and `openboard-sync` are built and tested against each other; connecting them to the desktop shell, and hosting in the app, is next.
 
 - `openboard-sync`: device sign-in, push, pull, refusal handling, the "forget project" operation, and claims as server calls.
 - **Join a team server** in setup and in Add workspace; invite links; Share this workspace (local to remote server); Leave server.

@@ -1237,7 +1237,7 @@ impl ProjectStore {
 
     /// The same, without what `device` made (for sending to that device) and what `actor` made (a
     /// connector's own writes, so it doesn't get them back).
-    pub(crate) fn changes_for(
+    pub fn changes_for(
         &self,
         since: i64,
         limit: u32,
@@ -1248,7 +1248,7 @@ impl ProjectStore {
     }
 
     /// Applies change lines from another device or a connector (see `apply`).
-    pub(crate) fn apply_changes(&self, lines: &[serde_json::Value]) -> Result<crate::apply::Summary, CoreError> {
+    pub fn apply_changes(&self, lines: &[serde_json::Value]) -> Result<crate::apply::Summary, CoreError> {
         crate::apply::apply(&self.connection(), lines)
     }
 
@@ -1263,7 +1263,7 @@ impl ProjectStore {
     }
 
     /// This store's device id.
-    pub(crate) fn device(&self) -> Result<String, CoreError> {
+    pub fn device(&self) -> Result<String, CoreError> {
         db::device_id(&self.connection())
     }
 

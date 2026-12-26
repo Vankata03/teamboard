@@ -368,8 +368,52 @@ fn fill_references(value: &mut Value, answers: &[Value]) -> Result<(), CoreError
     }
 }
 
+/// Where work items are claimed: in the store itself, or on the team server for a replica of its
+/// workspace. Each answers the item as it is afterwards; a claim's has its key in `agent_claim`.
+pub trait Claims {
+    fn claim(&self, task_id: String, agent: String, claim: Option<String>, force: bool) -> Result<TaskItem, CoreError>;
+    fn release(&self, task_id: String, agent: Option<String>, claim: Option<String>) -> Result<TaskItem, CoreError>;
+    fn set_session(
+        &self,
+        task_id: String,
+        session: AgentSession,
+        agent: Option<String>,
+        claim: Option<String>,
+    ) -> Result<TaskItem, CoreError>;
+}
+
+impl Claims for ProjectStore {
+    fn claim(&self, task_id: String, agent: String, claim: Option<String>, force: bool) -> Result<TaskItem, CoreError> {
+        self.claim_task(task_id, agent, claim, force)
+    }
+
+    fn release(&self, task_id: String, agent: Option<String>, claim: Option<String>) -> Result<TaskItem, CoreError> {
+        self.release_task(task_id, agent, claim)
+    }
+
+    fn set_session(
+        &self,
+        task_id: String,
+        session: AgentSession,
+        agent: Option<String>,
+        claim: Option<String>,
+    ) -> Result<TaskItem, CoreError> {
+        self.set_agent_session(task_id, session, agent, claim)
+    }
+}
+
 /// Runs one tool. `delete_task` is here too, for the command; MCP clients don't see it.
 pub fn call(store: &Arc<ProjectStore>, tool: &str, args: &Value) -> Result<Value, CoreError> {
+    call_claiming(store, tool, args, &**store)
+}
+
+/// `call`, with claims made through `claims`.
+pub fn call_claiming(
+    store: &Arc<ProjectStore>,
+    tool: &str,
+    args: &Value,
+    claims: &dyn Claims,
+) -> Result<Value, CoreError> {
     let args = Args(args.as_object().cloned().unwrap_or_default());
     match tool {
         "set_project_repository" => {
@@ -386,9 +430,9 @@ pub fn call(store: &Arc<ProjectStore>, tool: &str, args: &Value) -> Result<Value
         "create_tasks" => create_tasks(store, &args),
         "create_label" => create_label(store, &args),
         "create_module" => create_module(store, &args),
-        "update_task" => update_task(store, &args),
-        "claim_task" => claim_task(store, &args),
-        "release_task" => release_task(store, &args),
+        "update_task" => update_task(store, &args, claims),
+        "claim_task" => claim_task(store, &args, claims),
+        "release_task" => release_task(store, &args, claims),
         "archive_task" => archive_task(store, &args),
         "restore_task" => restore_task(store, &args),
         "link_task" => link_task(store, &args),
@@ -1049,7 +1093,7 @@ fn create_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
     execute_prepared_task(store, &context, prepared)
 }
 
-fn update_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
+fn update_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result<Value, CoreError> {
     let (context, saved) = find_task(store, &args.required("id")?)?;
     let mut task = saved.clone();
     if let Some(title) = args.text("title") {
@@ -1122,7 +1166,7 @@ fn update_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
         task = store.set_task_labels(task.id.clone(), labels)?;
     }
     if let Some(session) = session {
-        task = store.set_agent_session(task.id.clone(), session, agent, claim)?;
+        task = claims.set_session(task.id.clone(), session, agent, claim)?;
     }
     if let Some(lane) = lane.filter(|lane| lane.id != task.lane_id) {
         task = store.move_task(task.id.clone(), lane.id, 0)?;
@@ -1130,19 +1174,19 @@ fn update_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
     Ok(context.task_json(&task, true))
 }
 
-fn claim_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
+fn claim_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result<Value, CoreError> {
     let (context, task) = find_task(store, &args.required("id")?)?;
     let agent = args.name("agent")?.ok_or_else(|| CoreError::invalid("'agent' is required."))?;
-    let claimed = store.claim_task(task.id, agent, args.name("claim")?, args.flag("force"))?;
+    let claimed = claims.claim(task.id, agent, args.name("claim")?, args.flag("force"))?;
     // The key goes only to the session that claimed: lists and get_task never show it.
     let mut value = context.task_json(&claimed, true);
     value["claim"] = json!(claimed.agent_claim);
     Ok(value)
 }
 
-fn release_task(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
+fn release_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result<Value, CoreError> {
     let (context, task) = find_task(store, &args.required("id")?)?;
-    let released = store.release_task(task.id, args.name("agent")?, args.name("claim")?)?;
+    let released = claims.release(task.id, args.name("agent")?, args.name("claim")?)?;
     Ok(context.task_json(&released, true))
 }
 
@@ -1406,6 +1450,15 @@ fn import_data(store: &ProjectStore, args: &Args) -> Result<Value, CoreError> {
 
 /// Answers one MCP (JSON-RPC 2.0) message. Notifications get no answer.
 pub fn handle_mcp(store: &Arc<ProjectStore>, message: &Value) -> Option<Value> {
+    handle_mcp_with(store, message, &|tool, args| call(store, tool, args))
+}
+
+/// `handle_mcp`, with tools run by `run`.
+pub fn handle_mcp_with(
+    store: &Arc<ProjectStore>,
+    message: &Value,
+    run: &dyn Fn(&str, &Value) -> Result<Value, CoreError>,
+) -> Option<Value> {
     let id = message.get("id").cloned();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -1439,7 +1492,7 @@ pub fn handle_mcp(store: &Arc<ProjectStore>, message: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             // Tool errors are answers the agent can read and fix, not protocol errors.
             let (text, is_error) = if let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) {
-                match missing_argument(tool, &args).map_or_else(|| call(store, name, &args), Err) {
+                match missing_argument(tool, &args).map_or_else(|| run(name, &args), Err) {
                     Ok(value) => (serde_json::to_string_pretty(&value).unwrap_or_default(), false),
                     Err(error) => (error.to_string(), true),
                 }
@@ -2609,12 +2662,8 @@ mod tests {
             }),
         );
 
-        // CLI actor uses OPENBOARD_ACTOR when set, falling back to "cli".
-        assert_eq!(crate::cli::cli_actor_from(None), "cli");
-        assert_eq!(crate::cli::cli_actor_from(Some("  ".into())), "cli");
-        assert_eq!(crate::cli::cli_actor_from(Some("codex".into())), "codex");
-
-        store.set_actor(crate::cli::cli_actor_from(Some("codex".into())));
+        // The command sets it from OPENBOARD_ACTOR.
+        store.set_actor("codex");
         let _ = call(&store, "update_task", &json!({ "id": "WEB-1", "title": "By CLI" })).unwrap();
 
         let history = store.task_history(task.id.clone()).unwrap();

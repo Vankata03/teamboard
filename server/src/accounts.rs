@@ -482,7 +482,6 @@ impl Accounts {
     /// Gives the device id of a synced copy to the user who asks for it first in the workspace.
     /// `conflict` for anybody else: two people's copies under one id would mix up their changes. The
     /// caller has checked that the user is in the workspace.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for `/sync/v1`, which comes next"))]
     pub fn claim_replica(&self, workspace_id: &str, device_id: &str, user_id: &str) -> Result<(), ApiError> {
         // As the core makes them (`clock.rs`).
         if device_id.len() != 16 || !device_id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {

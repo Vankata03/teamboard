@@ -8,4 +8,5 @@ mod hosting;
 mod live;
 mod permissions;
 mod support;
+mod sync;
 mod web;

@@ -331,7 +331,7 @@ async fn command_set_installed(on: bool) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let default_store = openboard_core::cli::default_store_path();
+    let default_store = openboard_core::place::default_store_path();
     let app = App {
         folder: default_store.parent().map(Path::to_path_buf).unwrap_or_default(),
         default_store,

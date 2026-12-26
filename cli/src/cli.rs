@@ -1,13 +1,13 @@
-//! The `openboard` command: read and change OpenBoard work items from a shell or an agent.
-//! `src/bin/openboard.rs` is its program, which the desktop app's packages carry beside the app.
+//! What the `openboard` command does with its arguments.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::ProjectStore;
-use crate::agent::{self, Command};
+use openboard_core::agent::{self, Command};
+use openboard_core::place::default_store;
+use openboard_core::{CoreError, ProjectStore};
 
 /// Runs one command line (the arguments after the program name) and returns its exit status.
 pub fn run(mut args: Vec<String>) -> i32 {
@@ -48,11 +48,11 @@ pub fn run(mut args: Vec<String>) -> i32 {
     match command {
         Command::Mcp => {
             store.set_actor("mcp");
-            serve_mcp(&store)
+            serve_mcp(&store, &store_path)
         }
         Command::Tool(tool, arguments) => {
             store.set_actor(cli_actor());
-            match agent::call(&store, tool, &arguments) {
+            match openboard_sync::claims::call_tool(&store, &store_path, tool, &arguments) {
                 Ok(value) => {
                     println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
                     0
@@ -80,7 +80,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
             store.set_actor(cli_actor());
             batch_stdin(&store, connector.as_ref())
         }
-        Command::Connector(words) => match crate::connector::command::run(&store, &store_path, &words) {
+        Command::Connector(words) => match openboard_core::connector::command::run(&store, &store_path, &words) {
             Ok(Value::String(text)) => {
                 print!("{text}");
                 0
@@ -95,12 +95,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
 }
 
-/// `openboard changes`: the change feed as JSON lines, in batches. With `follow` it waits for other
-/// connections' writes (the same `PRAGMA data_version` check the app makes once a second) and goes
-/// on until its output is closed.
 /// `openboard apply`: change lines on stdin, applied in one transaction; prints what became of them
 /// and this store's device id. A line that isn't JSON is refused like any bad change.
-fn apply_stdin(store: &std::sync::Arc<ProjectStore>) -> i32 {
+fn apply_stdin(store: &Arc<ProjectStore>) -> i32 {
     let mut lines = Vec::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return fail("Couldn't read the changes from stdin.") };
@@ -119,19 +116,17 @@ fn apply_stdin(store: &std::sync::Arc<ProjectStore>) -> i32 {
     0
 }
 
-/// `openboard batch`: tool calls on stdin, one JSON object per line, run in one transaction; prints
-/// every call's answer in order, or the first failure with nothing saved.
 /// The connector this command runs for (`OPENBOARD_CONNECTOR`, set by the runner), if any.
-fn running_connector(store_path: &str) -> Result<Option<crate::connector::Manifest>, crate::CoreError> {
+fn running_connector(store_path: &str) -> Result<Option<openboard_core::connector::Manifest>, CoreError> {
     let Some(id) = std::env::var("OPENBOARD_CONNECTOR").ok().filter(|id| !id.is_empty()) else { return Ok(None) };
-    let installed = crate::connector::Connectors::for_store(store_path).get(&id).map_err(|_| {
-        crate::CoreError::InvalidInput { message: format!("OPENBOARD_CONNECTOR names '{id}', which isn't installed.") }
+    let installed = openboard_core::connector::Connectors::for_store(store_path).get(&id).map_err(|_| {
+        CoreError::InvalidInput { message: format!("OPENBOARD_CONNECTOR names '{id}', which isn't installed.") }
     })?;
     Ok(Some(installed.manifest))
 }
 
-fn check_command(manifest: &crate::connector::Manifest, command: &Command) -> Result<(), crate::CoreError> {
-    use crate::connector::guard;
+fn check_command(manifest: &openboard_core::connector::Manifest, command: &Command) -> Result<(), CoreError> {
+    use openboard_core::connector::guard;
     match command {
         Command::Tool(tool, args) => guard::check_tool(manifest, tool, args),
         Command::Changes { connector, .. } => guard::check_changes(manifest, connector),
@@ -142,7 +137,9 @@ fn check_command(manifest: &crate::connector::Manifest, command: &Command) -> Re
     }
 }
 
-fn batch_stdin(store: &std::sync::Arc<ProjectStore>, connector: Option<&crate::connector::Manifest>) -> i32 {
+/// `openboard batch`: tool calls on stdin, one JSON object per line, run in one transaction; prints
+/// every call's answer in order, or the first failure with nothing saved.
+fn batch_stdin(store: &Arc<ProjectStore>, connector: Option<&openboard_core::connector::Manifest>) -> i32 {
     let mut calls = Vec::new();
     for (index, line) in std::io::stdin().lock().lines().enumerate() {
         let Ok(line) = line else { return fail("Couldn't read the calls from stdin.") };
@@ -154,9 +151,20 @@ fn batch_stdin(store: &std::sync::Arc<ProjectStore>, connector: Option<&crate::c
             Err(error) => return fail(&format!("Line {} isn't JSON ({error}). Nothing was saved.", index + 1)),
         }
     }
-    let check = |tool: &str, args: &Value| match connector {
-        Some(manifest) => crate::connector::guard::check_tool(manifest, tool, args),
-        None => Ok(()),
+    let bound = match store.sync_binding() {
+        Ok(binding) => binding.is_some(),
+        Err(error) => return fail(&error.to_string()),
+    };
+    let check = |tool: &str, args: &Value| {
+        if let Some(manifest) = connector {
+            openboard_core::connector::guard::check_tool(manifest, tool, args)?;
+        }
+        if bound && openboard_sync::claims::needs_server(tool, args) {
+            let message = "On a synced workspace the team server keeps the claims, so they can't be part of a batch. \
+                           Claim or release on its own.";
+            return Err(CoreError::InvalidInput { message: message.into() });
+        }
+        Ok(())
     };
     match agent::run_batch_checked(store, &calls, &check) {
         Ok(answers) => {
@@ -168,13 +176,10 @@ fn batch_stdin(store: &std::sync::Arc<ProjectStore>, connector: Option<&crate::c
     }
 }
 
-fn print_changes(
-    store: &std::sync::Arc<ProjectStore>,
-    mut since: i64,
-    follow: bool,
-    skip_device: &str,
-    connector: &str,
-) -> i32 {
+/// `openboard changes`: the change feed as JSON lines, in batches. With `follow` it waits for other
+/// connections' writes (the same `PRAGMA data_version` check the app makes once a second) and goes
+/// on until its output is closed.
+fn print_changes(store: &Arc<ProjectStore>, mut since: i64, follow: bool, skip_device: &str, connector: &str) -> i32 {
     const BATCH: u32 = 500;
     let mut stdout = std::io::stdout();
     let mut version = store.data_version().unwrap_or_default();
@@ -209,16 +214,17 @@ fn print_changes(
     }
 }
 
-pub(crate) fn cli_actor() -> String {
+fn cli_actor() -> String {
     cli_actor_from(std::env::var("OPENBOARD_ACTOR").ok())
 }
 
-pub(crate) fn cli_actor_from(value: Option<String>) -> String {
+fn cli_actor_from(value: Option<String>) -> String {
     value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| "cli".into())
 }
 
 /// MCP over stdio: one JSON-RPC message per line in, one per line out.
-fn serve_mcp(store: &std::sync::Arc<ProjectStore>) -> i32 {
+fn serve_mcp(store: &Arc<ProjectStore>, store_path: &str) -> i32 {
+    let run = |tool: &str, args: &Value| openboard_sync::claims::call_tool(store, store_path, tool, args);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -227,7 +233,7 @@ fn serve_mcp(store: &std::sync::Arc<ProjectStore>) -> i32 {
             continue;
         }
         let answer = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => agent::handle_mcp(store, &message),
+            Ok(message) => agent::handle_mcp_with(store, &message, &run),
             Err(error) => Some(serde_json::json!({
                 "jsonrpc": "2.0", "id": null,
                 "error": { "code": -32700, "message": format!("Parse error: {error}") }
@@ -248,34 +254,6 @@ fn take_store_option(args: &mut Vec<String>) -> Option<String> {
     (index < args.len()).then(|| args.remove(index))
 }
 
-/// The store the app and the command share when no other path is given.
-pub fn default_store() -> String {
-    default_store_path().to_string_lossy().into_owned()
-}
-
-/// Where the app keeps its data on this platform, and so where the command looks by default:
-/// `~/Library/Application Support/OpenBoard` on macOS, `%APPDATA%\OpenBoard` on Windows, and the XDG
-/// data folder elsewhere.
-pub fn default_store_path() -> PathBuf {
-    data_folder().join("OpenBoard").join("OpenBoard.sqlite")
-}
-
-fn data_folder() -> PathBuf {
-    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        variable("HOME").unwrap_or_default().join("Library/Application Support")
-    } else if cfg!(windows) {
-        variable("APPDATA")
-            .or_else(|| variable("USERPROFILE").map(|home| home.join("AppData").join("Roaming")))
-            .unwrap_or_default()
-    } else {
-        variable("XDG_DATA_HOME")
-            .filter(|path| path.is_absolute())
-            .or_else(|| variable("HOME").map(|home| home.join(".local").join("share")))
-            .unwrap_or_default()
-    }
-}
-
 fn fail(message: &str) -> i32 {
     eprintln!("openboard: {message}");
     1
@@ -283,12 +261,12 @@ fn fail(message: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::cli_actor_from;
+
     #[test]
-    fn the_default_store_is_in_the_platform_data_folder() {
-        let path = super::default_store_path();
-        assert!(path.ends_with("OpenBoard/OpenBoard.sqlite"), "{}", path.display());
-        if cfg!(windows) {
-            assert!(path.to_string_lossy().contains("AppData") || std::env::var_os("APPDATA").is_some());
-        }
+    fn the_actor_is_the_variables_or_cli() {
+        assert_eq!(cli_actor_from(None), "cli");
+        assert_eq!(cli_actor_from(Some("  ".into())), "cli");
+        assert_eq!(cli_actor_from(Some("codex".into())), "codex");
     }
 }

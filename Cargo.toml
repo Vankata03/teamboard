@@ -1,8 +1,8 @@
-# The Rust workspace: the core, the team server, and the desktop shell. The sync crate joins `members`
-# when it's added.
+# The Rust workspace: the core, the desktop side of a team server, the server, the `openboard` command,
+# and the desktop shell.
 [workspace]
 resolver = "3"
-members = ["core", "server", "app/src-tauri"]
+members = ["core", "sync", "server", "cli", "app/src-tauri"]
 
 [profile.release]
 codegen-units = 1
