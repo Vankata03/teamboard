@@ -42,15 +42,17 @@ EOF
 # manifest of every workspace member, the desktop app's too, but builds only what the server needs.
 COPY Cargo.toml Cargo.lock ./
 COPY core/Cargo.toml core/
+COPY sync/Cargo.toml sync/
+COPY cli/Cargo.toml cli/
 COPY server/Cargo.toml server/
 COPY app/src-tauri/Cargo.toml app/src-tauri/
 # The empty crates are cleaned away after: their output is newer than the real files, which keep their
 # dates when they are copied, so Cargo would take it for current.
 RUN <<'EOF'
 set -eu
-mkdir -p core/src/bin server/src app/src-tauri/src
-touch core/src/lib.rs server/src/lib.rs app/src-tauri/src/lib.rs
-echo 'fn main() {}' | tee core/src/bin/openboard.rs > server/src/main.rs
+mkdir -p core/src sync/src cli/src server/src app/src-tauri/src
+touch core/src/lib.rs sync/src/lib.rs server/src/lib.rs app/src-tauri/src/lib.rs
+echo 'fn main() {}' | tee cli/src/main.rs > server/src/main.rs
 target=$(cat /rust-target)
 cargo build --release --locked --target "$target" -p openboard-server
 cargo clean --release --locked --target "$target" -p openboard-server -p openboard-core

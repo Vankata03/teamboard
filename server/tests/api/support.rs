@@ -252,7 +252,7 @@ impl Reply {
             "signed_out" => 401,
             "forbidden" => 403,
             "not_found" => 404,
-            "conflict" => 409,
+            "conflict" | "device_conflict" => 409,
             "too_large" => 413,
             "rate_limited" => 429,
             _ => 500,

@@ -1,6 +1,5 @@
 pub mod agent;
 mod apply;
-pub mod cli;
 mod clock;
 pub mod connector;
 mod db;
@@ -10,6 +9,7 @@ mod feed;
 pub mod ffi;
 mod git;
 mod model;
+pub mod place;
 mod restore;
 mod scope;
 mod search;
@@ -17,6 +17,7 @@ mod store;
 pub mod sync;
 mod transfer;
 
+pub use apply::Summary as ApplySummary;
 pub use error::CoreError;
 pub use git::{CommitDetails, GitCommit};
 pub use model::{

@@ -16,7 +16,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
-use openboard_core::{ImportMode, ItemKind, ProjectStore};
+use openboard_core::sync::CORE_VERSION;
+use openboard_core::{ImportMode, ItemKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,15 +32,13 @@ use crate::limits::{
 };
 use crate::secrets::{check_new_password, hash_password, new_token, password_matches, token_hash};
 use crate::workspace::Workspace;
-use crate::{App, calls, commands, live, slot, web};
+use crate::{App, calls, commands, live, slot, sync, web};
 
 pub(crate) const ROOT: &str = "/api/v1";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_IMPORT: usize = 256 * 1024 * 1024;
 /// How long an import whose file has arrived waits for another workspace's to end.
 const IMPORT_WAIT: Duration = Duration::from_secs(2 * 60);
-/// The first and last version of the device sync protocol (`docs/architecture/SYNC.md`) spoken here.
-const SYNC_VERSIONS: (u32, u32) = (1, 1);
 const COOKIE: &str = "openboard_session";
 const REVISION: HeaderName = HeaderName::from_static("x-openboard-revision");
 /// The user a request is meant for. Every tab of a browser has the same cookie, so after another user
@@ -48,7 +47,7 @@ const USER: HeaderName = HeaderName::from_static("x-openboard-user");
 /// Copies of a workspace file kept from before imports; older ones go.
 const KEPT_BACKUPS: usize = 10;
 
-type Shared = State<Arc<App>>;
+pub(crate) type Shared = State<Arc<App>>;
 type Answer = Result<Response, ApiError>;
 
 pub(crate) fn router(app: Arc<App>) -> Router {
@@ -80,6 +79,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .method_not_allowed_fallback(async || ApiError::bad_call("That request doesn't take this method."));
     Router::new()
         .nest(ROOT, api)
+        .nest(sync::ROOT, sync::router())
         .fallback(other)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(app.clone(), guard))
@@ -87,7 +87,9 @@ pub(crate) fn router(app: Arc<App>) -> Router {
 }
 
 fn in_api(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/")
+    ["/api", "/sync"]
+        .iter()
+        .any(|root| path.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 async fn other(method: Method, uri: Uri) -> Response {
@@ -182,7 +184,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Query<T> {
 }
 
 /// A request's body, or why it didn't arrive; the handler decides when that matters.
-struct Body(Result<Bytes, ApiError>);
+pub(crate) struct Body(Result<Bytes, ApiError>);
 
 impl FromRequest<Arc<App>> for Body {
     type Rejection = Infallible;
@@ -192,7 +194,7 @@ impl FromRequest<Arc<App>> for Body {
     }
 }
 
-async fn arriving(request: Request, wait: Duration) -> Result<Bytes, ApiError> {
+pub(crate) async fn arriving(request: Request, wait: Duration) -> Result<Bytes, ApiError> {
     match tokio::time::timeout(wait, Bytes::from_request(request, &())).await {
         Ok(Ok(bytes)) => Ok(bytes),
         Ok(Err(rejection)) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::too_large()),
@@ -314,7 +316,7 @@ fn cookie(app: &App, token: &str, days: i64) -> Result<HeaderValue, ApiError> {
     HeaderValue::from_str(&text).map_err(ApiError::internal)
 }
 
-fn ok(value: impl Serialize) -> Response {
+pub(crate) fn ok(value: impl Serialize) -> Response {
     Json(json!({ "ok": value })).into_response()
 }
 
@@ -355,7 +357,7 @@ fn signed_in(app: &App, me: impl Serialize, token: &str, device: bool) -> Answer
 }
 
 /// The body as `T`; an empty one counts as `{}`.
-fn read<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
+pub(crate) fn read<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
     let bytes = body.0?;
     let bytes: &[u8] = if bytes.is_empty() { b"{}" } else { &bytes };
     serde_json::from_slice(bytes).map_err(|error| ApiError::bad_call(format!("The request's body is wrong: {error}.")))
@@ -418,20 +420,9 @@ async fn server(State(app): Shared) -> Answer {
     Ok(ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "setup_needed": setup_needed,
-        "sync": { "min": SYNC_VERSIONS.0, "max": SYNC_VERSIONS.1 },
-        "core": app.export_version,
+        "sync": { "min": sync::VERSIONS.0, "max": sync::VERSIONS.1 },
+        "core": CORE_VERSION,
     })))
-}
-
-/// The version of the core's export format. The core has it in private, so this reads it from an export
-/// of an empty store; a constant from `openboard_core` can take its place.
-pub(crate) fn export_version() -> Result<u32, ApiError> {
-    #[derive(Deserialize)]
-    struct Export {
-        version: u32,
-    }
-    let export = ProjectStore::open(":memory:".into())?.export_json()?;
-    serde_json::from_str(&export).map(|Export { version }| version).map_err(ApiError::internal)
 }
 
 #[derive(Deserialize)]

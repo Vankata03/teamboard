@@ -49,6 +49,11 @@ impl ApiError {
         Self::new("conflict", message)
     }
 
+    /// Another replica has sent changes under this one's device id. The client takes a new one.
+    pub fn device_conflict(message: impl Into<String>) -> Self {
+        Self::new("device_conflict", message)
+    }
+
     pub fn too_large() -> Self {
         Self::new("too_large", "That is too large for the server.")
     }
@@ -97,7 +102,7 @@ impl ApiError {
             "signed_out" => StatusCode::UNAUTHORIZED,
             "forbidden" => StatusCode::FORBIDDEN,
             "not_found" => StatusCode::NOT_FOUND,
-            "conflict" => StatusCode::CONFLICT,
+            "conflict" | "device_conflict" => StatusCode::CONFLICT,
             "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
             "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

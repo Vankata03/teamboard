@@ -1,6 +1,6 @@
 # Server HTTP API, version 1
 
-The contract between `openboard-server` (`server/`) and its clients: the browser (`HttpBackend` in `app/`) and, for accounts and workspaces, the desktop app. The reasons behind it are in [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md); the plan is in [PLAN.md](PLAN.md). Device sync has its own protocol, `/sync/v1`, in [SYNC.md](SYNC.md); it isn't built yet.
+The contract between `openboard-server` (`server/`) and its clients: the browser (`HttpBackend` in `app/`) and, for accounts and workspaces, the desktop app. The reasons behind it are in [ADR 0005](../adr/0005-server-calls-core-methods-under-an-allow-list.md); the plan is in [PLAN.md](PLAN.md). Device sync has its own protocol, `/sync/v1`, in [SYNC.md](SYNC.md), with the conventions, errors and limits of this page.
 
 ## Conventions
 
@@ -19,6 +19,7 @@ The contract between `openboard-server` (`server/`) and its clients: the browser
 | `forbidden` | 403 | The role does not allow it, the origin is wrong, or the setup code is |
 | `not_found` | 404 | It does not exist, or the user may not know that it does |
 | `conflict` | 409 | Taken or used up: an email, a handle, setup that is already done |
+| `device_conflict` | 409 | Only from `/sync/v1`: another copy of the store has used this device id |
 | `too_large` | 413 | The body is over the limit |
 | `rate_limited` | 429 | Too many attempts, or the server is busy with others' requests; `Retry-After` says how long to wait |
 | `storage`, `internal` | 500 | The server failed; details go to its log only |
@@ -151,9 +152,9 @@ The binary speaks plain HTTP. A host that embeds the library can serve the same 
 
 ## Limits
 
-2 MiB per request body, 256 MiB for an import. Sign-in, setup and invite tokens are limited per address and per account, counting only attempts that failed: in 15 minutes, 10 wrong passwords for one account from one address, 100 for one account from anywhere, and 50 wrong sign-ins from one address; 10 wrong setup codes per address; and 30 invite tokens that don't work per address and per account. `POST /me/password` counts a wrong `current` with the account's wrong sign-ins. An attempt that one limit refuses counts towards none.
+2 MiB per request body, 16 MiB for a device's changes (`/sync/v1`), 256 MiB for an import. Sign-in, setup and invite tokens are limited per address and per account, counting only attempts that failed: in 15 minutes, 10 wrong passwords for one account from one address, 100 for one account from anywhere, and 50 wrong sign-ins from one address; 10 wrong setup codes per address; and 30 invite tokens that don't work per address and per account. `POST /me/password` counts a wrong `current` with the account's wrong sign-ins. An attempt that one limit refuses counts towards none.
 
-A TLS handshake has 10 seconds. A request's headers have 30 seconds to arrive and its body another 30, or the connection closes; the body that was too slow answers `bad_call`. An import's file has 10 minutes. A connection without a request closes after 30 seconds. The server takes 1024 connections at once, live updates and handshakes included, and more wait.
+A TLS handshake has 10 seconds. A request's headers have 30 seconds to arrive and its body another 30, or the connection closes; the body that was too slow answers `bad_call`. An import's file and a device's changes have 10 minutes. A connection without a request closes after 30 seconds. The server takes 1024 connections at once, live updates and handshakes included, and more wait.
 
 Calls to one workspace run one at a time. When 256 wait already, the next answers `rate_limited`. So does an import while another one into the same workspace is still arriving or running, and one whose turn doesn't come within 2 minutes because other workspaces are importing. Such a request changed nothing and can be sent again.
 

@@ -33,6 +33,7 @@ mod limits;
 mod live;
 mod secrets;
 mod serving;
+mod sync;
 mod tls;
 mod web;
 mod workspace;
@@ -83,8 +84,6 @@ pub(crate) struct App {
     stopping: watch::Sender<bool>,
     /// SHA-256 of the setup code, while the server had no users when it started.
     setup_code: Option<String>,
-    /// The core's export format, which clients compare with theirs.
-    export_version: u32,
     origin: String,
     secure: bool,
     content_policy: String,
@@ -158,7 +157,6 @@ impl Server {
             access: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
             setup_code,
-            export_version: api::export_version().map_err(|error| error.message)?,
             secure: origin.starts_with("https://"),
             content_policy: web::content_policy(&origin),
             origin,

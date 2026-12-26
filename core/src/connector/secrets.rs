@@ -24,6 +24,8 @@ use std::sync::Arc;
 use crate::error::CoreError;
 
 const SERVICE: &str = "OpenBoard connectors";
+/// The item with the tokens this device is signed in to team servers with (`docs/architecture/SYNC.md`).
+const SIGN_INS: &str = "OpenBoard sign-ins";
 const ACCOUNT: &str = "secrets";
 
 /// Where the shared item lives: the system's password store, or a stand-in in tests.
@@ -38,12 +40,12 @@ pub trait Vault: Send + Sync {
     fn legacy_delete(&self, connector: &str, account: &str) -> keyring::Result<()>;
 }
 
-/// The system's password store, through `keyring`.
-struct SystemVault;
+/// The item of that name in the system's password store, through `keyring`.
+struct SystemVault(&'static str);
 
 impl Vault for SystemVault {
     fn read(&self) -> keyring::Result<Option<Vec<u8>>> {
-        match keyring::Entry::new(SERVICE, ACCOUNT)?.get_secret() {
+        match keyring::Entry::new(self.0, ACCOUNT)?.get_secret() {
             Ok(contents) => Ok(Some(contents)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error),
@@ -51,17 +53,20 @@ impl Vault for SystemVault {
     }
 
     fn write(&self, contents: &[u8]) -> keyring::Result<()> {
-        keyring::Entry::new(SERVICE, ACCOUNT)?.set_secret(contents)
+        keyring::Entry::new(self.0, ACCOUNT)?.set_secret(contents)
     }
 
     fn clear(&self) -> keyring::Result<()> {
-        match keyring::Entry::new(SERVICE, ACCOUNT)?.delete_credential() {
+        match keyring::Entry::new(self.0, ACCOUNT)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error),
         }
     }
 
     fn legacy_get(&self, connector: &str, account: &str) -> keyring::Result<Option<String>> {
+        if self.0 != SERVICE {
+            return Ok(None);
+        }
         match legacy_entry(connector, account)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -70,6 +75,9 @@ impl Vault for SystemVault {
     }
 
     fn legacy_delete(&self, connector: &str, account: &str) -> keyring::Result<()> {
+        if self.0 != SERVICE {
+            return Ok(());
+        }
         match legacy_entry(connector, account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error),
@@ -108,7 +116,18 @@ impl Secrets {
         let file = root.join("secrets.json");
         match std::env::var("OPENBOARD_SECRETS").as_deref() {
             Ok("file") => Secrets::File(file),
-            _ => Secrets::System { vault: Arc::new(SystemVault), fallback: file, scope: scope(root) },
+            _ => Secrets::System { vault: Arc::new(SystemVault(SERVICE)), fallback: file, scope: scope(root) },
+        }
+    }
+
+    /// The tokens for team servers: an item of their own, since Credential Manager holds little in one.
+    /// They are kept by workspace and user, which are the same for every store, so the item needs no
+    /// scope. The file, when used, is `sign-ins.json` in `folder`, the store's.
+    pub fn for_sign_ins(folder: &Path) -> Secrets {
+        let file = folder.join("sign-ins.json");
+        match std::env::var("OPENBOARD_SECRETS").as_deref() {
+            Ok("file") => Secrets::File(file),
+            _ => Secrets::System { vault: Arc::new(SystemVault(SIGN_INS)), fallback: file, scope: String::new() },
         }
     }
 
@@ -329,7 +348,7 @@ fn scope(root: &Path) -> String {
         if cfg!(windows) { text.to_lowercase() } else { text }
     };
     let root_text = plain(root);
-    let default = super::Connectors::folder_beside(&crate::cli::default_store_path());
+    let default = super::Connectors::folder_beside(&crate::place::default_store_path());
     if root_text == plain(&default) {
         return String::new();
     }
@@ -480,7 +499,7 @@ mod tests {
         assert_eq!(second.get("s3", "token").unwrap().as_deref(), Some("two"));
         assert_eq!(first.get("s3", "token").unwrap().as_deref(), Some("one"));
 
-        let default = crate::connector::Connectors::folder_beside(&crate::cli::default_store_path());
+        let default = crate::connector::Connectors::folder_beside(&crate::place::default_store_path());
         assert_eq!(scope(&default), "", "the default store's names stay as they were");
         let _ = std::fs::remove_dir_all(&root);
     }

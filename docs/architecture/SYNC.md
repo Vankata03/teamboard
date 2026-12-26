@@ -19,7 +19,9 @@ A device uses the ordinary API with a token in place of the cookie.
 - `GET /api/v1/server` also answers `sync: { min, max }`, the protocol versions it speaks (1 and 1 now), and `core`, the version of the export format.
 - `GET /api/v1/me/devices` lists `{ id, name, created_at, last_used, current }`; `DELETE /api/v1/me/devices/{id}` ends one.
 
-The token is kept in the system's password store, through the same vault as connector secrets. It is never written to the store, `workspaces.json`, an export or a log.
+The token is kept in the system's password store, through the same vault as connector secrets. It is never written to the store, `workspaces.json`, an export or a log. The client follows no redirects, so a server can't send it elsewhere.
+
+The `server` of a store's binding is the server's URL, with `#sha256:<hex>` behind it when its certificate is pinned.
 
 ## Sync
 
@@ -66,7 +68,9 @@ interface HistoryRow {
 
 `GET /sync/v1/workspaces/{id}/projects/{project_id}?core=14` answers one project whole: `{ revision, core, clock, project_id, changes, digest }`. `changes` has every row, order and History entry of it, its links in both directions, the History entries of other projects' items that name one of its items, and the order of projects. A project the user can't see is `not_found`.
 
-The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger.
+The server holds the workspace for the whole request, so an answer is one consistent state. The body may be 16 MiB. A client sends fewer lines when they would be larger. One line that is too large by itself goes to `sync_refused` without its values being sent: the client sends a line with its id that can't be applied in its place.
+
+Only a line that is `applied` or `older` moves the revision, so a request that is sent again wakes nobody.
 
 ### What the server does with a line
 
@@ -132,7 +136,9 @@ On a bound store, claims are calls to the server:
 | `POST …/release` | `{ agent?, claim? }` | `{}` |
 | `POST …/session` | `{ session, agent?, claim? }` | `{}` |
 
-They need `member` in the project and run `claim_task`, `release_task` and `set_agent_session` with the core's own checks. The client syncs before the call, so that an item made a moment ago is there, and after it, so that the replica shows the result. Without a connection a claim is refused: "Claiming needs a connection to the team server." On a bound store the core's own claim methods refuse as well, so nothing can claim behind the server's back.
+They need `member` in the project and run `claim_task`, `release_task` and `set_agent_session` with the core's own checks. The client syncs before the call, so that an item made a moment ago is there, and after it, so that the replica shows the result. Without a connection a claim is refused: "Claiming needs a connection to the team server." On a bound store the core's own claim methods refuse as well, so nothing can claim behind the server's back. `openboard batch` refuses claims there, because its calls are one transaction in the local store.
+
+The client makes the key and sends it as `claim`. When the answer gets lost it asks again with the same key, which goes on with the claim if it was made. History names `<handle>/<agent>` for a claim and for a request with a key, and the handle alone when the user releases an item in the app.
 
 ## Live updates
 

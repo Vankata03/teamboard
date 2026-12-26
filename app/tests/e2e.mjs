@@ -4,7 +4,7 @@
 // mouse or keyboard. Prints PASS and FAIL lines, saves screenshots of every screen in light and
 // dark with a text summary of each (`screens.txt`), and exits 1 on any failure.
 //
-//   pnpm tauri build --debug --no-bundle && cargo build -p openboard-core --bin openboard
+//   pnpm tauri build --debug --no-bundle && cargo build -p openboard-cli
 //   node tests/e2e.mjs [output folder]
 //
 // Never touches the real store: APPDATA and OPENBOARD_STORE point into the output folder.

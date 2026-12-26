@@ -23,7 +23,7 @@ if (target === "universal-apple-darwin") throw new Error("Build each Mac archite
 const debug = args.includes("--debug") || args.includes("-d");
 const triple = target ?? /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))[1].trim();
 
-run("cargo", ["build", "--locked", "-p", "openboard-core", "--bin", "openboard", ...(debug ? [] : ["--release"]), ...(target ? ["--target", target] : [])], root);
+run("cargo", ["build", "--locked", "-p", "openboard-cli", ...(debug ? [] : ["--release"]), ...(target ? ["--target", target] : [])], root);
 const file = triple.includes("windows") ? ".exe" : "";
 const built = join(root, "target", ...(target ? [target] : []), debug ? "debug" : "release", `openboard${file}`);
 const binaries = join(app, "src-tauri", "binaries");

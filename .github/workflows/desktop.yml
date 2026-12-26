@@ -15,6 +15,9 @@ on:
       - AGENTS.md # Built into the command.
       - app/**
       - core/**
+      - sync/**
+      - cli/**
+      - server/** # The sync tests run against it.
   workflow_dispatch:
     inputs:
       version:
@@ -68,8 +71,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-      - name: Tests (the core and the shell)
-        run: cargo test --locked -p openboard-core -p openboard-desktop
+      - name: Tests (the core, sync, the command and the shell)
+        run: cargo test --locked -p openboard-core -p openboard-sync -p openboard-cli -p openboard-desktop
       - name: Build the packages
         working-directory: app
         run: pnpm install --frozen-lockfile && pnpm bundle --bundles ${{ matrix.bundles }}
