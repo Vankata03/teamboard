@@ -1,7 +1,7 @@
 import { CARD_FIELDS } from "./display";
 import { APP_ICON_STYLES } from "./icons/appIcons";
-import { desktop, server, State } from "./model";
-import type { Permission } from "./permissions";
+import type { State } from "./model";
+import { has, Part, Permission } from "./permissions";
 import { IS_MAC } from "./platform";
 import { ACCENTS } from "./settings";
 
@@ -10,29 +10,30 @@ import { ACCENTS } from "./settings";
 // (`SettingRow` with the same id). A new setting gets an entry here. A pane or setting that `needs` a
 // part of the app, or that the user must be allowed to change (`may`), is only found where it shows.
 
-export type SettingsPane = "general" | "appearance" | "icon" | "board" | "data" | "connectors" | "agents" | "account" | "workspace";
+export type SettingsPane = "general" | "appearance" | "icon" | "board" | "data" | "connectors" | "agents" | "account" | "workspace" | "hosting";
 
 interface Limits {
-  needs?: "desktop" | "server";
+  needs?: Part;
   may?: Permission;
 }
 
 const PANES: ({ pane: SettingsPane; label: string } & Limits)[] = [
   { pane: "account", label: "Account", needs: "server" },
-  { pane: "workspace", label: "Workspace", needs: "server" },
+  { pane: "workspace", label: "Workspace" },
+  { pane: "hosting", label: "Hosting", needs: "adding" },
   { pane: "general", label: "General" },
   { pane: "appearance", label: "Appearance" },
   { pane: "icon", label: "Icon", needs: "desktop" },
   { pane: "board", label: "Board" },
-  { pane: "data", label: "Data", may: "transferAll" },
+  { pane: "data", label: "Data" },
   { pane: "connectors", label: "Connectors", needs: "desktop" },
   { pane: "agents", label: "Agents", needs: "desktop" },
 ];
 
-const allowed = ({ needs, may }: Limits, state: State) => (!needs || Boolean(needs === "desktop" ? desktop : server)) && (!may || state.may(may));
+const allowed = ({ needs, may }: Limits, state: State) => (!needs || has(state, needs)) && (!may || state.may(may));
 
-/** The panes Settings has here, for this user. */
-export const panes = (state: State) => PANES.filter((each) => allowed(each, state));
+/** The panes Settings has here, for this user: those with something in them. */
+export const panes = (state: State) => PANES.filter((each) => allowed(each, state) && (each.pane === "connectors" || SETTINGS.some((entry) => entry.pane === each.pane && allowed(entry, state))));
 
 export const paneLabel = (pane: SettingsPane) => PANES.find((each) => each.pane === pane)!.label;
 
@@ -51,10 +52,19 @@ export interface SettingEntry extends Limits {
 const SETTINGS: SettingEntry[] = [
   { id: "accountName", pane: "account", title: "Name", keywords: "display user profile email" },
   { id: "accountPassword", pane: "account", title: "Password", keywords: "change security sign in login" },
-  { id: "signOut", pane: "account", title: "Sign out", keywords: "log out leave session" },
-  { id: "workspaceName", pane: "workspace", title: "Workspace name", keywords: "rename team", may: "manageWorkspace" },
-  { id: "members", pane: "workspace", title: "Members", keywords: "invite people team roles access viewer admin" },
-  { id: "newWorkspace", pane: "workspace", title: "New workspace", keywords: "create add team", may: "createWorkspace" },
+  { id: "devices", pane: "account", title: "Desktop apps", keywords: "devices computers signed in sessions sign out" },
+  { id: "signOut", pane: "account", title: "Sign out", keywords: "log out leave session", needs: "browser" },
+  { id: "workspaceName", pane: "workspace", title: "Workspace name", keywords: "rename team", needs: "server", may: "manageWorkspace" },
+  { id: "members", pane: "workspace", title: "Members", keywords: "invite people team roles access viewer admin", needs: "server" },
+  { id: "newWorkspace", pane: "workspace", title: "New workspace", keywords: "create add team", needs: "browser", may: "createWorkspace" },
+  { id: "shareWorkspace", pane: "workspace", title: "Share this workspace", keywords: "team server upload invite people together collaborate", needs: "local" },
+  { id: "sync", pane: "workspace", title: "Sync", keywords: "server status offline now refused changes edits", needs: "replica" },
+  { id: "leaveServer", pane: "workspace", title: "Leave server", keywords: "stop sync disconnect remove copy team", needs: "replica" },
+  { id: "hostRunning", pane: "hosting", title: "Run the team server", keywords: "host on off start stop firewall" },
+  { id: "hostKeepAwake", pane: "hosting", title: "Keep this computer awake", keywords: "sleep power server host" },
+  { id: "hostAddresses", pane: "hosting", title: "Addresses", keywords: "ip url network server host lan" },
+  { id: "hostInvite", pane: "hosting", title: "Invite teammates", keywords: "link members people server host" },
+  { id: "hostPort", pane: "hosting", title: "Port", keywords: "server host network 7443" },
   { id: "openAt", pane: "general", title: "Open at launch", keywords: "start startup home last project" },
   { id: "newTaskPosition", pane: "general", title: "Add new work items to the", keywords: "task position order top bottom lane" },
   { id: "commitDestination", pane: "general", title: "Open commits in", needs: "desktop", keywords: `git repository openboard github viewer${IS_MAC ? " gitnav" : ""}` },
@@ -81,7 +91,7 @@ const SETTINGS: SettingEntry[] = [
   { id: "dataFile", pane: "data", title: "Data file", needs: "desktop", keywords: "location path folder sqlite database storage show finder explorer" },
   { id: "automaticBackups", pane: "data", title: "Back up every day", needs: "desktop", keywords: "automatic backup daily" },
   { id: "backups", pane: "data", title: "Backups", needs: "desktop", keywords: "back up now last backup show restore" },
-  { id: "transfer", pane: "data", title: "Import and export", keywords: "json move copy another computer migrate" },
+  { id: "transfer", pane: "data", title: "Import and export", may: "transferAll", keywords: "json move copy another computer migrate" },
   { id: "command", pane: "agents", title: "Use the openboard command in terminals", keywords: "path cli shell install" },
   { id: "mcp", pane: "agents", title: "Connect Claude Code", keywords: "mcp server agent copy command wsl" },
 ];

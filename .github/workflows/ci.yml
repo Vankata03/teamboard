@@ -52,6 +52,8 @@ jobs:
           cargo build --locked --workspace --bin openboard-server
           cd app && pnpm e2e:web "$RUNNER_TEMP/e2e-web"
           pnpm e2e:web-edits "$RUNNER_TEMP/e2e-web-edits"
+      - name: The desktop app's team screens, on a stand-in for its shell
+        run: cd app && pnpm e2e:team-screens "$RUNNER_TEMP/e2e-team-screens"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -62,6 +64,8 @@ jobs:
             ${{ runner.temp }}/e2e-web/server.log
             ${{ runner.temp }}/e2e-web-edits/*.jpg
             ${{ runner.temp }}/e2e-web-edits/*.txt
+            ${{ runner.temp }}/e2e-team-screens/*.jpg
+            ${{ runner.temp }}/e2e-team-screens/*.txt
           if-no-files-found: ignore
 
   # For amd64 only; release.yml builds the image for arm64 too.

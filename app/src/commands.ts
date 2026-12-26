@@ -2,11 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { copyText } from "./clipboard";
 import { desktop, readyToRun, server, State, TABS, useModel } from "./model";
-import { Permission } from "./permissions";
+import { has, Part, Permission } from "./permissions";
 import { IS_MAC } from "./platform";
 import { Swimlanes } from "./display";
 import { ADD_LINK } from "./components/Links";
 import { newWorkspace, signOut } from "./session";
+import { syncNow } from "./teams";
 import { setFullScreen } from "./window";
 
 // The app's commands in one table, as the Windows app's Commands.cs: the menu bar and the window's
@@ -47,8 +48,8 @@ export interface Command {
   /** How the Keyboard Shortcuts table says it, when the menu's label alone is unclear there. */
   help?: string;
   keys?: Key[];
-  /** The part of the app it works on; without that part there is no such command. */
-  needs?: "desktop" | "server";
+  /** The part of the app it works on: without it the command does nothing, or isn't there at all. */
+  needs?: Part;
   /** What the user must be allowed to do. */
   may?: Permission;
   enabled(state: State): boolean;
@@ -319,26 +320,38 @@ const ALL: Command[] = [
           run: (s: State) => setFullScreen(!s.fullScreen),
         },
       ]),
-  // The team server's
+  // The workspace, and its team server
   { id: "members", needs: "server", label: "Members…", enabled: ready, run: (s) => s.present({ kind: "members" }) },
   { id: "account", needs: "server", label: "Account…", enabled: ready, run: (s) => s.present({ kind: "settings", pane: "account" }) },
-  { id: "new-workspace", needs: "server", may: "createWorkspace", label: "New Workspace…", enabled: ready, run: newWorkspace },
+  { id: "new-workspace", needs: "browser", may: "createWorkspace", label: "New Workspace…", enabled: ready, run: newWorkspace },
   {
     id: "sign-out",
-    needs: "server",
+    needs: "browser",
     label: "Sign Out",
     enabled: ready,
     run: () => signOut().catch((failure) => useModel.setState({ error: failure.message })),
   },
+  { id: "sync-now", needs: "replica", label: "Sync Now", enabled: ready, run: syncNow },
+  { id: "sync-status", needs: "replica", label: "Sync Status…", enabled: ready, run: (s) => s.present({ kind: "sync" }) },
+  { id: "refused-changes", needs: "replica", label: "Refused Changes…", enabled: ready, run: (s) => s.present({ kind: "refused" }) },
+  { id: "add-workspace", needs: "adding", label: "Add Workspace…", enabled: ready, run: (s) => s.present({ kind: "addWorkspace" }) },
+  { id: "join-server", needs: "adding", label: "Join a Team Server…", enabled: ready, run: (s) => s.present({ kind: "addWorkspace", way: "join" }) },
+  { id: "host-server", needs: "adding", label: "Host a Team Server…", enabled: ready, run: (s) => s.present({ kind: "addWorkspace", way: "host" }) },
+  { id: "hosting", needs: "adding", label: "Hosting Settings…", enabled: ready, run: (s) => s.present({ kind: "settings", pane: "hosting" }) },
+  { id: "share-workspace", needs: "local", label: "Share This Workspace…", enabled: ready, run: (s) => s.present({ kind: "shareWorkspace" }) },
+  { id: "leave-server", needs: "replica", label: "Leave Server…", enabled: ready, run: (s) => s.present({ kind: "leaveServer" }) },
   // Help
   { id: "shortcuts", label: "Keyboard Shortcuts…", keys: [{ mod: true, code: "Slash" }], enabled: () => true, run: (s) => s.present({ kind: "shortcuts" }) },
 ];
 
-/** The commands of the app as it runs here. */
-export const COMMANDS = ALL.filter(({ needs }) => !needs || (needs === "desktop" ? desktop : server));
+/**
+ * The commands of the app as it runs here. On the desktop the ones about a team server are always among
+ * them, and work while a workspace of one is open: the menu bar keeps its items.
+ */
+export const COMMANDS = ALL.filter(({ needs }) => !needs || needs === "server" || (needs === "browser" ? server : desktop));
 
 /** True when the user may run the command and it makes sense now. */
-export const isEnabled = (command: Command, state: State) => !state.gate && (!command.may || state.may(command.may)) && command.enabled(state);
+export const isEnabled = (command: Command, state: State) => !state.gate && (!command.needs || has(state, command.needs)) && (!command.may || state.may(command.may)) && command.enabled(state);
 
 const BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));
 
@@ -359,6 +372,7 @@ function menus(): { title: string; items: Entry[] }[] {
     { title: "View", items: ["search", null, "home", ...TABS.map((tab) => `tab-${tab.view}`), null, "next-project", "previous-project", "all-projects", go, null, swimlanes, "commit-date", "page-frame", "sidebar"] },
     { title: "Project", items: ["project-settings", "edit-theme", "change-icon", "rename-project", null, "new-lane", "new-module", null, "export-project", "archived-items", "manage-projects", null, "archive-project", "delete-project"] },
     { title: "Work Item", items: ["open-task", "rename-task", "copy-id", "pin-task", "add-link", null, "open-commit", "copy-commit", null, "next-lane", "previous-lane", "mark-done", null, "release-task", "archive-task", "delete-task"] },
+    { title: "Workspace", items: ["add-workspace", "join-server", "host-server", null, "share-workspace", "members", "account", null, "sync-now", "sync-status", "refused-changes", null, "hosting", "leave-server"] },
     { title: "Window", items: [{ native: "minimize" }, { native: "maximize" }, null, IS_MAC ? { native: "fullscreen" } : "full-screen"] },
     { title: "Help", items: ["shortcuts", ...(IS_MAC ? [] : [null, { native: "about" }])] },
   ];

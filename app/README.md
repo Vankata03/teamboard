@@ -29,6 +29,7 @@ A few files are about the browser only. `src/session.ts` keeps who is signed in,
 ```
 pnpm e2e                                # the desktop app, on Windows
 pnpm e2e:web                            # the browser client on a real server, on any platform
+pnpm e2e:team-screens                   # the desktop app's team screens on a stand-in for its shell, on any platform
 ```
 
-Build what they start first; `AGENTS.md` at the root has the commands. Both take an output folder, print `PASS` and `FAIL` lines, and save screenshots with a text summary of each screen. `pnpm e2e:web` signs two people in from two separate browser contexts and measures how long a change by one takes to show for the other. It uses an installed Chromium of Playwright, Edge or Chrome, whichever it finds first. To choose, set `OPENBOARD_E2E_BROWSER` to `chromium`, `msedge`, `chrome` or the path of a program.
+Build what they start first; `AGENTS.md` at the root has the commands. Each takes an output folder, prints `PASS` and `FAIL` lines, and saves screenshots with a text summary of each screen. `pnpm e2e:web` signs two people in from two separate browser contexts and measures how long a change by one takes to show for the other. It uses an installed Chromium of Playwright, Edge or Chrome, whichever it finds first. To choose, set `OPENBOARD_E2E_BROWSER` to `chromium`, `msedge`, `chrome` or the path of a program.

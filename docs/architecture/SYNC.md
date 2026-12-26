@@ -147,11 +147,11 @@ The desktop app embeds the `openboard-server` library without the web app (`defa
 
 What the front end calls in the desktop app. `team_call(method, args)` is one Tauri command that answers like `store_call`: `{"ok": …}` or `{"error": {kind, message}}`, with the kinds of SERVER-API.md plus `offline` (the server can't be reached), `untrusted` (its certificate isn't the pinned one, or isn't trusted) and `incompatible` (no common protocol version). The network and the token stay in Rust; the page never sees a token or makes a request to a server.
 
-`workspace_list` gives each workspace `kind` (`local`, `joined`, `hosted`), and for the last two `server` (its URL), `user` (`User`), `role` and `read_only`, as last heard from the server.
+`workspace_list` gives each workspace `kind` (`local`, `joined`, `hosted`), and for the last two `server` (its URL), `workspace_id` (its id there), `user` (`User`), `role` and `read_only`, as last heard from the server.
 
 | Method | Arguments | Answer |
 | --- | --- | --- |
-| `look` | `{ link }`, an address or an invite link of either form | `Found`: `{ server, cert, setup_needed, invite: { token, workspace, role, invited_by } \| null }` |
+| `look` | `{ link }`, an address (https when it names no scheme) or an invite link of either form | `Found`: `{ server, cert, setup_needed, invite: { token, workspace, role, invited_by } \| null }` |
 | `sign_in` | `{ server, cert, email, password }` | `Visit` |
 | `sign_up` | `{ server, cert, invite, email, name, handle?, password }` | `Visit`, with a new account through the invite |
 | `set_up` | `{ server, cert, code, email, name, handle?, password, workspace }` | `Visit`, for a fresh server |
@@ -159,11 +159,11 @@ What the front end calls in the desktop app. `team_call(method, args)` is one Ta
 | `join` | `{ visit, workspace_id }` | `Workspace`, made, opened and loading |
 | `share` | `{ visit, name }` | `Workspace`: the open local one, now joined |
 | `leave_visit` | `{ visit }` | `null`; signs out unless a workspace uses the account |
-| `host_start` | `{ email, name, handle?, password, workspace, port? }` | `Workspace` of kind `hosted`, opened |
-| `host_status` | | `Host`: `{ made, running, port, addresses: string[], error, keep_awake }` |
+| `host_start` | `{ email, name, handle?, password, workspace, port?, share? }` | `Workspace` of kind `hosted`, opened: a new one, or with `share: true` the open local one, moved to the new server under the name `workspace` |
+| `host_status` | | `Host`: `{ made, running, port, addresses: string[], error, keep_awake, server, cert }`; the last two are how this app signs in to its own server, `""` and null until it is made |
 | `host_set` | `{ running?, port?, keep_awake? }` | `Host` |
 | `sign_in_again` | `{ password }` | `null`, for the open workspace, as the same user |
-| `leave` | `{ keep, leave_team }` | `null`; keeps the replica as a local workspace or deletes it, and ends the membership when `leave_team` |
+| `leave` | `{ keep, leave_team }` | `null`; keeps the replica as a local workspace under the same id, or deletes it, and ends the membership when `leave_team`. After a delete no workspace is open until the page opens one |
 | `sync_now` | | `null` |
 | `refused` | | `RefusedChange[]`: `{ id, at, reason, project, item, title, field, value }`, all text for people |
 | `clear_refused` | `{ ids }` | `null` |
@@ -185,7 +185,9 @@ interface TeamState {
 }
 ```
 
-It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. What changes in the store reaches the screens through `data_version`, as a change by the command does.
+It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. The shell also emits `team_state` when only the open workspace's entry in `workspace_list` changed (its name, role, read-only projects or user), and the page reads the list again after each event. `me` brings that entry up to date before it answers, and so do `rename` and `rename_workspace`. What changes in the store reaches the screens through `data_version`, as a change by the command does.
+
+The store's own claim methods refuse on a bound store, so the shell answers `store_call` of `release_task` there with the server call of "Claims".
 
 ## Core interface
 

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Confirm, Prompt, useModel } from "../model";
+import { has } from "../permissions";
 import { useKeptFocus } from "./focus";
 
 /** A modal over the window: Escape or a click outside closes it, or runs `onClose` (a step going back). */
@@ -73,6 +74,8 @@ export function ConfirmDialog({ confirm }: { confirm: Confirm }) {
 /** Merge the export file into this workspace, or replace everything with it. */
 export function ImportChoiceDialog({ path }: { path: string }) {
   const [busy, setBusy] = useState(false);
+  // What is here belongs to the team: a file can add to it, and never stands in for it.
+  const replica = useModel((state) => has(state, "replica"));
   const finish = async (mode: "merge" | "replace") => {
     setBusy(true);
     await useModel.getState().finishImport(path, mode);
@@ -83,14 +86,19 @@ export function ImportChoiceDialog({ path }: { path: string }) {
       <p className="dialog-message">
         <code>{path}</code>
       </p>
-      <p className="dialog-message">Merge adds the file's projects and work items and overwrites items with the same ID. Replace All deletes everything here first; the data it deletes is saved to a backup file.</p>
+      <p className="dialog-message">
+        Merge adds the file's projects and work items and overwrites items with the same ID.{" "}
+        {replica ? "The team gets them too." : "Replace All deletes everything here first; the data it deletes is saved to a backup file."}
+      </p>
       <div className="dialog-buttons">
         <button className="button" onClick={() => useModel.getState().present(null)}>
           Cancel
         </button>
-        <button className="button destructive" disabled={busy} onClick={() => finish("replace")}>
-          Replace All
-        </button>
+        {!replica && (
+          <button className="button destructive" disabled={busy} onClick={() => finish("replace")}>
+            Replace All
+          </button>
+        )}
         <button className="button prominent" autoFocus disabled={busy} onClick={() => finish("merge")}>
           Merge
         </button>

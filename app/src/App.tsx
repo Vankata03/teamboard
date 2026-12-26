@@ -7,9 +7,10 @@ import { ProjectTitle } from "./components/ProjectTitle";
 import { ProjectContextMenu, projectMenuItems } from "./components/ProjectMenu";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog";
 import { ProjectList } from "./components/ProjectList";
-import { MembersDialog } from "./components/MembersDialog";
+import { FirstInviteDialog, MembersDialog } from "./components/MembersDialog";
 import { ModuleDialog, ProjectIconDialog, ProjectSettingsDialog } from "./components/ProjectDialogs";
 import { ConnectorQuestionDialog, ConnectorsDialog } from "./components/ConnectorsDialog";
+import { LeaveServerDialog, LoadingWorkspace, RefusedDialog, SyncDialog, SyncStatus } from "./components/SyncStatus";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar, ThemeBlend } from "./components/Sidebar";
@@ -32,6 +33,7 @@ import { startSession } from "./session";
 import { Entrance, NoWorkspace } from "./setup/Entrance";
 import { LaunchFailure } from "./setup/LaunchFailure";
 import { Setup } from "./setup/Setup";
+import { ShareWorkspace } from "./setup/ShareWorkspace";
 import { Notices } from "./components/Notices";
 import { TaskPanel } from "./TaskPanel";
 import { hasUnsavedText } from "./unsaved";
@@ -94,9 +96,12 @@ function Main() {
   const seen = useRef<{ panel?: Task; kept?: boolean; sheet?: Task }>({});
 
   if (!workspaces) return error && desktop ? <LaunchFailure failure={null} /> : <div className="window" />;
-  if (workspaces.failure) return <LaunchFailure failure={workspaces.failure} />;
-  if (!workspaces.current) return server ? <NoWorkspace /> : <Setup />;
-  if (presentation?.kind === "addWorkspace") return <Setup onCancel={() => model.present(null)} />;
+  // An invite link opened from outside comes first: its form starts anew with each one.
+  const adding = <Setup key={model.teamLink} cancellable={workspaces.workspaces.length > 0} way={presentation?.kind === "addWorkspace" ? presentation.way : undefined} />;
+  if (workspaces.failure) return model.teamLink ? adding : <LaunchFailure failure={workspaces.failure} />;
+  if (!workspaces.current) return server ? <NoWorkspace /> : adding;
+  if (presentation?.kind === "addWorkspace") return adding;
+  if (presentation?.kind === "shareWorkspace") return <ShareWorkspace />;
 
   const project = home ? undefined : projects.find((p) => p.id === projectId);
   const found = tasks.find((task) => task.id === selectedId);
@@ -137,6 +142,7 @@ function Main() {
               Sidebar
             </button>
           )}
+          {sidebarHidden && <SyncStatus />}
           {!home && (project ? <ProjectTitle project={project} /> : <h1>{current?.name}</h1>)}
           {project && (
             <div className="toolbar">
@@ -187,6 +193,7 @@ function Main() {
           </div>
         )}
         {home && <HomeView />}
+        {!home && !project && model.team?.phase === "loading" && <LoadingWorkspace team={model.team} name={current?.name ?? ""} />}
         {project &&
           (view === "board" && display.layout === "board" ? (
             <Board
@@ -245,6 +252,10 @@ function Main() {
       {presentation?.kind === "projectIcon" && <ProjectIconDialog projectId={presentation.projectId} />}
       {presentation?.kind === "projectMenu" && <ProjectContextMenu projectId={presentation.projectId} x={presentation.x} y={presentation.y} />}
       {presentation?.kind === "members" && <MembersDialog />}
+      {presentation?.kind === "firstInvite" && <FirstInviteDialog />}
+      {presentation?.kind === "sync" && <SyncDialog />}
+      {presentation?.kind === "refused" && <RefusedDialog />}
+      {presentation?.kind === "leaveServer" && <LeaveServerDialog />}
       {presentation?.kind === "message" && <MessageDialog title={presentation.title} message={presentation.message} />}
     </div>
   );

@@ -157,7 +157,7 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
   await check("Just me creates a local workspace on the default store", async () => {
     await page.getByLabel("Workspace name").fill("E2E Personal");
     await page.getByRole("button", { name: "Create workspace" }).click();
-    await page.getByRole("combobox").or(page.locator(".workspace-switcher select")).first().waitFor({ timeout: 10000 });
+    await page.locator(".workspace-menu button").first().waitFor({ timeout: 10000 });
     expect(existsSync(join(appdata, "OpenBoard.sqlite")), "no OpenBoard.sqlite in the data folder");
     const registry = JSON.parse(readFileSync(join(appdata, "workspaces.json"), "utf8"));
     expect(registry.workspaces[0]?.name === "E2E Personal", `registry: ${JSON.stringify(registry)}`);
@@ -1913,7 +1913,7 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
   await check("the menu bar has the app's menus and follows its state", async () => {
     await page.keyboard.press("Escape");
     const { titles } = await menu();
-    expect(titles.join() === "File,View,Project,Work Item,Window,Help", `menus: ${titles}`);
+    expect(titles.join() === "File,View,Project,Work Item,Workspace,Window,Help", `menus: ${titles}`);
     await menuUntil((item) => item["tab-board"]?.checked && !item.home.checked && !item["open-task"].enabled, "board, nothing selected");
     await menuUntil((item) => item["sidebar"].text === "Hide Sidebar" && item["go-project-1"].text === ob(store, "projects")[0].name, "sidebar and projects");
     await page.locator(".card", { hasText: "OB-10" }).click();

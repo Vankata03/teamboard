@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Backend, isWebLink } from "./backend/backend";
-import { CommitDetails, ConnectorInfo, Label, Lane, Me, Member, Module, Pin, PinKind, Priority, Project, StoreError, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { CommitDetails, ConnectorInfo, Label, Lane, Me, Member, TeamState, Module, Pin, PinKind, Priority, Project, StoreError, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, reducedTransparency, saveSettings, Settings } from "./settings";
 import type { SettingsPane } from "./settingsCatalog";
 import { host } from "./host";
@@ -62,7 +62,18 @@ export interface Confirm {
 /** One thing open over the window at a time; opening one closes the rest. */
 export type Presentation =
   | null
-  | { kind: "addWorkspace" }
+  /** Add a workspace; `way` skips the question how. */
+  | { kind: "addWorkspace"; way?: "join" | "host" }
+  /** Put the open local workspace on a team server. */
+  | { kind: "shareWorkspace" }
+  /** How the open workspace's sync goes, and what it needs. */
+  | { kind: "sync" }
+  /** The edits the server didn't take. */
+  | { kind: "refused" }
+  /** Stop syncing the open workspace, or decide about one the user is no longer in. */
+  | { kind: "leaveServer" }
+  /** The first invite link, right after a workspace came to a server. */
+  | { kind: "firstInvite" }
   | { kind: "search" }
   | { kind: "projectSettings" }
   /** The theme editor beside the sidebar, for the open project or the New Project form's draft. */
@@ -113,7 +124,7 @@ export type Gate =
   | { kind: "join"; token: string };
 
 export interface State {
-  /** The signed-in user of a team server; null in the desktop app. */
+  /** The signed-in user of a team server; in the desktop app the open workspace's, null for a local one. */
   me: Me | null;
   /** Null once the app itself shows, and always in the desktop app. */
   gate: Gate | null;
@@ -121,6 +132,10 @@ export interface State {
   offline: boolean;
   /** The open workspace's members, for the names History shows. */
   members: Member[];
+  /** How the open workspace's sync goes; null for a local one, and in a browser. */
+  team: TeamState | null;
+  /** An invite link the system opened the desktop app with, until its form is answered or something else opens. */
+  teamLink: string | null;
   /** How many calls the server refused for lack of rights: what the user may do has changed. */
   refusals: number;
   workspaces: WorkspaceList | null;
@@ -183,6 +198,11 @@ export interface State {
   putOffQuestion(connector: ConnectorInfo): void;
   createWorkspace(name: string): Promise<void>;
   openWorkspace(id: string): Promise<void>;
+  /**
+   * Runs what makes, changes or closes the open workspace, and shows the one that is open then. What is
+   * typed is saved before. When it fails, it throws, and what asked for it still shows.
+   */
+  enterWorkspace(change: () => Promise<unknown>): Promise<void>;
   /** After a start that opened no workspace: tries the same one again. */
   retryLaunch(): Promise<void>;
   /** Asks for a folder, starting at `current`; null when cancelled. */
@@ -294,7 +314,14 @@ export interface State {
   deleteLane(lane: Lane): Promise<void>;
 }
 
-export const { backend, workspaces, dataFiles, shell, desktop, server } = host;
+export const { backend, workspaces, dataFiles, shell, desktop, server, team } = host;
+
+/** What follows from a list of workspaces: in the desktop app, the open one names its user. */
+export function showing(list: WorkspaceList): Pick<State, "workspaces"> & Partial<Pick<State, "me">> {
+  if (!desktop) return { workspaces: list };
+  const user = list.workspaces.find((each) => each.id === list.current)?.user;
+  return { workspaces: list, me: user ? { user, workspaces: [] } : null };
+}
 
 /** The last change on its way to the store, and how many didn't arrive. */
 let edits: Promise<void> = Promise.resolve();
@@ -564,12 +591,12 @@ export const useModel = create<State>((set, get) => {
 
   /** Saves what is being typed, in the panel or in place, before another workspace opens. */
   async function leavePage() {
-    set({ selectedId: null, presentation: null, projectDraft: null, renamingProjectId: null });
+    set({ selectedId: null, presentation: null, teamLink: null, projectDraft: null, renamingProjectId: null });
     await new Promise((painted) => window.setTimeout(painted));
     await saveAllText();
     await editsSettled();
   }
-  const NOTHING = { projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], pins: [], blocked: [], everything: [], archived: [], selectedId: null, version: null, filters: NO_FILTERS };
+  const NOTHING = { projects: [], projectId: null, lanes: [], tasks: [], labels: [], modules: [], pins: [], blocked: [], everything: [], archived: [], selectedId: null, version: null, filters: NO_FILTERS, ...(desktop ? { members: [], team: null } : {}) };
 
   async function changeWorkspace(change: () => Promise<unknown>) {
     await leavePage();
@@ -599,7 +626,7 @@ export const useModel = create<State>((set, get) => {
   async function loadWorkspace() {
     const list = await workspaces.list();
     betweenWorkspaces = false;
-    set({ workspaces: list, connectors: [], connectorsAt: null });
+    set({ ...showing(list), connectors: [], connectorsAt: null });
     if (!list.current) {
       set(NOTHING);
       return;
@@ -619,6 +646,8 @@ export const useModel = create<State>((set, get) => {
     gate: server ? { kind: "starting" } : null,
     offline: false,
     members: [],
+    team: null,
+    teamLink: null,
     refusals: 0,
     workspaces: null,
     projects: [],
@@ -718,6 +747,19 @@ export const useModel = create<State>((set, get) => {
 
     openWorkspace: (id) => attempt(() => changeWorkspace(() => workspaces.open(id))).then(() => undefined),
 
+    enterWorkspace: async (change) => {
+      await saveAllText();
+      await editsSettled();
+      betweenWorkspaces = true;
+      try {
+        await change();
+        set({ ...NOTHING, presentation: null, teamLink: null, projectDraft: null, renamingProjectId: null, error: null });
+        await loadWorkspace();
+      } finally {
+        betweenWorkspaces = false;
+      }
+    },
+
     retryLaunch: () =>
       attempt(async () => {
         await workspaces.retry();
@@ -796,7 +838,7 @@ export const useModel = create<State>((set, get) => {
     // Once a second, as the Mac app does, and at once when the team server says so: reload when
     // something else wrote. One at a time; a change that comes meanwhile is looked at after it.
     poll: async () => {
-      if (!get().workspaces?.current || get().version === null || get().gate) return;
+      if (!get().workspaces?.current || get().version === null || get().gate || betweenWorkspaces) return;
       void get().pollConnectors();
       polls.asked = true;
       if (polls.running) return;
@@ -820,7 +862,7 @@ export const useModel = create<State>((set, get) => {
       get().reload();
     },
     select: (id) => set({ selectedId: id }),
-    present: (presentation) => set(presentation ? { presentation, error: null } : { presentation }),
+    present: (presentation) => set({ presentation, teamLink: null, ...(presentation ? { error: null } : {}) }),
     setDisplay: (display) => {
       write("display", JSON.stringify(display));
       set({ display });

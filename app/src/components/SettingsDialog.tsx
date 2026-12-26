@@ -4,6 +4,7 @@ import { CommandStatus } from "../backend/types";
 import { desktop, useModel } from "../model";
 import { ACCENTS, Appearance, CommitDestination, ThemeTint } from "../settings";
 import { AccountPane, WorkspacePane } from "./AccountPanes";
+import { HostingPane } from "./HostingPane";
 import { AppIconPane } from "./AppIconPane";
 import { SurfaceStyleRow } from "./SurfaceStyleRow";
 import { lastPane, matchingSettings, panes, paneLabel, rememberPane, settingById, SettingEntry, SettingsPane } from "../settingsCatalog";
@@ -241,21 +242,23 @@ function DataFileSettings() {
 
 /** The open workspace's data file, backups, export and import. */
 function DataPane() {
-  const { exportData, importData } = useModel();
+  const { exportData, importData, may } = useModel();
   return (
     <>
       {desktop && <DataFileSettings />}
-      <SettingRow id="transfer">
-        <h4>Import and export</h4>
-        <div className="preset-row">
-          <button className="button" onClick={() => exportData(null)}>
-            Export all data…
-          </button>
-          <button className="button" onClick={importData}>
-            Import…
-          </button>
-        </div>
-      </SettingRow>
+      {may("transferAll") && (
+        <SettingRow id="transfer">
+          <h4>Import and export</h4>
+          <div className="preset-row">
+            <button className="button" onClick={() => exportData(null)}>
+              Export all data…
+            </button>
+            <button className="button" onClick={importData}>
+              Import…
+            </button>
+          </div>
+        </SettingRow>
+      )}
     </>
   );
 }
@@ -282,8 +285,8 @@ function ConnectorsPane() {
 }
 
 /**
- * App settings, kept on this computer, the open workspace's data, and on a team server the account: panes on the left under a
- * search field (Ctrl+F, ⌘F), the chosen pane on the right. Typing lists the matching settings by
+ * App settings, kept on this computer, the open workspace's data, and with a team server the account: panes on the left
+ * under a search field (Ctrl+F, ⌘F), the chosen pane on the right. Typing lists the matching settings by
  * pane; picking one, or Enter for the first, opens its pane and points out its row. Ctrl+K hands
  * over a setting (`reveal`) or a pane the same way. Escape clears a search first, then closes.
  */
@@ -291,7 +294,9 @@ export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; r
   const model = useModel();
   const { present } = model;
   const available = panes(model);
-  const [pane, setPane] = useState<SettingsPane>(() => (reveal && settingById(reveal)?.pane) || asked || lastPane(model));
+  const [chosen, setPane] = useState<SettingsPane>(() => (reveal && settingById(reveal)?.pane) || asked || lastPane(model));
+  // A pane can go while it shows, when the user's role changes.
+  const pane = available.some((each) => each.pane === chosen) ? chosen : "general";
   const [query, setQuery] = useState("");
   const [revealed, setRevealed] = useState(reveal ? { id: reveal, at: 0 } : null);
   const search = useRef<HTMLInputElement>(null);
@@ -368,6 +373,7 @@ export function SettingsDialog({ pane: asked, reveal }: { pane?: SettingsPane; r
           <RevealedSetting.Provider value={revealed}>
             {pane === "account" && <AccountPane />}
             {pane === "workspace" && <WorkspacePane />}
+            {pane === "hosting" && <HostingPane />}
             {pane === "general" && <GeneralPane />}
             {pane === "appearance" && <AppearancePane />}
             {pane === "icon" && <AppIconPane />}

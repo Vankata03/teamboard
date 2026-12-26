@@ -1,4 +1,5 @@
 import { Role } from "./backend/types";
+import { host } from "./host";
 import type { State } from "./model";
 
 // What the user may do, in one place: the screens, the commands and the menus ask `may` and leave
@@ -25,13 +26,40 @@ const NEEDS: Record<Exclude<Permission, "createWorkspace">, Role[]> = {
   manageWorkspace: ["owner", "admin"],
 };
 
-const openWorkspace = (state: Pick<State, "workspaces">) => state.workspaces?.workspaces.find((each) => each.id === state.workspaces?.current);
+export const openWorkspace = (state: Pick<State, "workspaces">) => state.workspaces?.workspaces.find((each) => each.id === state.workspaces?.current);
+
+/** A part of the app that a control works on. Some are there only while a certain kind of workspace is open. */
+export type Part =
+  | "desktop"
+  /** The page of a team server, with a session of its own to sign out of. */
+  | "browser"
+  /** The account and the members on a team server: always in a browser, for a joined or hosted workspace on the desktop. */
+  | "server"
+  /** A copy of a team server's workspace on this computer. */
+  | "replica"
+  /** A workspace only on this computer, which can be shared. */
+  | "local"
+  /** Adding workspaces to this computer, and hosting them. */
+  | "adding";
+
+/** Whether the part is here now. */
+export function has(state: Pick<State, "workspaces">, part: Part): boolean {
+  if (part === "browser") return host.server !== null;
+  if (part === "server" && host.server) return true;
+  if (!host.desktop) return false;
+  if (part === "desktop") return true;
+  if (part === "adding") return !state.workspaces?.pinned;
+  const kind = openWorkspace(state)?.kind;
+  if (part === "local") return kind === "local" && !state.workspaces?.pinned;
+  return kind === "joined" || kind === "hosted";
+}
 
 /** The user's role in the open workspace; undefined in a local one, where they may do anything. */
 export const roleOf = (state: Pick<State, "workspaces">): Role | undefined => openWorkspace(state)?.role;
 
 export function may(state: Pick<State, "workspaces" | "projectId" | "me">, what: Permission, projectId = state.projectId): boolean {
-  if (what === "createWorkspace") return state.me ? state.me.user.server_admin : !state.workspaces?.pinned;
+  // In a browser a workspace is the server's; on the desktop it is a file here, whatever is open.
+  if (what === "createWorkspace") return host.server ? Boolean(state.me?.user.server_admin) : !state.workspaces?.pinned;
   const workspace = openWorkspace(state);
   if (!workspace?.role) return true;
   if (!NEEDS[what].includes(workspace.role)) return false;

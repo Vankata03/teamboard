@@ -1,4 +1,4 @@
-import { CommitDetails, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, Grant, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
+import { CommitDetails, CommandStatus, Device, Found, HostStatus, NewAccount, RefusedChange, ServerAddress, TeamState, Visit, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, OutsideLink, Grant, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, ItemLink, Label, Lane, LinkKind, Module, NewProject, Pin, PinKind, Project, SwimlaneMove, SearchResults, Task, TaskChange, TaskStatus, Workspace, WorkspaceList } from "./types";
 
 /**
  * Everything the screens read and write in the open workspace. Screens never know which
@@ -110,29 +110,19 @@ export interface DataFiles {
   importFile(path: string, mode: "merge" | "replace"): Promise<ImportSummary>;
 }
 
-/** The account and the workspaces' members on a team server; the desktop app has none yet. */
-export interface TeamServer {
-  /** Calls `tell` when any request finds that the session has ended. */
-  whenSignedOut(tell: () => void): void;
-  /**
-   * Calls `tell` when the server knows the browser as somebody else than when the page started, from
-   * here or from another tab. What asked gets no answer: the page has to start anew. `joined`: they
-   * came in through an invite, which is used up.
-   */
-  whenAnotherUser(tell: (joined: boolean) => void): void;
-  /** Waits for the changes on their way to the server; false when one of them failed. */
-  changesArrived(): Promise<boolean>;
-  /** `setup_needed` while the server has no account at all. */
-  info(): Promise<{ version: string; setup_needed: boolean }>;
+/**
+ * The account, and the members of the open workspace, on a team server: the one that served the page
+ * in a browser, the open joined or hosted workspace's in the desktop app.
+ */
+export interface TeamAccount {
   /** Refused with `signed_out` when nobody is signed in. */
   me(): Promise<Me>;
-  /** Creates the first account and workspace, with the code from the server's log. */
-  setUp(account: { code: string; email: string; name: string; handle?: string; password: string; workspace: string }): Promise<Me>;
-  signIn(email: string, password: string): Promise<Me>;
-  signOut(): Promise<void>;
   rename(name: string): Promise<Me>;
   /** Ends the user's other sessions. */
   changePassword(current: string, password: string): Promise<void>;
+  /** The desktop apps the user is signed in on. */
+  devices(): Promise<Device[]>;
+  endDevice(id: string): Promise<void>;
 
   renameWorkspace(id: string, name: string): Promise<void>;
   members(workspaceId: string): Promise<Member[]>;
@@ -147,12 +137,76 @@ export interface TeamServer {
   /** The link holds the token, which the server shows only this once. */
   createInvite(workspaceId: string, role: Role, days: number): Promise<{ invite: Invite; link: string }>;
   revokeInvite(workspaceId: string, id: string): Promise<void>;
+}
+
+/** The team server a browser's page came from: signing in and out of it, and hearing from it. */
+export interface TeamServer extends TeamAccount {
+  /** Calls `tell` when any request finds that the session has ended. */
+  whenSignedOut(tell: () => void): void;
+  /**
+   * Calls `tell` when the server knows the browser as somebody else than when the page started, from
+   * here or from another tab. What asked gets no answer: the page has to start anew. `joined`: they
+   * came in through an invite, which is used up.
+   */
+  whenAnotherUser(tell: (joined: boolean) => void): void;
+  /** Waits for the changes on their way to the server; false when one of them failed. */
+  changesArrived(): Promise<boolean>;
+  /** `setup_needed` while the server has no account at all. */
+  info(): Promise<{ version: string; setup_needed: boolean }>;
+  /** Creates the first account and workspace, with the code from the server's log. */
+  setUp(account: NewAccount & { code: string; workspace: string }): Promise<Me>;
+  signIn(email: string, password: string): Promise<Me>;
+  signOut(): Promise<void>;
+
   lookAtInvite(token: string): Promise<InviteOffer>;
   acceptInvite(token: string): Promise<Joined>;
-  joinWithInvite(account: { token: string; email: string; name: string; handle?: string; password: string }): Promise<Joined>;
+  joinWithInvite(account: NewAccount & { token: string }): Promise<Joined>;
 
   /** Listens for changes to a workspace until the returned function is called. */
   listen(workspaceId: string, events: LiveEvents): { stop(): void; retryNow(): void };
+}
+
+/**
+ * Team servers in the desktop app: joining one, sharing a workspace on one, the one inside this app, and
+ * how the open workspace's sync goes (docs/architecture/SYNC.md, "Desktop shell commands"). The shell
+ * keeps every token and makes every request.
+ */
+export interface Teams extends TeamAccount {
+  /** Asks the server an address or an invite link names what it is. */
+  look(link: string): Promise<Found>;
+  signIn(at: ServerAddress, email: string, password: string): Promise<Visit>;
+  /** Creates an account with an invite's token. */
+  signUp(at: ServerAddress, invite: string, account: NewAccount): Promise<Visit>;
+  /** The first account and workspace of a fresh server, with the code from its log. */
+  setUp(at: ServerAddress, account: NewAccount & { code: string; workspace: string }): Promise<Visit>;
+  acceptInvite(visit: string, invite: string): Promise<Visit>;
+  /** Opens a copy of the workspace, which starts loading. */
+  join(visit: string, workspaceId: string): Promise<Workspace>;
+  /** Puts the open local workspace on the server; it stays open, joined. */
+  share(visit: string, name: string): Promise<Workspace>;
+  /** Signs out, unless a workspace on this computer uses the account. */
+  leaveVisit(visit: string): Promise<void>;
+
+  /** Starts the server in this app and opens its first workspace: a new one, or with `share` the open local one. */
+  hostStart(host: NewAccount & { workspace: string; port?: number; share?: boolean }): Promise<Workspace>;
+  hostStatus(): Promise<HostStatus>;
+  hostSet(change: { running?: boolean; port?: number; keep_awake?: boolean }): Promise<HostStatus>;
+
+  /** For the open workspace, as the user it belongs to. */
+  signInAgain(password: string): Promise<void>;
+  /** Stops syncing the open workspace. `keep` leaves it as a local one, otherwise its copy here is deleted. */
+  leave(keep: boolean, leaveTeam: boolean): Promise<void>;
+  syncNow(): Promise<void>;
+  refused(): Promise<RefusedChange[]>;
+  clearRefused(ids: number[]): Promise<void>;
+
+  /** Null for a local workspace. */
+  state(): Promise<TeamState | null>;
+  /** Calls `tell` with each new state until the returned function is called. */
+  whenState(tell: (state: TeamState | null) => void): () => void;
+  /** An invite link the system opened before the page listened, once. */
+  takeLink(): Promise<string | null>;
+  whenLink(tell: (link: string) => void): () => void;
 }
 
 /** What a workspace's live connection reports. */

@@ -602,12 +602,6 @@ select {
   padding: 3px 6px;
 }
 
-.workspace-switcher select {
-  width: 100%;
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-
 .toolbar {
   display: flex;
   gap: 10px;
@@ -690,13 +684,7 @@ select {
   border-color: var(--accent);
 }
 
-.setup-choice.unavailable {
-  opacity: 0.6;
-}
-
-.soon {
-  font-size: 12px;
-  color: var(--text-3);
+.setup-choices .setup-choice > .button {
   margin-top: auto;
 }
 
@@ -3478,7 +3466,7 @@ kbd {
   border-color: var(--glass-edge);
 }
 
-:where(:root[data-interface="glass"]) .button:hover {
+:where(:root[data-interface="glass"]) .button:where(:hover) {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
@@ -3725,4 +3713,265 @@ kbd {
   display: flex;
   align-items: flex-end;
   gap: 10px;
+}
+
+/* Team servers in the desktop app: getting into one, hosting one, and how sync goes. */
+.server-shown {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 13px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.server-shown p {
+  flex-basis: 100%;
+}
+
+.server-shown small {
+  color: var(--text-2);
+}
+
+.server-shown code {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.facts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.facts strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.advanced summary {
+  width: max-content;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.advanced[open] summary {
+  margin-bottom: 8px;
+}
+
+.workspace-choices,
+.addresses {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.workspace-choices .button {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  text-align: left;
+}
+
+.workspace-choices small {
+  color: var(--text-2);
+}
+
+.addresses li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.sync-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sync-status:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.sync-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2e9e5b;
+}
+
+.sync-status.loading .sync-mark,
+.sync-status.sending .sync-mark {
+  background: var(--accent);
+}
+
+/* Shape too, not colour alone: a ring while offline, a square when it needs the user. */
+.sync-status.offline .sync-mark {
+  background: none;
+  border: 2px solid var(--text-3);
+}
+
+.sync-status.stuck {
+  color: var(--text);
+}
+
+.sync-status.stuck .sync-mark {
+  border-radius: 1px;
+  background: var(--error-text);
+}
+
+.loading-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.loading-workspace h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.loading-workspace p {
+  margin: 0;
+}
+
+.loading-workspace progress {
+  width: min(280px, 100%);
+  accent-color: var(--accent);
+}
+
+.notice.warning {
+  border-color: var(--error-text);
+  color: var(--error-text);
+}
+
+.sync-dialog p,
+.dialog-form p {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sync-dialog .error,
+.dialog-form .error,
+.first-invite .error,
+.setting-row .error {
+  margin: 0;
+}
+
+.dialog.first-invite {
+  width: min(520px, 100%);
+}
+
+.leave-choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dialog-form .choice {
+  align-items: flex-start;
+}
+
+.dialog-form .choice input {
+  margin-top: 3px;
+}
+
+.dialog-form .choice span {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog-form .choice small {
+  color: var(--text-2);
+}
+
+.refused-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.refused-list > li:not(.empty) {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.refused-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  overflow-wrap: anywhere;
+}
+
+.refused-head small,
+.refused-value span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.refused-reason {
+  margin: 0;
+  font-size: 13px;
+}
+
+.refused-value pre {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  max-height: 120px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--code-bg);
+  font: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

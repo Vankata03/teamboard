@@ -76,6 +76,15 @@ const NAMES: Record<string, [title: string | ((names: Names) => string), keyword
   account: ["Account", "name password profile"],
   "new-workspace": ["New workspace", "create add"],
   "sign-out": ["Sign out", "log out leave"],
+  "sync-now": ["Sync now", "send refresh server team"],
+  "sync-status": ["Sync status", "offline server team"],
+  "refused-changes": ["Refused changes", "sync edits lost server"],
+  "add-workspace": ["Add workspace", "create new"],
+  "join-server": ["Join a team server", "invite link sign in workspace"],
+  "host-server": ["Host a team server", "share invite people"],
+  hosting: ["Hosting settings", "server port address awake"],
+  "share-workspace": ["Share this workspace", "team server upload invite people"],
+  "leave-server": ["Leave server", "stop sync team"],
   shortcuts: ["Keyboard shortcuts", "keys help"],
 };
 
@@ -153,15 +162,10 @@ export function paletteCommands(state: State): PaletteCommand[] {
     for (const lane of state.lanes) if (lane.id !== task.lane_id) add(`lane-${lane.id}`, `Move ${taskId} to ${lane.name}`, "status lane", () => now().moveTask(task.id, lane.id, 0));
     for (const { priority, title } of PRIORITIES) if (priority !== task.priority) add(`priority-${priority}`, `Set ${taskId} priority to ${title}`, "important", () => now().editTask(task.id, { priority }));
   }
-  // A server's workspaces and data have commands of their own in the table.
-  if (!desktop) {
-    for (const each of state.workspaces?.workspaces ?? []) {
-      if (each.id !== state.workspaces?.current) add(`workspace-${each.id}`, `Switch to the workspace ${each.name}`, "open team", () => now().openWorkspace(each.id));
-    }
-    return commands;
+  for (const each of state.workspaces?.workspaces ?? []) {
+    if (each.id !== state.workspaces?.current) add(`workspace-${each.id}`, `Switch to the workspace ${each.name}`, "open team", () => now().openWorkspace(each.id));
   }
-  add("data-file", "Show data file", "sqlite database folder", () => now().showDataFile());
-  if (!state.workspaces?.pinned) add("workspace", "Add workspace", "create new", () => now().present({ kind: "addWorkspace" }));
+  if (desktop) add("data-file", "Show data file", "sqlite database folder", () => now().showDataFile());
   return commands;
 }
 
