@@ -143,6 +143,50 @@ The desktop app embeds the `openboard-server` library without the web app (`defa
 
 `teamboard://join?server=<url>&invite=<token>&cert=sha256:<hex>`, with `cert` only for a pinned server. The desktop app also takes a browser link, `https://…/#/join/<token>`. Opening a link only fills in the Join form; nothing is sent until the user confirms, and the form shows the server's address.
 
+## Desktop shell commands
+
+What the front end calls in the desktop app. `team_call(method, args)` is one Tauri command that answers like `store_call`: `{"ok": …}` or `{"error": {kind, message}}`, with the kinds of SERVER-API.md plus `offline` (the server can't be reached), `untrusted` (its certificate isn't the pinned one, or isn't trusted) and `incompatible` (no common protocol version). The network and the token stay in Rust; the page never sees a token or makes a request to a server.
+
+`workspace_list` gives each workspace `kind` (`local`, `joined`, `hosted`), and for the last two `server` (its URL), `user` (`User`), `role` and `read_only`, as last heard from the server.
+
+| Method | Arguments | Answer |
+| --- | --- | --- |
+| `look` | `{ link }`, an address or an invite link of either form | `Found`: `{ server, cert, setup_needed, invite: { token, workspace, role, invited_by } \| null }` |
+| `sign_in` | `{ server, cert, email, password }` | `Visit` |
+| `sign_up` | `{ server, cert, invite, email, name, handle?, password }` | `Visit`, with a new account through the invite |
+| `set_up` | `{ server, cert, code, email, name, handle?, password, workspace }` | `Visit`, for a fresh server |
+| `accept_invite` | `{ visit, invite }` | `Visit` |
+| `join` | `{ visit, workspace_id }` | `Workspace`, made, opened and loading |
+| `share` | `{ visit, name }` | `Workspace`: the open local one, now joined |
+| `leave_visit` | `{ visit }` | `null`; signs out unless a workspace uses the account |
+| `host_start` | `{ email, name, handle?, password, workspace, port? }` | `Workspace` of kind `hosted`, opened |
+| `host_status` | | `Host`: `{ made, running, port, addresses: string[], error, keep_awake }` |
+| `host_set` | `{ running?, port?, keep_awake? }` | `Host` |
+| `sign_in_again` | `{ password }` | `null`, for the open workspace, as the same user |
+| `leave` | `{ keep, leave_team }` | `null`; keeps the replica as a local workspace or deletes it, and ends the membership when `leave_team` |
+| `sync_now` | | `null` |
+| `refused` | | `RefusedChange[]`: `{ id, at, reason, project, item, title, field, value }`, all text for people |
+| `clear_refused` | `{ ids }` | `null` |
+| `me`, `rename`, `change_password`, `rename_workspace`, `members`, `set_role`, `remove_member`, `grants`, `set_grant`, `invites`, `create_invite`, `revoke_invite`, `devices`, `end_device` | as `TeamServer` in `backend.ts`, in snake_case, without the workspace id | as there; for the server of the open workspace |
+
+A `Visit` is `{ visit, server, user, workspaces: WorkspaceInfo[], can_create, workspace_id }`: a sign-in that no workspace uses yet, held in Rust under the id `visit` until the app closes. `workspace_id` is the workspace an invite led to, or null. `create_invite` answers `{ invite, link }`, with a `teamboard://` link for an embedded server and a browser link otherwise.
+
+`team_state` is the event the shell emits when any of this changes, and also a command that answers it:
+
+```ts
+interface TeamState {
+  workspace: string;          // id of the open workspace
+  phase: "loading" | "synced" | "sending" | "offline" | "signed_out" | "removed" | "incompatible" | "untrusted" | "failed";
+  message: string | null;     // a sentence for the last three
+  progress: { done: number; of: number } | null;   // projects, while loading
+  pending: number;            // edits not sent yet
+  refused: number;
+  last_sync: number | null;
+}
+```
+
+It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. What changes in the store reaches the screens through `data_version`, as a change by the command does.
+
 ## Core interface
 
 In `core/src/sync/`, public to the server and the sync crate:
