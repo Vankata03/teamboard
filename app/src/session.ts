@@ -1,11 +1,12 @@
 import { Joined, Me, StoreError, Workspace } from "./backend/types";
-import { editsSettled, server, useModel } from "./model";
+import { editsSettled, server, team, useModel } from "./model";
 import { remember } from "./storage";
+import { followTeams, loadMembers, readTeam } from "./teams";
 import { forgetAllText, saveAllText, useUnsaved, watchUnsaved } from "./unsaved";
 
 // Being signed in to a team server, in the browser: who the user is, which screen stands in for the
 // app until they are in a workspace (`Gate`), and the live connection that says when somebody changed
-// something. In the desktop app `startSession` only starts the model.
+// something. In the desktop app `startSession` starts the model and follows its team servers (`teams.ts`).
 
 const model = useModel.getState;
 const set = useModel.setState;
@@ -14,8 +15,12 @@ const set = useModel.setState;
 export function startSession(): () => void {
   const stopWatching = watchUnsaved();
   if (!server) {
+    const stopFollowing = followTeams();
     void model().start();
-    return stopWatching;
+    return () => {
+      stopWatching();
+      stopFollowing();
+    };
   }
   server.whenSignedOut(sessionEnded);
   server.whenAnotherUser(startAnew);
@@ -183,7 +188,12 @@ async function accessMayHaveChanged() {
 }
 
 async function readAccess() {
-  const me = await server!.me();
+  if (!server) {
+    await team.me();
+    await readTeam();
+    return void loadMembers();
+  }
+  const me = await server.me();
   const { workspaces, gate } = model();
   if (!workspaces || gate) return set({ me });
   const open = workspaces.workspaces.find((each) => each.id === workspaces.current);
@@ -209,21 +219,10 @@ export const newWorkspace = () =>
     submit: (name) => model().createWorkspace(name),
   });
 
-export async function loadMembers() {
-  const id = model().workspaces?.current;
-  if (!id) return;
-  try {
-    const members = await server!.members(id);
-    if (model().workspaces?.current === id) set({ members });
-  } catch {
-    // History shows handles without them.
-  }
-}
-
 export async function renameWorkspace(name: string) {
   const id = model().workspaces?.current;
   if (!id) return;
-  await server!.renameWorkspace(id, name);
+  await team.renameWorkspace(id, name);
   await refreshAccess();
 }
 

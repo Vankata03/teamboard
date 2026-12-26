@@ -33,7 +33,8 @@ export const useUnsaved = create<{ texts: Record<string, Unsaved> }>(() => ({ te
 // Asked at each use: the two modules load each other.
 const model = () => useModel.getState();
 const texts = () => useUnsaved.getState().texts;
-const user = () => model().me?.user.id ?? null;
+/** The desktop app's workspaces each belong to one user, so there the workspace alone says whose it is. */
+export const user = () => (server ? (model().me?.user.id ?? null) : null);
 const keyOf = (text: Unsaved) => [text.user, text.workspace, text.task.id, text.field].join("|");
 const keyHere = (taskId: string, field: TextField) => [user(), model().workspaces?.current, taskId, field].join("|");
 

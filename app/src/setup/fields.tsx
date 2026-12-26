@@ -2,6 +2,8 @@ import { FormEvent, useId, useState } from "react";
 
 // What the account forms share.
 
+const intoView = (element: HTMLElement | null) => element?.scrollIntoView({ block: "nearest" });
+
 /** Runs a form: busy while it works, and what went wrong as an element to show, read out at once. */
 export function useSubmit(work: () => Promise<unknown>) {
   const [busy, setBusy] = useState(false);
@@ -19,7 +21,7 @@ export function useSubmit(work: () => Promise<unknown>) {
     setBusy(false);
   };
   const error = message && (
-    <div className="error" role="alert">
+    <div ref={intoView} className="error" role="alert">
       {message}
     </div>
   );

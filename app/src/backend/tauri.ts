@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { AppIcons, BridgeBackend, CommandLine, Connectors, DataFiles, Machine, Shell, Workspaces } from "./backend";
-import { CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, StoreError, Workspace, WorkspaceList } from "./types";
+import { listen } from "@tauri-apps/api/event";
+import { AppIcons, BridgeBackend, CommandLine, Connectors, DataFiles, Machine, Shell, Teams, Workspaces } from "./backend";
+import { Device, Found, Grant, HostStatus, Invite, Me, Member, NewAccount, ProjectRole, RefusedChange, Role, ServerAddress, TeamState, Visit, CommandStatus, ConnectorAnswer, ConnectorInfo, ConnectorOption, ConnectorProject, ConnectorProposal, ImportSummary, StoreError, Workspace, WorkspaceList } from "./types";
 
 // The desktop app's side of the interfaces in `backend.ts`: Tauri commands of the shell
 // (`src-tauri/src/lib.rs`) over the local store.
@@ -16,7 +17,7 @@ async function command<T>(name: string, args: Record<string, unknown>): Promise<
   }
 }
 
-async function bridge<T>(name: "store_call" | "connector_call", method: string, args: Record<string, unknown>): Promise<T> {
+async function bridge<T>(name: "store_call" | "connector_call" | "team_call", method: string, args: Record<string, unknown>): Promise<T> {
   const answer = await command<Answer>(name, { method, args });
   if ("error" in answer) throw new StoreError(answer.error.kind, answer.error.message);
   return answer.ok as T;
@@ -135,6 +136,126 @@ export class TauriConnectors implements Connectors {
   }
   log(id: string) {
     return this.call<string>("log", { id });
+  }
+}
+
+/** Every request to a server and every token stays in the shell. Calls about members mean the open workspace. */
+export class TauriTeams implements Teams {
+  private call<T = void>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    return bridge<T>("team_call", method, args);
+  }
+  /** An event of the shell's, until the returned function is called. */
+  private hear<T>(event: string, tell: (payload: T) => void): () => void {
+    const listening = listen<T>(event, ({ payload }) => tell(payload));
+    listening.catch((error) => console.error(event, error));
+    return () => void listening.then((stop) => stop(), () => undefined);
+  }
+
+  look(link: string) {
+    return this.call<Found>("look", { link });
+  }
+  signIn({ server, cert }: ServerAddress, email: string, password: string) {
+    return this.call<Visit>("sign_in", { server, cert, email, password });
+  }
+  signUp({ server, cert }: ServerAddress, invite: string, account: NewAccount) {
+    return this.call<Visit>("sign_up", { server, cert, invite, ...account });
+  }
+  setUp({ server, cert }: ServerAddress, account: Parameters<Teams["setUp"]>[1]) {
+    return this.call<Visit>("set_up", { server, cert, ...account });
+  }
+  acceptInvite(visit: string, invite: string) {
+    return this.call<Visit>("accept_invite", { visit, invite });
+  }
+  join(visit: string, workspaceId: string) {
+    return this.call<Workspace>("join", { visit, workspace_id: workspaceId });
+  }
+  share(visit: string, name: string) {
+    return this.call<Workspace>("share", { visit, name });
+  }
+  leaveVisit(visit: string) {
+    return this.call("leave_visit", { visit });
+  }
+
+  hostStart(host: Parameters<Teams["hostStart"]>[0]) {
+    return this.call<Workspace>("host_start", { ...host });
+  }
+  hostStatus() {
+    return this.call<HostStatus>("host_status");
+  }
+  hostSet(change: Parameters<Teams["hostSet"]>[0]) {
+    return this.call<HostStatus>("host_set", change);
+  }
+
+  signInAgain(password: string) {
+    return this.call("sign_in_again", { password });
+  }
+  leave(keep: boolean, leaveTeam: boolean) {
+    return this.call("leave", { keep, leave_team: leaveTeam });
+  }
+  syncNow() {
+    return this.call("sync_now");
+  }
+  refused() {
+    return this.call<RefusedChange[]>("refused");
+  }
+  clearRefused(ids: number[]) {
+    return this.call("clear_refused", { ids });
+  }
+
+  state() {
+    return command<TeamState | null>("team_state", {});
+  }
+  whenState(tell: (state: TeamState | null) => void) {
+    return this.hear("team_state", tell);
+  }
+  takeLink() {
+    return command<string | null>("team_link_take", {});
+  }
+  whenLink(tell: (link: string) => void) {
+    return this.hear("team_link", tell);
+  }
+
+  me() {
+    return this.call<Me>("me");
+  }
+  rename(name: string) {
+    return this.call<Me>("rename", { name });
+  }
+  changePassword(current: string, password: string) {
+    return this.call("change_password", { current, password });
+  }
+  devices() {
+    return this.call<Device[]>("devices");
+  }
+  endDevice(id: string) {
+    return this.call("end_device", { id });
+  }
+  renameWorkspace(_workspaceId: string, name: string) {
+    return this.call("rename_workspace", { name });
+  }
+  members() {
+    return this.call<Member[]>("members");
+  }
+  setRole(_workspaceId: string, userId: string, role: Role) {
+    return this.call<Member>("set_role", { user_id: userId, role });
+  }
+  removeMember(_workspaceId: string, userId: string) {
+    return this.call("remove_member", { user_id: userId });
+  }
+  grants() {
+    return this.call<Grant[]>("grants");
+  }
+  setGrant(_workspaceId: string, userId: string, projectId: string, role: ProjectRole | null) {
+    return this.call("set_grant", { user_id: userId, project_id: projectId, role });
+  }
+  invites() {
+    return this.call<Invite[]>("invites");
+  }
+  createInvite(_workspaceId: string, role: Role, days: number) {
+    return this.call<{ invite: Invite; link: string }>("create_invite", { role, days });
+  }
+  revokeInvite(_workspaceId: string, id: string) {
+    return this.call("revoke_invite", { id });
   }
 }
 

@@ -1,8 +1,9 @@
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { withShortcut } from "../commands";
-import { DRAFT_ID, server, useModel } from "../model";
+import { DRAFT_ID, useModel } from "../model";
 import { blendRef, connectPager, isLoaded, pageOf, projectOfPage, stripRef, trackRef, usePager } from "../pager";
 import { useWindowTint } from "../theme";
+import { has } from "../permissions";
 import { newWorkspace } from "../session";
 import { DRAG_REGION } from "../window";
 import { ProjectIcon } from "./IconPicker";
@@ -10,6 +11,7 @@ import { NewProjectPage, PlusPage } from "./NewProjectPage";
 import { Menu } from "./Menu";
 import { ProjectBar } from "./ProjectBar";
 import { SidebarSections } from "./SidebarSections";
+import { SyncStatus } from "./SyncStatus";
 
 /** How long the pointer may be off the peeking sidebar, to cross a gap to a menu or come back. */
 const GRACE_MS = 350;
@@ -38,8 +40,8 @@ export function Sidebar() {
   useEffect(() => {
     if (peek !== "open" || inside || held) return;
     const timer = window.setInterval(() => {
-      // The workspace menu is the system's: the pointer is on it, not on the sidebar.
-      if (!nav.current?.querySelector("select:open")) setPeek("closing");
+      // An open menu keeps it: the workspaces' may be opened from the keyboard.
+      if (!nav.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) setPeek("closing");
     }, GRACE_MS);
     return () => window.clearInterval(timer);
   }, [peek, inside, held]);
@@ -81,7 +83,7 @@ export function Sidebar() {
         onPointerLeave={() => setInside(false)}
       >
         <div className="title-bar-row" {...DRAG_REGION} />
-        {server ? <ServerWorkspaces /> : <WorkspaceSwitcher />}
+        <WorkspaceMenu />
         <button className={`sidebar-row${home ? " current" : ""}`} onClick={model.goHome} title={withShortcut("Home", "home")}>
           <span className="sidebar-key">⌂</span>
           Home
@@ -109,11 +111,12 @@ export function Sidebar() {
                   </button>
                 ))}
               </div>
-              {projects.length === 0 && <div className="empty">No projects in {current?.name ?? "this workspace"} yet.</div>}
+              {projects.length === 0 && <div className="empty">{model.team?.phase === "loading" ? "Projects are on their way." : `No projects in ${current?.name ?? "this workspace"} yet.`}</div>}
             </Pages>
           </div>
         </div>
         <ProjectBar onDragging={setDragging} />
+        <SyncStatus />
         <div className="sidebar-footer">
           <button className="button small" title={withShortcut("Settings", "settings")} onClick={() => model.present({ kind: "settings" })}>
             Settings
@@ -208,11 +211,13 @@ function SidebarHandle() {
   );
 }
 
-/** The user's workspaces on the team server, the open one's members, and the account. */
-function ServerWorkspaces() {
-  const { workspaces, me, may, openWorkspace, present } = useModel();
-  if (!workspaces || !me) return null;
+/** The workspaces to switch between, and what belongs to the open one: its members and the account on its server. */
+function WorkspaceMenu() {
+  const model = useModel();
+  const { workspaces, me, may, openWorkspace, present } = model;
+  if (!workspaces) return null;
   const current = workspaces.workspaces.find((each) => each.id === workspaces.current);
+  const team = has(model, "server") && me;
   return (
     <div className="workspace-menu">
       <Menu
@@ -227,39 +232,13 @@ function ServerWorkspaces() {
         items={[
           ...workspaces.workspaces.map((each) => ({ id: each.id, label: each.name, checked: each.id === workspaces.current, run: () => void (each.id !== workspaces.current && openWorkspace(each.id)) })),
           null,
-          { label: "Members…", run: () => present({ kind: "members" }) },
-          ...(may("createWorkspace") ? [{ label: "New workspace…", run: newWorkspace }] : []),
-          null,
-          { label: `Account: ${me.user.name}…`, run: () => present({ kind: "settings", pane: "account" }) },
+          ...(team ? [{ label: "Members…", run: () => present({ kind: "members" }) }] : []),
+          ...(has(model, "local") ? [{ label: "Share this workspace…", run: () => present({ kind: "shareWorkspace" }) }] : []),
+          ...(has(model, "browser") && may("createWorkspace") ? [{ label: "New workspace…", run: newWorkspace }] : []),
+          ...(has(model, "desktop") ? [{ label: "Add workspace…", disabled: !has(model, "adding"), run: () => present({ kind: "addWorkspace" }) }] : []),
+          ...(team ? [null, { label: `Account: ${me.user.name}…`, run: () => present({ kind: "settings" as const, pane: "account" as const }) }] : []),
         ]}
       />
     </div>
-  );
-}
-
-/** The workspaces on this computer. */
-function WorkspaceSwitcher() {
-  const workspaces = useModel((state) => state.workspaces);
-  const openWorkspace = useModel((state) => state.openWorkspace);
-  const present = useModel((state) => state.present);
-  if (!workspaces) return null;
-  const ADD = "__add__";
-  return (
-    <label className="workspace-switcher">
-      <span className="visually-hidden">Workspace</span>
-      <select
-        value={workspaces.current ?? ""}
-        disabled={workspaces.pinned}
-        title={workspaces.pinned ? "Started on one store (OPENBOARD_STORE)" : undefined}
-        onChange={(event) => (event.target.value === ADD ? present({ kind: "addWorkspace" }) : openWorkspace(event.target.value))}
-      >
-        {workspaces.workspaces.map((workspace) => (
-          <option key={workspace.id} value={workspace.id}>
-            {workspace.name}
-          </option>
-        ))}
-        <option value={ADD}>Add workspace…</option>
-      </select>
-    </label>
   );
 }

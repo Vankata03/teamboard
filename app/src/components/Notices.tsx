@@ -1,16 +1,19 @@
+import { useState } from "react";
 import { copyText } from "../clipboard";
 import { useModel } from "../model";
+import { openWorkspace as openedWorkspace } from "../permissions";
 import { retryNow } from "../session";
-import { discardText, Unsaved, useUnsaved } from "../unsaved";
+import { discardText, Unsaved, user, useUnsaved } from "../unsaved";
+import { isStuck } from "./SyncStatus";
 
 /**
- * What the page has to say at the bottom of the window: the server can't be reached, and which work
- * items have typing that didn't save, wherever the user is now.
+ * What the page has to say at the bottom of the window: the server can't be reached, sync needs the
+ * user, and which work items have typing that didn't save, wherever the user is now.
  */
 export function Notices() {
-  const { me, offline, workspaces, selectedId, openTask, openWorkspace, present } = useModel();
+  const { offline, team, workspaces, selectedId, openTask, openWorkspace, present } = useModel();
   const texts = useUnsaved((state) => state.texts);
-  const stuck = Object.values(texts).filter((text) => text.trouble && text.user === (me?.user.id ?? null));
+  const stuck = Object.values(texts).filter((text) => text.trouble && text.user === user());
 
   const open = async (text: Unsaved) => {
     present(null);
@@ -28,6 +31,9 @@ export function Notices() {
 
   return (
     <div className="notices" role="status">
+      {/* The line in the sidebar shows it; here it is read out. */}
+      {team?.phase === "offline" && <span className="visually-hidden">Offline. Your edits are sent when the server is back.</span>}
+      {team && <TeamNotice key={team.workspace} />}
       {offline && (
         <div className="notice">
           Not connected to the server. Trying again…
@@ -56,5 +62,49 @@ export function Notices() {
         );
       })}
     </div>
+  );
+}
+
+/** Sync that waits for the user, and edits the server didn't take, until they are looked at or put off. */
+function TeamNotice() {
+  const { team, present, workspaces, presentation } = useModel();
+  const [putOff, setPutOff] = useState({ phase: "", refused: 0 });
+  if (!team) return null;
+  const name = openedWorkspace({ workspaces })?.name ?? "this workspace";
+  const later = (what: string, off: Partial<typeof putOff>) => (
+    <button className="button small" aria-label={`Not now: ${what}`} onClick={() => setPutOff({ ...putOff, ...off })}>
+      Not now
+    </button>
+  );
+  const asked = presentation?.kind === "sync" || presentation?.kind === "refused" || presentation?.kind === "leaveServer";
+  if (asked) return null;
+  const stuck = {
+    signed_out: [`Sign in again to sync ${name}.`, "Sign in…"],
+    removed: [`You're no longer a member of ${name}.`, "Keep or remove…"],
+    untrusted: [`The server of ${name} can't be trusted. Nothing is sent to it.`, "Details…"],
+    incompatible: [`${name} needs an update to sync.`, "Details…"],
+    failed: [`${name} stopped syncing.`, "Details…"],
+  }[team.phase as string];
+  return (
+    <>
+      {isStuck(team) && stuck && putOff.phase !== team.phase && (
+        <div className={`notice${team.phase === "untrusted" ? " warning" : ""}`}>
+          {stuck[0]}
+          <button className="button small" onClick={() => present({ kind: team.phase === "removed" ? "leaveServer" : "sync" })}>
+            {stuck[1]}
+          </button>
+          {later(stuck[0], { phase: team.phase })}
+        </div>
+      )}
+      {team.refused > putOff.refused && (
+        <div className="notice">
+          The server didn't take {team.refused} of your changes.
+          <button className="button small" onClick={() => present({ kind: "refused" })}>
+            Show…
+          </button>
+          {later("refused changes", { refused: team.refused })}
+        </div>
+      )}
+    </>
   );
 }

@@ -216,8 +216,12 @@ function History({ task, version }: { task: Task; version: number | null }) {
   const taskId = task.id;
   const may = useModel((state) => state.may("edit", task.project_id));
   const members = useModel((state) => state.members);
-  /** A member by name; an agent, a program or somebody who left by what History kept. */
-  const nameOf = (actor: string) => members.find((member) => member.handle === actor)?.name ?? actor;
+  /** A member by name, with the agent that worked for them (`sam/claude`); anybody else by what History kept. */
+  const nameOf = (actor: string) => {
+    const [handle, agent] = actor.split("/");
+    const name = members.find((member) => member.handle === handle)?.name;
+    return name ? (agent ? `${name} (${agent})` : name) : actor;
+  };
   const [changes, setChanges] = useState<TaskChange[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<number | null>(null);
@@ -334,7 +338,7 @@ function CommitRow({ task, may, onChange }: { task: Task; may: boolean; onChange
       </>
     );
   }
-  if (!desktop) return null;
+  if (!desktop || !may) return null;
   return (
     <label className="property">
       <span>Commit</span>

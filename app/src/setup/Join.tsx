@@ -6,7 +6,7 @@ import { enter, join, leaveInvite } from "../session";
 import { EntranceBox, SignInForm } from "./Entrance";
 import { accountOf, NOBODY, PersonFields, useSubmit } from "./fields";
 
-const MAY: Record<InviteOffer["role"], string> = {
+export const MAY: Record<InviteOffer["role"], string> = {
   owner: "You'll be an owner: you can do everything, and manage admins and other owners.",
   admin: "You'll be an admin: you can change everything and manage members.",
   member: "You'll be a member: you can change projects and work items.",

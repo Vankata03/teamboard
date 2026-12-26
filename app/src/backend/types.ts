@@ -155,14 +155,21 @@ export interface TaskChange {
 export interface Workspace {
   id: string;
   name: string;
-  /** A file on this computer, or one of the team server the page came from. */
-  kind: "local" | "server";
-  /** The local store's file; empty for a server's. */
+  /**
+   * In the desktop app a file on this computer: `local` on its own, `joined` as a copy synced with a team
+   * server, `hosted` the same with the server in this app. In a browser, one of the server's (`server`).
+   */
+  kind: "local" | "joined" | "hosted" | "server";
+  /** The store's file on this computer; empty in a browser. */
   path: string;
   /** What the user may do in a server's workspace; a local one is all theirs. */
   role?: Role;
   /** Projects of a server's workspace that a grant makes read-only for the user. */
   read_only?: string[];
+  /** The server a joined or hosted one syncs with, its id there, and the user it is signed in as. */
+  server?: string;
+  workspace_id?: string;
+  user?: User;
 }
 
 export interface WorkspaceList {
@@ -237,10 +244,93 @@ export interface InviteOffer {
   invited_by: string;
 }
 
+/** A desktop app a user is signed in on. */
+export interface Device {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used: number;
+  /** The one that asks. */
+  current: boolean;
+}
+
+// Team servers in the desktop app (docs/architecture/SYNC.md, "Desktop shell commands").
+
+/** Where a server is, and the fingerprint of its own certificate when it has one. */
+export interface ServerAddress {
+  server: string;
+  cert: string | null;
+}
+
+/** What an address or an invite link leads to. */
+export interface Found extends ServerAddress {
+  setup_needed: boolean;
+  invite: ({ token: string } & InviteOffer) | null;
+}
+
+/** A sign-in that no workspace on this computer uses yet. */
+export interface Visit {
+  visit: string;
+  server: string;
+  user: User;
+  workspaces: Me["workspaces"];
+  /** Whether the user may create workspaces there. */
+  can_create: boolean;
+  /** The workspace an invite led to. */
+  workspace_id: string | null;
+}
+
+/** Who a new account on a server is for. */
+export interface NewAccount {
+  email: string;
+  name: string;
+  handle?: string;
+  password: string;
+}
+
+/** The team server inside this app. */
+export interface HostStatus extends ServerAddress {
+  /** It has been set up on this computer; `server` is empty until then. */
+  made: boolean;
+  running: boolean;
+  port: number;
+  /** Where teammates on the local network reach it. */
+  addresses: string[];
+  error: string | null;
+  keep_awake: boolean;
+}
+
+export interface TeamState {
+  /** The id of the open workspace. */
+  workspace: string;
+  phase: "loading" | "synced" | "sending" | "offline" | "signed_out" | "removed" | "incompatible" | "untrusted" | "failed";
+  /** A sentence about the last three. */
+  message: string | null;
+  /** Projects, while loading. */
+  progress: { done: number; of: number } | null;
+  /** Edits not sent yet. */
+  pending: number;
+  refused: number;
+  last_sync: number | null;
+}
+
+/** An edit the server didn't take, in words for the user. */
+export interface RefusedChange {
+  id: number;
+  at: number;
+  reason: string;
+  project: string;
+  item: string;
+  title: string;
+  field: string;
+  value: string;
+}
+
 /**
  * An error the store answered with; `kind` is `storage`, `not_found`, `invalid_input`, `import` or
  * `bad_call`. The team server adds its own (`signed_out`, `forbidden`, …), and the browser client
- * `offline` when no answer came.
+ * `offline` when no answer came. The desktop app's team calls add `offline`, `untrusted` and
+ * `incompatible`.
  */
 export class StoreError extends Error {
   constructor(

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Grant, Invite, Member, ProjectRole, Role } from "../backend/types";
 import { copyText } from "../clipboard";
-import { server, useModel } from "../model";
-import { roleOf } from "../permissions";
-import { loadMembers, refreshAccess } from "../session";
+import { team, useModel } from "../model";
+import { has, openWorkspace, roleOf } from "../permissions";
+import { refreshAccess } from "../session";
+import { loadMembers } from "../teams";
 import { Modal } from "./Dialogs";
 
 export const ROLE_NAMES: Record<Role, string> = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" };
@@ -37,7 +38,7 @@ export function MembersDialog() {
       await work();
       await refreshAccess();
       await loadMembers();
-      if (id && useModel.getState().may("manageWorkspace") && useModel.getState().workspaces?.current === id) setGrants(await server!.grants(id));
+      if (id && useModel.getState().may("manageWorkspace") && useModel.getState().workspaces?.current === id) setGrants(await team.grants(id));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
       await loadMembers();
@@ -88,6 +89,9 @@ interface RowProps {
 function MemberRow({ member, own, mine, workspaceId, grants, busy, change }: RowProps) {
   const [asking, setAsking] = useState(false);
   const [showing, setShowing] = useState(false);
+  // On the desktop leaving is also about the copy here, so the dialog for that asks.
+  const replica = useModel((state) => has(state, "replica"));
+  const present = useModel((state) => state.present);
   const gives = mayGive(mine);
   const manages = gives.includes(member.role);
   const narrowed = member.role === "member" || member.role === "viewer";
@@ -104,7 +108,7 @@ function MemberRow({ member, own, mine, workspaceId, grants, busy, change }: Row
         {asking ? (
           <>
             <small>{own ? "Leave this workspace?" : `Remove ${member.name}?`}</small>
-            <button className="button small destructive" autoFocus disabled={busy} onClick={() => change(() => server!.removeMember(workspaceId, member.user_id))}>
+            <button className="button small destructive" autoFocus disabled={busy} onClick={() => change(() => team.removeMember(workspaceId, member.user_id))}>
               {own ? "Leave now" : "Remove now"}
             </button>
             <button className="button small" onClick={() => setAsking(false)}>
@@ -119,7 +123,7 @@ function MemberRow({ member, own, mine, workspaceId, grants, busy, change }: Row
               </button>
             )}
             {manages ? (
-              <select aria-label={`Role of ${member.name}`} value={member.role} disabled={busy} onChange={(event) => change(() => server!.setRole(workspaceId, member.user_id, event.target.value as Role))}>
+              <select aria-label={`Role of ${member.name}`} value={member.role} disabled={busy} onChange={(event) => change(() => team.setRole(workspaceId, member.user_id, event.target.value as Role))}>
                 {gives.map((role) => (
                   <option key={role} value={role}>
                     {ROLE_NAMES[role]}
@@ -130,7 +134,7 @@ function MemberRow({ member, own, mine, workspaceId, grants, busy, change }: Row
               <span className="member-role">{ROLE_NAMES[member.role]}</span>
             )}
             {(own || manages) && (
-              <button className="button small" aria-label={own ? "Leave the workspace" : `Remove ${member.name}`} onClick={() => setAsking(true)}>
+              <button className="button small" aria-label={own ? "Leave the workspace" : `Remove ${member.name}`} onClick={() => (own && replica ? present({ kind: "leaveServer" }) : setAsking(true))}>
                 {own ? "Leave…" : "Remove…"}
               </button>
             )}
@@ -160,7 +164,7 @@ function ProjectAccess({ member, workspaceId, grants, busy, change }: Omit<RowPr
               aria-label={`${member.name} in ${project.name}`}
               value={granted && narrower.includes(granted) ? granted : ""}
               disabled={busy}
-              onChange={(event) => change(() => server!.setGrant(workspaceId, member.user_id, project.id, (event.target.value || null) as ProjectRole | null))}
+              onChange={(event) => change(() => team.setGrant(workspaceId, member.user_id, project.id, (event.target.value || null) as ProjectRole | null))}
             >
               <option value="">
                 {ACCESS[own]} (as {ROLE_NAMES[member.role].toLowerCase()})
@@ -179,6 +183,78 @@ function ProjectAccess({ member, workspaceId, grants, busy, change }: Omit<RowPr
   );
 }
 
+/** A link just made, ready to copy with the keys too: it is what comes next. */
+function InviteLink({ link }: { link: string }) {
+  const hosted = useModel((state) => openWorkspace(state)?.kind === "hosted");
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => field.current?.select(), []);
+  const copy = () => copyText(link).then(() => setCopied(true), (failure) => setError(failure.message));
+  return (
+    <div className="field">
+      <label htmlFor="invite-link">Invite link</label>
+      <span className="field-with-button">
+        <input id="invite-link" ref={field} readOnly value={link} aria-describedby="invite-link-hint" onFocus={(event) => event.target.select()} />
+        <button className="button small" onClick={copy}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </span>
+      <small id="invite-link-hint">
+        Send it to one person. It works once, and it isn't shown again.
+        {hosted && " It opens in the OpenBoard desktop app, on the same network as this computer."}
+      </small>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Right after a workspace came to a server: it is there for others, so the first invite is made. */
+export function FirstInviteDialog() {
+  const { present, workspaces } = useModel();
+  const workspace = openWorkspace({ workspaces });
+  const id = workspace?.id;
+  const [link, setLink] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!id || asked.current) return;
+    asked.current = true;
+    team.createInvite(id, "member", 7).then(
+      (made) => setLink(made.link),
+      (failure) => setError(failure.message),
+    );
+  }, [id]);
+  if (!workspace) return null;
+  return (
+    <Modal title={workspace.kind === "hosted" ? "Your server is running" : `${workspace.name} is on the server`} className="first-invite">
+      <p className="dialog-message">
+        {workspace.kind === "hosted" ? "Teammates sync while this computer is on and OpenBoard is open. " : ""}
+        Send this link to a teammate. They join as a member, and it works for 7 days.
+      </p>
+      {link && <InviteLink link={link} />}
+      {!link && !error && <p className="dialog-message">Making an invite link…</p>}
+      {error && (
+        <div className="error" role="alert">
+          No invite link yet: {error}
+        </div>
+      )}
+      <div className="dialog-buttons">
+        <button className="button" onClick={() => present({ kind: "members" })}>
+          Members and invites…
+        </button>
+        <button className="button prominent" onClick={() => present(null)}>
+          Done
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 /** Invite links: make one and copy it, and take back those nobody has used yet. */
 function Invites({ workspaceId }: { workspaceId: string }) {
   const mine = useModel(roleOf);
@@ -187,17 +263,15 @@ function Invites({ workspaceId }: { workspaceId: string }) {
   const [role, setRole] = useState<Role>("member");
   const [days, setDays] = useState(7);
   const [made, setMade] = useState<{ id: string; link: string } | null>(null);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const link = useRef<HTMLInputElement>(null);
 
   const attempt = async (work: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
       await work();
-      setInvites(await server!.invites(workspaceId));
+      setInvites(await team.invites(workspaceId));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     }
@@ -207,23 +281,15 @@ function Invites({ workspaceId }: { workspaceId: string }) {
     void attempt(async () => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId]);
-  // The link is what comes next: ready to copy with the keys too.
-  useEffect(() => link.current?.select(), [made]);
 
   const create = () =>
     attempt(async () => {
-      const { invite, link } = await server!.createInvite(workspaceId, role, days);
-      setCopied(false);
+      const { invite, link } = await team.createInvite(workspaceId, role, days);
       setMade({ id: invite.id, link });
-    });
-  const copy = () =>
-    attempt(async () => {
-      await copyText(made!.link);
-      setCopied(true);
     });
   const revoke = (id: string) =>
     attempt(async () => {
-      await server!.revokeInvite(workspaceId, id);
+      await team.revokeInvite(workspaceId, id);
       if (made?.id === id) setMade(null);
     });
   /** Who made it, by name while they are a member. */
@@ -257,18 +323,7 @@ function Invites({ workspaceId }: { workspaceId: string }) {
           Create link
         </button>
       </div>
-      {made && (
-        <div className="field">
-          <label htmlFor="invite-link">Invite link</label>
-          <span className="field-with-button">
-            <input id="invite-link" ref={link} readOnly value={made.link} aria-describedby="invite-link-hint" onFocus={(event) => event.target.select()} />
-            <button className="button small" onClick={copy}>
-              {copied ? "Copied" : "Copy"}
-            </button>
-          </span>
-          <small id="invite-link-hint">Send it to one person. It works once, and it isn't shown again.</small>
-        </div>
-      )}
+      {made && <InviteLink key={made.id} link={made.link} />}
       {error && (
         <div className="error" role="alert">
           {error}

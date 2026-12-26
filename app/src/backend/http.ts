@@ -1,6 +1,6 @@
 import { BridgeBackend, DataFiles, LiveEvents, Shell, TeamServer, Workspaces } from "./backend";
 import { listen } from "./live";
-import { Grant, ImportSummary, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, StoreError, Workspace, WorkspaceList } from "./types";
+import { Device, Grant, ImportSummary, Invite, InviteOffer, Joined, Me, Member, ProjectRole, Role, StoreError, Workspace, WorkspaceList } from "./types";
 import { recall, remember } from "../storage";
 
 // The browser's side of the interfaces in `backend.ts`: requests to the team server that served the
@@ -202,6 +202,12 @@ export class HttpServer implements TeamServer {
   }
   async changePassword(current: string, password: string) {
     await askSignedIn("POST", "/me/password", { current, password });
+  }
+  devices() {
+    return askSignedIn<Device[]>("GET", "/me/devices");
+  }
+  async endDevice(id: string) {
+    await askSignedIn("DELETE", `/me/devices/${encodeURIComponent(id)}`);
   }
 
   async renameWorkspace(id: string, name: string) {
