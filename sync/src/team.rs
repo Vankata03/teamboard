@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use openboard_core::ProjectStore;
 use openboard_core::sync::{Binding, RefusedChange};
@@ -19,6 +20,9 @@ use crate::error::{Error, Result};
 use crate::replica::{Replica, ServerInfo, not_bound};
 use crate::tokens::Tokens;
 use crate::transport::Client;
+
+/// For signing out when the app ends. A session that stays ends by itself in 30 days.
+const GOODBYE: Duration = Duration::from_secs(3);
 
 /// A workspace on this device: its id in the shell's list and its store file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +42,8 @@ pub struct Open {
 }
 
 /// The desktop shell, as this needs it. Its methods may call [`Hub::opened`] and [`Hub::closed`]; those of
-/// [`Observer`] may not, because they run on the thread that these wait for.
+/// [`Observer`] may not, because they run on the thread that these wait for; they may ask for
+/// [`Hub::state`].
 pub trait Shell: Observer {
     /// Every workspace on this device.
     fn places(&self) -> Result<Vec<Place>>;
@@ -94,7 +99,10 @@ impl Hub {
     pub fn opened(&self, open: Open) -> Result<()> {
         self.closed();
         let engine = self.engine(&open)?;
-        *lock(&self.open) = Some(Running { open, engine });
+        // Another thread may have opened one meanwhile. Its engine ends without the lock, as in `closed`: it
+        // may be telling the shell something, and the shell may ask for the state.
+        let before = lock(&self.open).replace(Running { open, engine });
+        drop(before);
         Ok(())
     }
 
@@ -112,13 +120,20 @@ impl Hub {
         drop(before);
     }
 
-    /// For the end of the app: stops syncing, and signs out what no workspace uses.
+    fn is_open(&self, id: &str) -> bool {
+        lock(&self.open).as_ref().is_some_and(|running| running.open.place.id == id)
+    }
+
+    /// For the end of the app: stops syncing, and signs out what no workspace uses. A server that doesn't
+    /// answer holds it up for a few seconds only.
     pub fn stop(&self) {
         self.closed();
         let visits: Vec<Visit> = lock(&self.visits).drain().map(|(_, visit)| visit).collect();
-        for visit in visits.iter().filter(|visit| !visit.used) {
-            let _ = account::sign_out(&visit.signed_in.client);
-        }
+        std::thread::scope(|scope| {
+            for visit in visits.iter().filter(|visit| !visit.used) {
+                scope.spawn(|| account::sign_out(&visit.signed_in.client.within(GOODBYE)));
+            }
+        });
     }
 
     /// The state of the open workspace, or none for a local one.
@@ -244,12 +259,14 @@ impl Hub {
         let signed_in = SignedIn::with_setup(&Client::new(server)?, code, account, workspace)?;
         let made = signed_in.me.workspaces.first();
         let made = made.ok_or_else(|| Error::new("internal", "The new server has no workspace."))?;
+        // When it comes to nothing, nobody has the token.
+        let unused = |_: &Error| drop(account::sign_out(&signed_in.client));
         match open {
             Some(open) => {
-                let account = account::share_into(&signed_in, made, &open.store, &open.place.path)?;
-                self.now_shared(open, &account)
+                let shared = account::share_into(&signed_in, made, &open.store, &open.place.path);
+                self.now_shared(open, &shared.inspect_err(unused)?)
             }
-            None => self.join_as(&signed_in, &made.id),
+            None => self.join_as(&signed_in, &made.id).inspect_err(unused),
         }
     }
 
@@ -288,25 +305,33 @@ impl Hub {
 
     fn now_shared(&self, open: Open, account: &Account) -> Result<Value> {
         let answer = self.shell.shared(&open.place.id, account)?;
-        self.opened(open)?;
+        // Unless the user went to another one meanwhile. This one starts syncing when it's opened again.
+        if self.is_open(&open.place.id) {
+            self.opened(open)?;
+        }
         Ok(answer)
     }
 
     fn leave(&self, keep: bool, leave_team: bool) -> Result<()> {
         let (open, binding) = self.bound()?;
         // So that nothing else syncs meanwhile.
-        if let Some(engine) = lock(&self.open).as_mut().and_then(|running| running.engine.take()) {
-            engine.stop();
-        }
+        let id = open.place.id.clone();
+        let running = |running: &mut Running| if running.open.place.id == id { running.engine.take() } else { None };
+        // Not in the condition of an `if`: the lock would last until the engine has ended.
+        let engine = lock(&self.open).as_mut().and_then(running);
+        drop(engine);
         let leaving = self.leave_server(&open, &binding, keep, leave_team);
+        // That may have taken a minute, and the user may have opened another workspace.
         if let Err(error) = leaving {
-            self.opened(open)?;
+            if self.is_open(&id) {
+                self.opened(open)?;
+            }
             return Err(error);
         }
         // Its files may go now, so nothing here holds the store any more.
-        let id = open.place.id.clone();
         drop(open);
-        self.closed();
+        let before = lock(&self.open).take_if(|running| running.open.place.id == id);
+        drop(before);
         self.shell.left(&id, keep)
     }
 
@@ -336,13 +361,15 @@ impl Hub {
             && !self.uses(&token, &open.place.id)
         {
             let _ = account::sign_out(replica.client());
+            // The sign-in that led to the workspace is over with it.
+            lock(&self.visits).retain(|_, visit| visit.signed_in.token != token);
         }
         Ok(())
     }
 
-    /// Whether another workspace on this device, or a visit, has this token.
+    /// Whether another workspace on this device has this token, or a visit that led to none yet.
     fn uses(&self, token: &str, but: &str) -> bool {
-        let visits = lock(&self.visits).values().any(|visit| visit.signed_in.token == token);
+        let visits = lock(&self.visits).values().any(|visit| !visit.used && visit.signed_in.token == token);
         let places = self.shell.places().unwrap_or_default();
         visits
             || places.iter().filter(|place| place.id != but).any(|place| {
@@ -366,6 +393,7 @@ impl Hub {
             return Err(Error::new("forbidden", "Only the account that joined this workspace can sign in to it here."));
         }
         Tokens::for_store(&open.place.path).set(&binding.workspace, &binding.user, &signed_in.token)?;
+        self.wake();
         // The user's other workspaces on this server lost the same session.
         for place in self.shell.places()?.iter().filter(|place| place.id != open.place.id) {
             if let Some(other) = binding_of(place)
@@ -374,7 +402,6 @@ impl Hub {
                 Tokens::for_store(&place.path).set(&other.workspace, &other.user, &signed_in.token)?;
             }
         }
-        self.wake();
         Ok(())
     }
 
@@ -384,6 +411,9 @@ impl Hub {
     fn me(&self, team: &Team, me: Value) -> Result<Value> {
         let known: Me = serde_json::from_value(me.clone())
             .map_err(|_| Error::offline("The server's answer isn't one of this version."))?;
+        if known.user.id != team.binding.user {
+            return Err(Error::signed_out());
+        }
         let account = Account::of(team.client().address(), known, &team.binding.workspace);
         let account = account.ok_or_else(|| Error::new("not_found", "You aren't in this workspace any more."))?;
         if self.shell.known_account(&team.open.place.id).as_ref() != Some(&account) {

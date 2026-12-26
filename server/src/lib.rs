@@ -78,6 +78,8 @@ pub(crate) struct App {
     hashing: Arc<Semaphore>,
     /// Imports at once; each may hold several times its file in memory.
     importing: Arc<Semaphore>,
+    /// Requests of devices under way, by user (`sync.rs`).
+    devices: Mutex<HashMap<String, usize>>,
     bounds: Bounds,
     /// Moves when a session or membership may have ended, so sockets check theirs.
     access: watch::Sender<u64>,
@@ -153,6 +155,7 @@ impl Server {
             limits: Limits::default(),
             hashing: Arc::new(Semaphore::new(processors.clamp(1, 4))),
             importing: Arc::new(Semaphore::new(1)),
+            devices: Mutex::default(),
             bounds: Bounds::default(),
             access: watch::Sender::new(0),
             stopping: watch::Sender::new(false),

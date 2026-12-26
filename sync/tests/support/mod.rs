@@ -1,10 +1,13 @@
 //! A team in a temporary folder: a real server over TLS, desktop apps with an engine each, and browsers.
 
+// Not every test file uses all of it.
+#![allow(dead_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -196,10 +199,16 @@ pub struct TestShell {
     hub: OnceLock<Weak<Hub>>,
     pub states: Mutex<Vec<TeamState>>,
     pub lines: Mutex<Vec<String>>,
+    /// Asks the hub at each state, after a while.
+    pub asks: AtomicBool,
 }
 
 impl Observer for TestShell {
     fn state(&self, state: &TeamState) {
+        if self.asks.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = self.hub.get().and_then(Weak::upgrade).map(|hub| (hub.state(), hub.on_team()));
+        }
         self.states.lock().unwrap().push(state.clone());
     }
 
@@ -247,8 +256,10 @@ impl Shell for TestShell {
 
     fn left(&self, id: &str, keep: bool) -> openboard_sync::Result<()> {
         let found = self.places()?.into_iter().find(|place| place.id == id).unwrap();
+        // Another may have been opened meanwhile.
+        let shown = self.open.lock().unwrap().as_ref().is_none_or(|open| open.place.id == id);
         if keep {
-            return self.show(&found).map(drop);
+            return if shown { self.show(&found).map(drop) } else { Ok(()) };
         }
         self.hub.get().unwrap().upgrade().unwrap().closed();
         *self.open.lock().unwrap() = None;
@@ -275,6 +286,7 @@ impl Desktop {
             hub: OnceLock::new(),
             states: Mutex::default(),
             lines: Mutex::default(),
+            asks: AtomicBool::new(false),
         });
         let hub = Arc::new(Hub::new(shell.clone()));
         shell.hub.set(Arc::downgrade(&hub)).unwrap();
@@ -358,9 +370,11 @@ impl Desktop {
     #[track_caller]
     pub fn edit(&self, id: &str, change: impl FnOnce(&mut TaskItem)) {
         let store = self.store();
-        let mut task = store.task(id.into()).unwrap().unwrap();
+        let base = store.task(id.into()).unwrap().unwrap();
+        let mut task = base.clone();
         change(&mut task);
-        store.update_task(task).unwrap();
+        // As the app does it: a sync in between may have brought other fields.
+        store.update_task_from(base, task).unwrap();
     }
 
     pub fn task(&self, id: &str) -> Option<TaskItem> {

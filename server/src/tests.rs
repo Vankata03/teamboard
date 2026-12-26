@@ -275,3 +275,32 @@ fn a_workspace_takes_only_so_many_waiting_calls() {
     }
     drop(runtime.block_on(workspace.turn()).unwrap());
 }
+
+#[test]
+fn one_members_devices_leave_room_for_the_others() {
+    let server = Running::start(Bounds::default());
+    let owner = server.owner();
+    let id = server.app.accounts.workspace_ids().unwrap().remove(0);
+    let invite = server.post(&format!("/workspaces/{id}/invites"), &owner, &json!({ "role": "member" }));
+    let token = invite.split("\"token\":\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap();
+    let account = json!({ "token": token, "email": "b@x", "name": "Bo", "password": "a long password" });
+    let answer = server.post("/invites/join", "", &account);
+    let bo = answer.split_once("set-cookie: ").unwrap().1.split(';').next().unwrap().to_string();
+
+    let line = format!("POST /sync/v1/workspaces/{id}");
+    let body =
+        json!({ "device": "0123456789abcdef", "core": openboard_core::sync::CORE_VERSION, "lines": [] }).to_string();
+    let sync = |cookie: &str| rest(server.send(&line, cookie, body.len(), &body));
+    // Each may bring 16 MiB, and has ten minutes for it.
+    let stalled: Vec<_> = (0..sync::MAX_OF_ONE_USER).map(|_| server.send(&line, &bo, 1000, "{")).collect();
+    std::thread::sleep(SHORT);
+    let refused = sync(&bo);
+    assert!(refused.starts_with("HTTP/1.1 429") && refused.contains("retry-after"), "{refused}");
+    let taken = sync(&owner);
+    assert!(taken.starts_with("HTTP/1.1 200"), "{taken}");
+    drop(stalled);
+    std::thread::sleep(SHORT);
+    let conflict = sync(&bo);
+    assert!(conflict.starts_with("HTTP/1.1 409"), "{conflict}");
+    assert!(server.app.devices.lock().unwrap().is_empty());
+}

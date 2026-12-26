@@ -32,6 +32,17 @@ impl ProjectStore {
         Self::open_as(path, false)
     }
 
+    /// Writes the whole store to a new file as it is now, History and all, which an export isn't. Refused
+    /// when the file is there.
+    pub fn copy_to(&self, path: &Path) -> Result<(), CoreError> {
+        let text = path.to_str().ok_or_else(|| CoreError::invalid("The copy's path isn't UTF-8."))?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        self.connection().execute("VACUUM INTO ?1", [text])?;
+        Ok(())
+    }
+
     /// Opens a store that a server runs for other people. Nothing they send may make the server read
     /// its own disk or start a program, so this store has no Git repositories: it answers that none is
     /// linked, refuses to link one or to look up a commit, and leaves a link the `openboard` command
