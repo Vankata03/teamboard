@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { LaunchFailure as Failure } from "../backend/types";
 import { AppMark } from "../icons/AppMark";
-import { useModel } from "../model";
+import { forgetting, useModel } from "../model";
 import { DRAG_REGION } from "../window";
 
 /**
@@ -9,8 +9,9 @@ import { DRAG_REGION } from "../window";
  * file is, and what to do. `failure` is null when the app couldn't even say which workspaces there are.
  */
 export function LaunchFailure({ failure }: { failure: Failure | null }) {
-  const { workspaces, error, retryLaunch, openWorkspace, openExternal } = useModel();
+  const { workspaces, error, retryLaunch, openWorkspace, forgetWorkspace, openExternal } = useModel();
   const [busy, setBusy] = useState(false);
+  const missing = failure?.missing ? failure.workspace : null;
   const others = workspaces?.workspaces.filter((workspace) => workspace.id !== failure?.workspace?.id) ?? [];
 
   const wait = async (work: Promise<void>) => {
@@ -26,7 +27,7 @@ export function LaunchFailure({ failure }: { failure: Failure | null }) {
         <h1>Can't open your data</h1>
         <p className="setup-lead">
           {failure?.workspace ? `The workspace “${failure.workspace.name}” didn't open.` : "The list of your workspaces didn't open."}
-          {failure?.workspace && " If it has backups, they are in the Backups folder beside its file."}
+          {failure?.workspace && !missing && " If it has backups, they are in the Backups folder beside its file."}
         </p>
         {failure && (
           <div className="error" role="alert">
@@ -34,6 +35,7 @@ export function LaunchFailure({ failure }: { failure: Failure | null }) {
           </div>
         )}
         {failure && <code className="launch-failure-path">{failure.path}</code>}
+        {missing && <p className="setup-lead">{forgetting(missing)}</p>}
         {error && error !== failure?.message && (
           <div className="error" role="alert">
             {error}
@@ -43,7 +45,12 @@ export function LaunchFailure({ failure }: { failure: Failure | null }) {
           <button className="button prominent" autoFocus disabled={busy} onClick={() => wait(retryLaunch())}>
             Try again
           </button>
-          {failure && (
+          {missing && (
+            <button className="button" disabled={busy} onClick={() => wait(forgetWorkspace(missing.id))}>
+              Take off the list
+            </button>
+          )}
+          {failure && !missing && (
             <button className="button" onClick={() => openExternal(failure.path)}>
               Show in folder
             </button>

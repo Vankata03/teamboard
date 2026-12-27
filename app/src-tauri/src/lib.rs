@@ -20,6 +20,7 @@ mod command;
 mod desk;
 #[cfg(target_os = "macos")]
 mod dock;
+mod drafts;
 mod files;
 mod hosting;
 mod icon;
@@ -52,13 +53,24 @@ struct App {
     desk: Arc<Desk>,
     hub: Arc<Hub>,
     hosting: Arc<Hosting>,
+    drafts: Arc<drafts::Drafts>,
 }
 
 impl App {
     fn new(default_store: PathBuf, pinned: Option<PathBuf>) -> Self {
+        // A window on a store of its own has its own texts, so two of them don't take each other's.
+        let drafts = match &pinned {
+            Some(store) => {
+                let mut file = store.clone().into_os_string();
+                file.push(".unsaved.json");
+                file.into()
+            }
+            None => default_store.with_file_name("unsaved.json"),
+        };
+        let drafts = Arc::new(drafts::Drafts::at(drafts));
         let (desk, hub) = Desk::new(default_store, pinned);
         let hosting = Arc::new(Hosting::new(desk.clone(), hub.clone()));
-        Self { desk, hub, hosting }
+        Self { desk, hub, hosting, drafts }
     }
 
     /// Ends what runs. Everything typed is in the store by now, and stays pending there until it's sent.
@@ -113,6 +125,26 @@ async fn workspace_retry(app: State<'_, App>) -> Result<(), String> {
 async fn workspace_create_local(app: State<'_, App>, name: String) -> Result<Workspace, String> {
     let desk = app.desk.clone();
     blocking(move || desk.create_local(&name)).await?
+}
+
+/// Takes a workspace whose file is gone off the list. Nothing is deleted.
+#[tauri::command]
+async fn workspace_forget(app: State<'_, App>, id: String) -> Result<(), String> {
+    let desk = app.desk.clone();
+    blocking(move || desk.forget(&id)).await?
+}
+
+/// The texts that weren't saved when the app ended last, as the page kept them.
+#[tauri::command]
+async fn drafts_read(app: State<'_, App>) -> Result<Option<String>, String> {
+    let drafts = app.drafts.clone();
+    blocking(move || drafts.read()).await
+}
+
+#[tauri::command]
+async fn drafts_keep(app: State<'_, App>, text: Option<String>) -> Result<(), String> {
+    let drafts = app.drafts.clone();
+    blocking(move || drafts.keep(text.as_deref()).map_err(|error| error.to_string())).await?
 }
 
 #[tauri::command]
@@ -375,6 +407,9 @@ pub fn run() {
             workspace_create_local,
             workspace_open,
             workspace_retry,
+            workspace_forget,
+            drafts_read,
+            drafts_keep,
             export_file,
             pick_import_file,
             import_file,

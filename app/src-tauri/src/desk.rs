@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use openboard_core::ProjectStore;
 use openboard_core::connector::Connectors;
 use openboard_core::connector::app::ConnectorHub;
-use openboard_sync::{Account, Error, Hub, NewPlace, Observer, Place, ServerAddress, Shell, TeamState};
+use openboard_sync::{Account, Error, Hub, NewPlace, Observer, Place, ServerAddress, Shell, TeamState, Tokens};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -64,6 +64,17 @@ pub struct Failure {
     /// The file that didn't open: the workspace's store, or the registry.
     pub path: PathBuf,
     pub message: String,
+    /// The workspace's file is gone, rather than one that can't be read.
+    pub missing: bool,
+}
+
+/// A workspace as the front end lists it.
+#[derive(Serialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    pub workspace: Workspace,
+    /// Its file is gone, so it can't be opened.
+    pub missing: bool,
 }
 
 /// The open workspace: its store, and its connectors, which run while it is open.
@@ -78,7 +89,7 @@ pub struct Open {
 /// What the front end needs to draw the workspace switcher, or setup when `workspaces` is empty.
 #[derive(Serialize)]
 pub struct Workspaces {
-    pub workspaces: Vec<Workspace>,
+    pub workspaces: Vec<Listed>,
     pub current: Option<String>,
     /// True under `OPENBOARD_STORE`: the one workspace can't be switched or added to.
     pub pinned: bool,
@@ -192,7 +203,8 @@ impl Desk {
             registry => registry?,
         };
         let current = lock(&self.open).as_ref().map(|open| open.id.clone());
-        let workspaces = registry.workspaces.into_iter().filter(|each| !each.removing).collect();
+        let there = registry.workspaces.into_iter().filter(|each| !each.removing);
+        let workspaces = there.map(|each| Listed { missing: self.is_gone(&each), workspace: each }).collect();
         Ok(Workspaces { workspaces, current, pinned: self.is_pinned(), failure })
     }
 
@@ -203,15 +215,18 @@ impl Desk {
     pub fn open_last(&self) {
         self.finish_removing();
         let failure = match self.registry() {
-            Err(message) => Some(Failure { workspace: None, path: Registry::file(&self.folder), message }),
+            Err(message) => {
+                Some(Failure { workspace: None, path: Registry::file(&self.folder), message, missing: false })
+            }
             Ok(registry) => {
                 // An earlier OpenBoard's store has just been given its place and id: they have to stay.
                 if !self.is_pinned() && !registry.workspaces.is_empty() && !Registry::file(&self.folder).exists() {
                     let _ = registry.save(&self.folder);
                 }
                 registry.current.as_deref().and_then(|id| registry.get(id)).cloned().and_then(|workspace| {
-                    let message = self.open(&workspace).err()?;
-                    Some(Failure { path: workspace.path.clone(), workspace: Some(workspace), message })
+                    let message = self.reopen(&workspace).err()?;
+                    let missing = self.is_gone(&workspace);
+                    Some(Failure { path: workspace.path.clone(), workspace: Some(workspace), message, missing })
                 })
             }
         };
@@ -250,12 +265,59 @@ impl Desk {
     pub fn switch_to(&self, id: &str) -> Result<Workspace, String> {
         let workspace = self.registry()?.get(id).filter(|each| !each.removing).cloned();
         let workspace = workspace.ok_or_else(|| format!("No workspace {id}."))?;
-        self.open(&workspace)?;
+        self.reopen(&workspace)?;
         self.change(|registry| {
             registry.current = Some(id.into());
             // What its store and its server said meanwhile.
             registry.get(id).cloned().ok_or_else(|| format!("No workspace {id}."))
         })
+    }
+
+    /// Whether the file of a workspace on the list isn't there. A window started on a store of its own makes
+    /// that when it's new.
+    fn is_gone(&self, workspace: &Workspace) -> bool {
+        !self.is_pinned() && !workspace.path.is_file()
+    }
+
+    /// Opens a workspace that was open before, so its file has to be there: SQLite would make an empty one,
+    /// and the app would show that as if everything were gone.
+    fn reopen(&self, workspace: &Workspace) -> Result<(), String> {
+        if self.is_gone(workspace) {
+            return Err(format!(
+                "The file of {} isn't there any more. Was it moved or deleted, or is it on a drive that isn't \
+                 connected?",
+                workspace.name
+            ));
+        }
+        self.open(workspace)
+    }
+
+    /// Takes a workspace whose file is gone off the list, and this device's sign-in for it. What still lies
+    /// beside the file, such as its backups, stays.
+    pub fn forget(&self, id: &str) -> Result<(), String> {
+        let _turn = lock(&self.switching);
+        let workspace = self.registry()?.get(id).cloned().ok_or_else(|| format!("No workspace {id}."))?;
+        if !self.is_gone(&workspace) || self.current().is_ok_and(|open| open.id == id) {
+            return Err(format!("The file of {} is there, so it stays on the list.", workspace.name));
+        }
+        self.change(|registry| {
+            registry.workspaces.retain(|each| each.id != id);
+            registry.current = registry.current.take().filter(|current| current != id);
+            Ok(())
+        })?;
+        if workspace.path != own_file(&self.folder, id) {
+            self.turn_off_connectors(&workspace);
+        }
+        if let Some(team) = &workspace.team
+            && let Err(error) = Tokens::for_store(&workspace.path).delete(&team.workspace_id, &team.user.id)
+        {
+            self.log(&format!("the sign-in of a forgotten workspace is still there: {}", error.message));
+        }
+        let mut failure = lock(&self.failure);
+        if failure.as_ref().is_some_and(|failure| failure.workspace.as_ref().is_some_and(|each| each.id == id)) {
+            *failure = None;
+        }
+        Ok(())
     }
 
     /// Opens a workspace in place of the one before, which stays open when this fails.
@@ -670,15 +732,19 @@ impl Desk {
         {
             let _ = std::fs::remove_dir_all(folder);
         } else {
-            let connectors = Connectors::at(Connectors::folder_beside(&workspace.path));
-            for connector in connectors.list().unwrap_or_default().iter().filter(|each| each.saved.enabled) {
-                let id = &connector.manifest.id;
-                if let Err(error) = connectors.set_enabled(id, false, None) {
-                    self.log(&format!("the connector {id} can't be turned off: {error}"));
-                }
-            }
+            self.turn_off_connectors(workspace);
         }
         Ok(())
+    }
+
+    fn turn_off_connectors(&self, workspace: &Workspace) {
+        let connectors = Connectors::at(Connectors::folder_beside(&workspace.path));
+        for connector in connectors.list().unwrap_or_default().iter().filter(|each| each.saved.enabled) {
+            let id = &connector.manifest.id;
+            if let Err(error) = connectors.set_enabled(id, false, None) {
+                self.log(&format!("the connector {id} can't be turned off: {error}"));
+            }
+        }
     }
 }
 
@@ -724,6 +790,74 @@ mod tests {
         desk.open_last();
         assert!(failure(&desk).is_none());
         assert!(desk.current().is_ok());
+    }
+
+    #[test]
+    fn a_workspace_whose_file_is_gone_is_said_to_be_and_no_empty_one_takes_its_place() {
+        testing::secrets_in_files();
+        let (desk, hub) = desk("gone");
+        let first = desk.create_local("First").unwrap();
+        let second = desk.create_local("Second").unwrap();
+        let user = openboard_sync::User {
+            id: "u".into(),
+            handle: "ana".into(),
+            name: "Ana".into(),
+            email: "a@example.com".into(),
+            server_admin: false,
+        };
+        let account = Account {
+            server: "https://127.0.0.1:9".into(),
+            workspace_id: "w".into(),
+            user,
+            name: "Second".into(),
+            role: "member".into(),
+            read_only: Vec::new(),
+        };
+        desk.change(|registry| {
+            registry.get_mut(&second.id).unwrap().follow(&account, Kind::Joined);
+            Ok(())
+        })
+        .unwrap();
+        let binding = NewBinding { server: account.server, workspace: "w".into(), user: "u".into(), pushed: 0 };
+        desk.current().unwrap().store.sync_bind(binding).unwrap();
+        Tokens::for_store(&second.path).set("w", "u", "token").unwrap();
+        assert!(desk.forget(&second.id).is_err(), "it's open");
+        hub.closed();
+        *lock(&desk.open) = None;
+        let away = second.path.with_extension("away");
+        // Its last connection may close a moment later.
+        let start = Instant::now();
+        while let Err(error) = std::fs::rename(&second.path, &away) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        desk.open_last();
+        let failed = failure(&desk).unwrap();
+        assert!(failed.missing && failed.workspace.unwrap().id == second.id);
+        assert!(!second.path.exists() && desk.current().is_err());
+        assert_eq!(desk.list().unwrap().workspaces.iter().map(|each| each.missing).collect::<Vec<_>>(), [false, true]);
+
+        // Back again, and it opens as before.
+        std::fs::rename(&away, &second.path).unwrap();
+        assert!(desk.forget(&second.id).is_err(), "its file is there");
+        desk.open_last();
+        assert_eq!(desk.current().unwrap().id, second.id);
+
+        desk.switch_to(&first.id).unwrap();
+        let start = Instant::now();
+        while let Err(error) = std::fs::rename(&second.path, &away) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(desk.switch_to(&second.id).unwrap_err().contains("isn't there"));
+        assert_eq!(desk.current().unwrap().id, first.id);
+        assert!(!second.path.exists());
+        desk.forget(&second.id).unwrap();
+        assert_eq!(desk.registry().unwrap().workspaces.len(), 1);
+        assert_eq!(Tokens::for_store(&second.path).get("w", "u").unwrap(), None);
+        assert!(away.exists(), "nothing is deleted");
+        hub.stop();
     }
 
     #[test]

@@ -10,7 +10,7 @@
 // Never touches the real store: APPDATA and OPENBOARD_STORE point into the output folder.
 
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -55,6 +55,8 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 process.env.OPENBOARD_SECRETS = "file";
 const run = (args) => execFileSync(cli, args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 const ob = (store, ...args) => JSON.parse(run(["--store", store, ...args]));
+/** An empty store; the app and the command fill in the rest when they open it. */
+const makeStore = (path) => writeFileSync(path, "");
 /** Makes the store refuse edits of a work item's title and notes, as a full disk would, until the answer is called. */
 function refuseEdits(store) {
   const change = (sql) => {
@@ -173,6 +175,7 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
   const junk = "this is no database ".repeat(200);
   writeFileSync(broken, junk);
   const good = join(appdata, "Other", "OpenBoard.sqlite");
+  makeStore(good);
   const registry = join(appdata, "workspaces.json");
   const workspace = (id, name, path) => ({ id, name, kind: "local", path });
   const list = JSON.stringify({ workspaces: [workspace("w1", "Broken one", broken), workspace("w2", "Good one", good)], current: "w1" });
@@ -206,6 +209,92 @@ const { shoot, shootFailure } = screens(out, () => problems.splice(0));
     await page.getByRole("button", { name: "Good one" }).click();
     await page.getByText("No projects in Good one yet.").first().waitFor();
     expect(JSON.parse(readFileSync(registry, "utf8")).current === "w2", "the workspace opened isn't the one used last");
+  });
+  await stop();
+}
+
+// 1c. The workspace used last has lost its file, and what was typed before a crash comes back.
+{
+  const appdata = join(out, "crash", "appdata", "OpenBoard");
+  mkdirSync(join(appdata, "Other"), { recursive: true });
+  const main = join(appdata, "OpenBoard.sqlite");
+  const other = join(appdata, "Other", "OpenBoard.sqlite");
+  const registry = join(appdata, "workspaces.json");
+  const listed = () => JSON.parse(readFileSync(registry, "utf8"));
+  const workspace = (id, name, path) => ({ id, name, kind: "local", path });
+  makeStore(main);
+  makeStore(other);
+  ob(main, "project-add", "Crash", "--key", "CR");
+  for (const title of ["First", "Second", "Third"]) ob(main, "add", "CR", title, "--status", "todo");
+  writeFileSync(registry, JSON.stringify({ workspaces: [workspace("w1", "Main", main), workspace("w2", "Other", other)], current: "w1" }));
+  const title = (page) => page.locator(".panel").getByLabel("Title", { exact: true });
+  const type = async (page, card, text) => {
+    await page.locator(".card", { hasText: card }).first().click();
+    await title(page).fill(text);
+  };
+  const drafts = join(appdata, "unsaved.json");
+  const keeps = async (text) => {
+    for (let tries = 0; !(existsSync(drafts) && readFileSync(drafts, "utf8").includes(text)) && tries < 30; tries++) await sleep(50);
+    expect(readFileSync(drafts, "utf8").includes(text), "the text isn't on the disk");
+  };
+  const becomes = async (id, text) => {
+    for (let tries = 0; ob(main, "show", id).title !== text && tries < 50; tries++) await sleep(100);
+    expect(ob(main, "show", id).title === text, ob(main, "show", id).title);
+  };
+
+  // `stop` kills the process, as logging out or a crash does: nothing is asked and nothing saved.
+  let { page, stop } = await launch("crash", {});
+  await check("what is being typed is kept on the disk before it saves", async () => {
+    await type(page, "First", "First, typed");
+    await keeps("First, typed");
+    expect(ob(main, "show", "CR-1").title === "First", "it was saved already, so this shows nothing");
+  });
+  await stop();
+  ({ page, stop } = await launch("crash", {}));
+  await check("after a crash the next start saves what was typed", async () => {
+    await becomes("CR-1", "First, typed");
+    for (let tries = 0; existsSync(drafts) && tries < 50; tries++) await sleep(100);
+    expect(!existsSync(drafts), "it is still kept as unsaved");
+    await type(page, "Second", "Second, typed");
+    await keeps("Second, typed");
+  });
+  await stop();
+  ob(main, "edit", "CR-2", "--title", "Second, by an agent");
+  ({ page, stop } = await launch("crash", {}));
+  await check("what somebody has changed since is not overwritten, but offered", async () => {
+    const notice = page.locator(".notice", { hasText: "it has been changed again since" });
+    await notice.waitFor();
+    expect(ob(main, "show", "CR-2").title === "Second, by an agent", "the agent's title is gone");
+    await shoot(page, "text-from-before");
+    await notice.getByRole("button", { name: "Save the title of CR-2 as typed" }).click();
+    await becomes("CR-2", "Second, typed");
+    await notice.waitFor({ state: "detached" });
+  });
+
+  const away = `${other}.away`;
+  await check("a workspace whose file is gone says so and can go off the list", async () => {
+    renameSync(other, away);
+    await page.locator(".workspace-menu button").first().click();
+    await page.getByRole("menuitemcheckbox", { name: "Other" }).or(page.getByRole("menuitem", { name: "Other" })).or(page.getByRole("menuitemradio", { name: "Other" })).first().click();
+    const dialog = page.getByRole("dialog", { name: "The file of “Other” is missing" });
+    await dialog.waitFor();
+    await shoot(page, "workspace-missing");
+    await dialog.getByRole("button", { name: "Take off the list" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(listed().workspaces.length === 1 && listed().current === "w1", JSON.stringify(listed()));
+    expect(!existsSync(other) && existsSync(away), "a file was made or deleted");
+  });
+  await stop();
+  renameSync(main, `${main}.away`);
+  ({ page, stop } = await launch("crash", {}));
+  await check("a start without the file makes no empty workspace, and opens it once it's back", async () => {
+    await page.getByRole("heading", { name: "Can't open your data" }).waitFor();
+    await page.getByText("The file of Main isn't there any more.").waitFor();
+    await shoot(page, "launch-missing");
+    expect(!existsSync(main), "an empty file took its place");
+    renameSync(`${main}.away`, main);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.locator(".card", { hasText: "First, typed" }).first().waitFor();
   });
   await stop();
 }

@@ -258,6 +258,8 @@ export function fakeShell(start) {
     },
     set_menu: ({ spec }) => void (fake.menu = spec),
     close_ready: () => null,
+    drafts_read: () => null,
+    drafts_keep: () => null,
     backup_if_due: () => null,
     backup_now: () => "C:\\Backups\\today.sqlite",
     app_icon: () => "default",

@@ -3,7 +3,7 @@ import { copyText } from "../clipboard";
 import { useModel } from "../model";
 import { openWorkspace as openedWorkspace } from "../permissions";
 import { retryNow } from "../session";
-import { discardText, Unsaved, user, useUnsaved } from "../unsaved";
+import { discardText, saveText, Unsaved, user, useUnsaved } from "../unsaved";
 import { isStuck } from "./SyncStatus";
 
 /**
@@ -46,7 +46,14 @@ export function Notices() {
         const what = `the ${text.field} of ${text.name}`;
         return (
           <div className="notice" key={`${text.workspace} ${text.task.id} ${text.field}`}>
-            {text.trouble === "waiting" ? `Your change to ${what} isn't saved yet. Trying again…` : `Your change to ${what} couldn't be saved.`}
+            {text.trouble === "waiting" && `Your change to ${what} isn't saved yet. Trying again…`}
+            {text.trouble === "refused" && `Your change to ${what} couldn't be saved.`}
+            {text.trouble === "changed" && `You changed ${what} before OpenBoard ended, and it has been changed again since.`}
+            {text.trouble === "changed" && workspaces?.current === text.workspace && (
+              <button className="button small" aria-label={`Save ${what} as typed`} onClick={() => void saveText(text.task.id)}>
+                Save mine
+              </button>
+            )}
             {(selectedId !== text.task.id || workspaces?.current !== text.workspace) && (
               <button className="button small" aria-label={`Open ${text.name}`} onClick={() => open(text)}>
                 Open

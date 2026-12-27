@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Backend, isWebLink } from "./backend/backend";
-import { CommitDetails, ConnectorInfo, Label, Lane, Me, Member, TeamState, Module, Pin, PinKind, Priority, Project, StoreError, SwimlaneMove, Task, TaskKind, TaskStatus, WorkspaceList } from "./backend/types";
+import { CommitDetails, ConnectorInfo, Label, Lane, Me, Member, TeamState, Module, Pin, PinKind, Priority, Project, StoreError, SwimlaneMove, Task, TaskKind, TaskStatus, Workspace, WorkspaceList } from "./backend/types";
 import { applySettings, loadSettings, reducedTransparency, saveSettings, Settings } from "./settings";
 import type { SettingsPane } from "./settingsCatalog";
 import { host } from "./host";
@@ -205,6 +205,8 @@ export interface State {
   enterWorkspace(change: () => Promise<unknown>): Promise<void>;
   /** After a start that opened no workspace: tries the same one again. */
   retryLaunch(): Promise<void>;
+  /** Asks before taking a workspace whose file is gone off the list. */
+  forgetWorkspace(id: string): Promise<void>;
   /** Asks for a folder, starting at `current`; null when cancelled. */
   chooseFolder(current: string | null): Promise<string | null>;
   openProject(id: string): Promise<void>;
@@ -315,6 +317,12 @@ export interface State {
 }
 
 export const { backend, workspaces, dataFiles, shell, desktop, server, team } = host;
+
+/** What taking a workspace whose file is gone off the list means. */
+export const forgetting = (workspace: Workspace) =>
+  workspace.kind === "local"
+    ? "Taking it off the list deletes nothing. Its backups, if it has any, stay in the Backups folder beside that file."
+    : "The team still has its copy. Take this one off the list, then join the server again to get it back. Edits that weren't sent yet are lost with the file.";
 
 /** What follows from a list of workspaces: in the desktop app, the open one names its user. */
 export function showing(list: WorkspaceList): Pick<State, "workspaces"> & Partial<Pick<State, "me">> {
@@ -745,7 +753,30 @@ export const useModel = create<State>((set, get) => {
         });
       }).then(() => undefined),
 
-    openWorkspace: (id) => attempt(() => changeWorkspace(() => workspaces.open(id))).then(() => undefined),
+    openWorkspace: (id) =>
+      attempt(async () => {
+        const gone = desktop && get().workspaces?.current && (await workspaces.list()).workspaces.find((each) => each.id === id && each.missing);
+        if (gone) {
+          set({
+            presentation: {
+              kind: "confirm",
+              title: `The file of “${gone.name}” is missing`,
+              message: `It was at ${gone.path}. If you moved it, or it is on a drive that isn't connected, put it back and open the workspace again. ${forgetting(gone)}`,
+              action: "Take off the list",
+              confirm: () => get().forgetWorkspace(id),
+            },
+          });
+          return;
+        }
+        await changeWorkspace(() => workspaces.open(id));
+      }).then(() => undefined),
+
+    forgetWorkspace: (id) =>
+      attempt(async () => {
+        await desktop!.machine.forgetWorkspace(id);
+        if (get().workspaces?.current) set(showing(await workspaces.list()));
+        else await loadWorkspace();
+      }).then(() => undefined),
 
     enterWorkspace: async (change) => {
       await saveAllText();

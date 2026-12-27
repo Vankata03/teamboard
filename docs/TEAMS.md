@@ -28,7 +28,11 @@ Your computer can be the server, with nothing else to install. Teammates sync wh
 
 Send invite links over a channel you trust. Besides the invite, the link holds the fingerprint of your server's certificate, which is how your teammates' computers know that they talk to yours. Joining by address alone doesn't work with a server in the app.
 
-The server works on your local network. Teammates elsewhere need a VPN such as Tailscale that connects the computers. OpenBoard never changes your router.
+The server works on your local network. For teammates on other networks, there are three ways:
+
+- **A VPN such as Tailscale** on each computer. The invite link holds your computer's local address, which teammates elsewhere can't reach. Find the VPN's address in **Settings › Hosting**, and put it in the link in place of the local one before you send it. Change only the numbers of the address, and leave the rest of the link as it is.
+- **A port forwarded in your router**, to the server's port on your computer. Put your public address in the link in the same way. This makes the server reachable from the whole internet, and it doesn't work with every internet provider. OpenBoard never changes your router.
+- **A server that is always on**, with its own domain. See [Running a team server](SELF-HOSTING.md). It suits a team that is spread out, as nobody's computer has to stay on.
 
 **Settings › Hosting** turns the server off and on, keeps the computer awake while it runs, and changes the port. The port is 7443 unless you choose another. Changing it cuts off everybody who joined at the old one, until you change it back or they join again. The same happens when your computer gets a new address on the network, so give it a fixed one in your router if you can.
 

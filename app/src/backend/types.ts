@@ -170,6 +170,8 @@ export interface Workspace {
   server?: string;
   workspace_id?: string;
   user?: User;
+  /** Its file on this computer is gone, so it can't be opened. */
+  missing?: boolean;
 }
 
 export interface WorkspaceList {
@@ -187,6 +189,8 @@ export interface LaunchFailure {
   /** The file that didn't open: the workspace's store, or the list. */
   path: string;
   message: string;
+  /** The workspace's file is gone, rather than one that can't be read. */
+  missing: boolean;
 }
 
 // The team server's accounts (docs/architecture/SERVER-API.md, "Shapes").

@@ -236,6 +236,12 @@ export interface Machine {
   pickPath(folder: boolean, current: string | null): Promise<string | null>;
   /** The window is about to close: `save` answers whether everything typed is saved. Returns a cleanup. */
   whenClosing(save: () => Promise<boolean>): () => void;
+  /** What `keepDrafts` kept last, also before the app ended without closing; null when nothing. */
+  readDrafts(): Promise<string | null>;
+  /** Keeps unsaved texts on the disk in place of the ones before; null when there are none. */
+  keepDrafts(texts: string | null): Promise<void>;
+  /** Takes a workspace whose file is gone off the list. Nothing is deleted. */
+  forgetWorkspace(id: string): Promise<void>;
 }
 
 /**

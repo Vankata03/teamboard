@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Task } from "./backend/types";
-import { desktop, editsSettled, server, useModel } from "./model";
+import { backend, desktop, editsSettled, server, useModel } from "./model";
 
 // What is typed into a work item's title and notes, from the first key until the store has it. The
 // fields that edit them (the panel, the title in place, the rename question) keep their text here, so
@@ -19,8 +19,13 @@ export interface Unsaved {
   name: string;
   field: TextField;
   value: string;
-  /** Set once a save didn't go through: `waiting` is tried again, `refused` only when asked. */
-  trouble: null | "waiting" | "refused";
+  /**
+   * Set once a save didn't go through: `waiting` is tried again, `refused` only when asked. So is `changed`:
+   * the app ended before it saved, and somebody has edited the same text since.
+   */
+  trouble: null | "waiting" | "refused" | "changed";
+  /** Typed before the app ended, and not compared with the store yet. */
+  before?: true;
 }
 
 /** How long typing rests before it saves. */
@@ -146,11 +151,11 @@ async function sendUntilSaved(key: string, quiet: boolean, turn: { again: boolea
     const text = texts()[key];
     if (!text) return true;
     turn.again = false;
-    const result = sendable(text) ? await model().saveTextOf(text, quiet) : "waiting";
+    const result = !sendable(text) ? "waiting" : text.before ? await saveFromBefore(text) : await model().saveTextOf(text, quiet);
     const now = texts()[key];
     if (!now) return true;
     if (result !== "saved") {
-      put(key, { ...now, trouble: result });
+      put(key, { ...now, trouble: result, before: result === "waiting" ? now.before : undefined });
       // Typing that goes on has its own pause running.
       if (result === "waiting" && sendable(now) && !timers.has(key)) saveAfter(key, RETRY_MS, true);
       return false;
@@ -160,9 +165,77 @@ async function sendUntilSaved(key: string, quiet: boolean, turn: { again: boolea
       put(key, null);
       return true;
     }
-    put(key, { ...now, trouble: null });
+    // From here on this is the text the item began with.
+    put(key, { ...now, task: { ...now.task, [text.field]: text.value }, trouble: null, before: undefined });
     if (!turn.again) return false;
   }
+}
+
+/** Saves a text from before the app ended, unless somebody has changed the same one since. */
+async function saveFromBefore(text: Unsaved): Promise<"saved" | "waiting" | "refused" | "changed"> {
+  let there: Task | null;
+  try {
+    there = await backend.within(text.workspace).task(text.task.id);
+  } catch {
+    return "waiting";
+  }
+  // It was saved after all, and only the note of that is missing.
+  if (there?.[text.field] === text.value) return "saved";
+  if (there && there[text.field] !== text.task[text.field]) return "changed";
+  return model().saveTextOf(there ? { ...text, task: there } : text, true);
+}
+
+// The desktop app keeps the unsaved texts on the disk too, a moment after each key: logging out, a crash or
+// a power cut ends it without the question that closing the window asks.
+
+/** How long after a key the texts go to the disk. */
+const KEEP_MS = 250;
+/** What is on the disk; undefined until that was read, and until then nothing is written over it. */
+let kept: string | undefined;
+let keeping: Promise<void> | null = null;
+let keepTimer: number | undefined;
+
+function keepSoon() {
+  // Long notes less often: they go whole each time.
+  if (kept !== undefined) keepTimer ??= window.setTimeout(() => void keepOnDisk(), KEEP_MS + kept.length / 20_000);
+}
+
+/** Brings the disk up to date; one write at a time, the last one with the latest texts. */
+function keepOnDisk(): Promise<void> {
+  window.clearTimeout(keepTimer);
+  keepTimer = undefined;
+  return (keeping ??= writeUntilKept().finally(() => (keeping = null)));
+}
+
+async function writeUntilKept() {
+  for (;;) {
+    const all = Object.values(texts());
+    const now = all.length ? JSON.stringify(all) : "";
+    if (kept === undefined || now === kept) return;
+    try {
+      await desktop!.machine.keepDrafts(now || null);
+    } catch {
+      // A full disk, perhaps. The next key tries again, and the save says what is wrong.
+      return;
+    }
+    kept = now;
+  }
+}
+
+/** Brings back what was typed and not saved when the app ended. */
+async function restoreText() {
+  const before = await desktop!.machine.readDrafts().catch(() => null);
+  try {
+    for (const text of JSON.parse(before || "[]") as Unsaved[]) {
+      // What is being typed already is newer.
+      if (!texts()[keyOf(text)]) put(keyOf(text), { ...text, trouble: "waiting", before: true });
+    }
+  } catch {
+    // Not a list of texts: there is nothing to bring back.
+  }
+  kept = before ?? "";
+  keepSoon();
+  resume();
 }
 
 /** Sends again what didn't get through, when this page can reach the store once more. */
@@ -179,11 +252,15 @@ export function watchUnsaved(): () => void {
     const stopAsking = desktop.machine.whenClosing(async () => {
       const saved = await saveAllText();
       await editsSettled();
+      await keepOnDisk();
       return saved;
     });
+    const stopKeeping = useUnsaved.subscribe(keepSoon);
+    void restoreText();
     return () => {
       stop();
       stopAsking();
+      stopKeeping();
     };
   }
   // A browser tab can go at any moment.

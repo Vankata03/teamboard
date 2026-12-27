@@ -74,6 +74,15 @@ export class TauriMachine implements Machine {
   async showBackups() {
     await command("show_backups", {});
   }
+  readDrafts() {
+    return command<string | null>("drafts_read", {});
+  }
+  async keepDrafts(texts: string | null) {
+    await command("drafts_keep", { text: texts });
+  }
+  async forgetWorkspace(id: string) {
+    await command("workspace_forget", { id });
+  }
   whenClosing(save: () => Promise<boolean>) {
     const stop = hear("closing", async () => {
       const saved = await save().catch(() => false);
