@@ -116,6 +116,21 @@ jobs:
         shell: bash
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} node app/tests/smoke.mjs "$APP" "$COMMAND"
 
+      # An invite link (`teamboard://`) opens the app.
+      - name: Check that the installed app takes invite links (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $opens = (Get-Item 'HKCU:\Software\Classes\teamboard\shell\open\command').GetValue('')
+          Write-Output $opens
+          if (-not $opens.Contains($env:APP)) { exit 1 }
+      - name: Check that the installed app takes invite links (macOS)
+        if: runner.os == 'macOS'
+        run: plutil -extract CFBundleURLTypes json -o - "$(dirname "$APP")/../Info.plist" | grep teamboard
+      - name: Check that the installed app takes invite links (Linux)
+        if: runner.os == 'Linux'
+        run: dpkg -L "$(dpkg -S "$APP" | cut -d: -f1)" | grep '\.desktop$' | xargs grep x-scheme-handler/teamboard
+
       # Names without the version, so the site's download links never change.
       - name: Collect the installers
         shell: bash
@@ -155,6 +170,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+      # aws-lc (TLS) is C code that Microsoft's own compiler can't build for ARM. The runner has LLVM.
+      - name: Check for clang-cl
+        run: clang-cl --version
       - name: Build the installer
         shell: bash
         run: |

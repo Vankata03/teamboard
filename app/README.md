@@ -24,10 +24,23 @@ The dev server passes `/api` on to `http://localhost:7440`, the WebSocket includ
 
 A few files are about the browser only. `src/session.ts` keeps who is signed in, the screens before the app (`src/setup/`) and what happens when somebody's access changes. `src/permissions.ts` answers what the user may do, so that a control they can't use doesn't show; the server checks every call itself.
 
+## Team servers
+
+The desktop app can join a team server or host one itself; [Working with a team](../docs/TEAMS.md) is the guide for users. The Rust side is in `src-tauri/src/`: `desk.rs` keeps the workspaces and the open store and answers what `openboard-sync` asks of the shell, `hosting.rs` runs the embedded server, `links.rs` takes `teamboard://` links, and `closing.rs` lets the page save before the window goes away. The calls between the page and the shell are in [SYNC.md](../docs/architecture/SYNC.md).
+
+To try it without touching your own workspaces, sign-ins or running app, give each app a data folder of its own:
+
+```
+OPENBOARD_TEST_FOLDER=/tmp/one pnpm tauri dev
+```
+
+In such a run, sign-ins are kept in files in that folder, a hosted server listens on this computer only, and links aren't handed to an app that already runs. `src-tauri/src/testing.rs` describes the variables.
+
 ## End-to-end checks
 
 ```
 pnpm e2e                                # the desktop app, on Windows
+pnpm e2e:team                           # two desktop apps, a server and a browser at work together, on Windows
 pnpm e2e:web                            # the browser client on a real server, on any platform
 pnpm e2e:team-screens                   # the desktop app's team screens on a stand-in for its shell, on any platform
 ```

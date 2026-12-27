@@ -74,7 +74,7 @@ fn save(folder: &Path, id: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub fn app_icon(app: State<'_, App>) -> String {
-    load(&app.folder)
+    load(&app.desk.folder)
 }
 
 /// Shows the icon at once and keeps it for the next start. Not `async`, so it runs on the main
@@ -83,13 +83,13 @@ pub fn app_icon(app: State<'_, App>) -> String {
 pub fn set_app_icon(window: WebviewWindow, app: State<'_, App>, id: String) -> Result<(), String> {
     let png = png_of(&id).ok_or_else(|| format!("There is no app icon “{id}”."))?;
     platform::apply(&window, &id, png)?;
-    save(&app.folder, &id)
+    save(&app.desk.folder, &id)
 }
 
 /// Shows the picked icon in a window that just opened, or moved to a screen of another scale. The
 /// default needs nothing: the window comes with it.
 pub fn restore(window: &WebviewWindow) {
-    let id = load(&window.state::<App>().folder);
+    let id = load(&window.state::<App>().desk.folder);
     if id != DEFAULT
         && let Some(png) = png_of(&id)
         && let Err(message) = platform::apply(window, &id, png)

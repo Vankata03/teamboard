@@ -23,6 +23,13 @@ async function bridge<T>(name: "store_call" | "connector_call" | "team_call", me
   return answer.ok as T;
 }
 
+/** Hears an event of the shell's until the returned function is called. */
+function hear<T>(event: string, tell: (payload: T) => void): () => void {
+  const listening = listen<T>(event, ({ payload }) => tell(payload));
+  listening.catch((error) => console.error(event, error));
+  return () => void listening.then((stop) => stop(), () => undefined);
+}
+
 export class TauriBackend extends BridgeBackend {
   protected call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
     return bridge<T>("store_call", method, args);
@@ -66,6 +73,14 @@ export class TauriMachine implements Machine {
   }
   async showBackups() {
     await command("show_backups", {});
+  }
+  whenClosing(save: () => Promise<boolean>) {
+    const stop = hear("closing", async () => {
+      const saved = await save().catch(() => false);
+      await command("close_window", { saved }).catch(() => undefined);
+    });
+    void command("close_ready", {}).catch(() => undefined);
+    return stop;
   }
 }
 
@@ -144,12 +159,6 @@ export class TauriTeams implements Teams {
   private call<T = void>(method: string, args: Record<string, unknown> = {}): Promise<T> {
     return bridge<T>("team_call", method, args);
   }
-  /** An event of the shell's, until the returned function is called. */
-  private hear<T>(event: string, tell: (payload: T) => void): () => void {
-    const listening = listen<T>(event, ({ payload }) => tell(payload));
-    listening.catch((error) => console.error(event, error));
-    return () => void listening.then((stop) => stop(), () => undefined);
-  }
 
   look(link: string) {
     return this.call<Found>("look", { link });
@@ -206,13 +215,13 @@ export class TauriTeams implements Teams {
     return command<TeamState | null>("team_state", {});
   }
   whenState(tell: (state: TeamState | null) => void) {
-    return this.hear("team_state", tell);
+    return hear("team_state", tell);
   }
   takeLink() {
     return command<string | null>("team_link_take", {});
   }
   whenLink(tell: (link: string) => void) {
-    return this.hear("team_link", tell);
+    return hear("team_link", tell);
   }
 
   me() {

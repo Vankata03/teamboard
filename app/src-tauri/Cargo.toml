@@ -17,6 +17,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 openboard-core = { path = "../../core" }
+# Team servers: the client's side, and the server itself for hosting, without the web app.
+openboard-sync = { path = "../../sync" }
+openboard-server = { path = "../../server", default-features = false }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,15 +27,23 @@ uuid = { version = "1", features = ["v4"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
 tauri-plugin-opener = "2"
+# A second start hands its invite link to the app that runs.
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+# The addresses teammates reach a hosted server at.
+if-addrs = "0.16"
 
 # Putting the `openboard` command on the user's PATH (command.rs).
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
 
 # Drawing the picked app icon at the sizes the system asks for (icon.rs).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 png = "0.18"
+
+[dev-dependencies]
+rusqlite = "0.43"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 png = "0.18"

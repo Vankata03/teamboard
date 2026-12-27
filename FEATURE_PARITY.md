@@ -237,6 +237,9 @@ Headline gaps:
 | CLI available from shipped install | ✅ app binary itself, via `Contents/Helpers/openboard` symlink | ◐ separate `bin\openboard.exe`; GUI ignores its own argv | ✅ same binary: any argument runs the CLI | ✅ separate `openboard` beside the app, in every package `pnpm bundle` builds (in `/usr/bin` from the .deb and .rpm) |
 | MCP server (`openboard mcp`) | ✅ same binary | ✅ `bin\openboard.exe mcp`; Settings buttons copy Windows + WSL commands | ✅ same binary | ✅ same command; Settings › Agents copies the Claude Code line for the open workspace, and one for WSL on Windows |
 | Sync feed `changes` / `apply` / `batch` | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI | ❌ GUI · ✅ CLI |
+| Workspaces on a team server: join, share, leave, work offline | ❌ | ❌ | ❌ | ✅ checked on Windows by `app/tests/team.mjs` |
+| Host a team server in the app | ❌ | ❌ | ❌ | ✅ checked on Windows by `app/tests/team.mjs` |
+| Invite links (`teamboard://`) open the app | ❌ | ❌ | ❌ | ✅ checked on Windows; the packages register the scheme on all three |
 | Install `openboard` on PATH from inside the app | ❌ `mac/build.sh` links `~/.local/bin/openboard` on local builds; DMG installs get none | ✅ Settings toggle edits user PATH | ❌ `install.sh` copies it to `~/.local/bin` (PATH not edited) | ✅ Settings › Agents: edits the user PATH on Windows, links `~/.local/bin/openboard` on macOS and Linux; already on PATH from a Linux package; not from an AppImage |
 
 ## Appendix A — Core capabilities with no (or CLI-only) GUI surface

@@ -222,6 +222,10 @@ interface TeamState {
 
 It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. The shell also emits `team_state` when only the open workspace's entry in `workspace_list` changed (its name, role, read-only projects or user), and the page reads the list again after each event. `me` brings that entry up to date before it answers, and so do `rename` and `rename_workspace`. What changes in the store reaches the screens through `data_version`, as a change by the command does.
 
+Closing the window is the shell's and the page's own business, without a server: once the page has called `close_ready`, the shell sends the event `closing` before the window closes. The page saves what is still being typed and answers with `close_window({ saved })`. With `saved: false` the window stays open, and the next try closes it. The shell waits two seconds for the answer. Before the app ends, it gives the last edits up to 700 ms to reach the server; what doesn't make it goes out at the next start.
+
+The shell writes what the sync reports to `sync.log` beside `workspaces.json`, without tokens or the text of work items.
+
 The store's own claim methods refuse on a bound store, so the shell answers `store_call` of `release_task` there with the server call of "Claims".
 
 ## Core interface

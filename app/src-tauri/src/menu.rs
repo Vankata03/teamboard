@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tauri::menu::{AboutMetadataBuilder, CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Runtime, State, Wry};
 
+use crate::closing;
+
 /// The menu bar as the front end describes it.
 #[derive(Deserialize, Clone, PartialEq)]
 pub struct Spec {
@@ -108,6 +110,19 @@ fn accelerator(accelerator: Option<&str>) -> Option<&str> {
     if cfg!(windows) { None } else { accelerator }
 }
 
+/// Leaves the app as the window's own button does, so that what was just typed is saved. The system's item
+/// would end it at once.
+const QUIT: &str = "app-quit";
+
+fn quit(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
+    let (text, keys) = match std::env::consts::OS {
+        "windows" => ("Exit", None),
+        "macos" => ("Quit OpenBoard", Some("Cmd+Q")),
+        _ => ("Quit", None),
+    };
+    MenuItem::with_id(app, QUIT, text, true, keys)
+}
+
 fn native<R: Runtime>(app: &AppHandle<R>, role: &str) -> tauri::Result<Option<PredefinedMenuItem<R>>> {
     Ok(Some(match role {
         "about" => {
@@ -121,7 +136,6 @@ fn native<R: Runtime>(app: &AppHandle<R>, role: &str) -> tauri::Result<Option<Pr
         "hide" => PredefinedMenuItem::hide(app, None)?,
         "hideOthers" => PredefinedMenuItem::hide_others(app, None)?,
         "showAll" => PredefinedMenuItem::show_all(app, None)?,
-        "quit" => PredefinedMenuItem::quit(app, if cfg!(windows) { Some("Exit") } else { None })?,
         "undo" => PredefinedMenuItem::undo(app, None)?,
         "redo" => PredefinedMenuItem::redo(app, None)?,
         "cut" => PredefinedMenuItem::cut(app, None)?,
@@ -162,6 +176,7 @@ fn build(app: &AppHandle, spec: Spec) -> tauri::Result<(Menu<Wry>, Built)> {
                     into.append(&submenu)?;
                     built.submenus.insert(title.clone(), submenu);
                 }
+                Entry::Native { role } if role == "quit" => into.append(&quit(app)?)?,
                 Entry::Native { role } => {
                     if let Some(item) = native(app, role)? {
                         into.append(&item as &dyn IsMenuItem<Wry>)?;
@@ -235,7 +250,10 @@ pub fn set_menu(app: AppHandle, state: State<'_, MenuState>, spec: Spec) -> Resu
 
 /// Hands a click to the main window, which runs the command with that id (and ignores the system
 /// items' ids). Takes no lock: `set_menu` may hold it while it waits on the main thread.
-pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+pub fn on_event(app: &AppHandle, id: &str) {
+    if id == QUIT {
+        return closing::quit(app);
+    }
     let _ = app.emit_to("main", "menu", id);
 }
 
