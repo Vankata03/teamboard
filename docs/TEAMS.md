@@ -7,6 +7,7 @@ A workspace in the OpenBoard desktop app can be shared. Everybody works in it at
 You need an invite link from somebody who runs the server or manages the workspace.
 
 1. Open the link. If it starts with `teamboard://`, OpenBoard opens with the link filled in. If nothing opens, choose **Join a server…** in OpenBoard and paste the link. It is on the welcome screen, and under **Add workspace…** in the menu at the top of the sidebar.
+   If you are filling in a form in OpenBoard, the link waits until you close it.
 2. Check the server's address and choose **Continue**. OpenBoard sends nothing to the server before that.
 3. Create your account, or sign in if you already have one on this server.
 
@@ -30,6 +31,10 @@ Send invite links over a channel you trust. Besides the invite, the link holds t
 The server works on your local network. Teammates elsewhere need a VPN such as Tailscale that connects the computers. OpenBoard never changes your router.
 
 **Settings › Hosting** turns the server off and on, keeps the computer awake while it runs, and changes the port. The port is 7443 unless you choose another. Changing it cuts off everybody who joined at the old one, until you change it back or they join again. The same happens when your computer gets a new address on the network, so give it a fixed one in your router if you can.
+
+If you removed a workspace of your own server from this computer, the server still has it. Choose **Host a server…** again, then **Sign in to your server…**, with the account you made when you started hosting. If the server is off, the same page turns it on.
+
+The server can be reached at your computer's IPv4 addresses only, not over IPv6.
 
 Everything the server keeps is in the folder `Server`, in OpenBoard's data folder. To back it up, turn the server off and copy that folder.
 
@@ -58,6 +63,6 @@ Agents that claim work items through the `openboard` command need a connection, 
 **Settings › Workspace › Leave server…** stops syncing. You choose what happens to the copy on your computer:
 
 - **Keep a copy on this computer** turns it into a workspace of your own. It no longer syncs.
-- **Remove it from this computer** deletes the copy. The team keeps theirs.
+- **Remove it from this computer** deletes the copy. The team keeps theirs. The copy's backups and connectors on this computer are deleted too, including the backup OpenBoard made before you shared the workspace. The first workspace you had in OpenBoard is an exception: its backups and connectors stay in OpenBoard's data folder, and the connectors are turned off. The dialog says which of the two applies.
 
 You can also give up your membership in the same dialog. You then need a new invite to come back.

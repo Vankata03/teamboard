@@ -66,6 +66,11 @@ impl ProjectStore {
         replica::bind(&self.connection(), &binding)
     }
 
+    /// The same server has another address or certificate now. What was synced and what waits stays as it is.
+    pub fn sync_move(&self, server: &str) -> Result<(), CoreError> {
+        replica::move_to(&self.connection(), server)
+    }
+
     /// Makes this store an ordinary local one again. It keeps everything but claims.
     pub fn sync_unbind(&self) -> Result<(), CoreError> {
         replica::unbind(&self.connection())

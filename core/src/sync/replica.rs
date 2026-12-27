@@ -70,6 +70,14 @@ pub(super) fn bind(conn: &Connection, new: &NewBinding) -> Result<(), CoreError>
     })
 }
 
+/// In one statement, so that a crash leaves the store bound to the one address or the other.
+pub(super) fn move_to(conn: &Connection, server: &str) -> Result<(), CoreError> {
+    match conn.execute("UPDATE sync_binding SET server = ?1", [server])? {
+        0 => Err(CoreError::invalid("This workspace doesn't sync with a team server.")),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn unbind(conn: &Connection) -> Result<(), CoreError> {
     transaction(conn, true, || {
         // Entries are this store's own from now on, and a claim here would hold nothing.

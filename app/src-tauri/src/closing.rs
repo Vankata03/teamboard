@@ -1,7 +1,7 @@
 //! Closing the window without losing what was just typed. A title or notes are saved after a pause, so the
 //! page is asked first: it saves and answers with `close_window`. The window doesn't wait long for a page
 //! that hangs. When the store refuses a text, the first try leaves the window open, with the page saying
-//! so, and the second closes it all the same.
+//! so. The second asks again, so that anything typed since is saved, and closes it whatever the answer.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -28,7 +28,7 @@ impl Closing {
     /// The number of the question to ask, or none to close at once.
     fn ask(&self) -> Option<u64> {
         let mut now = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !now.ready || now.refused {
+        if !now.ready {
             return None;
         }
         // A second click asks nothing new, and the first question's patience goes on.
@@ -43,8 +43,8 @@ impl Closing {
     fn answer(&self, saved: bool) -> bool {
         let mut now = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let asked = std::mem::take(&mut now.waiting);
-        now.refused = !saved;
-        asked && saved
+        let refused = std::mem::replace(&mut now.refused, !saved);
+        asked && (saved || refused)
     }
 
     fn still(&self, asked: u64) -> bool {
@@ -100,10 +100,13 @@ mod tests {
         assert!(closing.still(first));
         assert!(!closing.answer(false));
         assert!(!closing.still(first));
-        assert_eq!(closing.ask(), None);
-        // Saved after all, by itself.
-        closing.answer(true);
+        // Asked again, because more may have been typed since.
         let second = closing.ask().unwrap();
-        assert!(second > first && closing.answer(true));
+        assert!(second > first && closing.answer(false));
+        // One that was saved in between starts anew.
+        closing.ask();
+        closing.answer(true);
+        closing.ask();
+        assert!(!closing.answer(false));
     }
 }

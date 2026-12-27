@@ -1102,9 +1102,7 @@ fn update_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result
     if let Some(notes) = args.text("notes") {
         task.notes = notes;
     }
-    if let Some(more) = args.text("append_notes").filter(|text| !text.trim().is_empty()) {
-        task.notes = if task.notes.trim().is_empty() { more } else { format!("{}\n\n{}", task.notes.trim_end(), more) };
-    }
+    let paragraph = args.text("append_notes").filter(|text| !text.trim().is_empty());
     if let Some(priority) = args.text("priority") {
         task.priority = parse_priority(&priority)?;
     }
@@ -1123,17 +1121,9 @@ fn update_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result
     if let Some(module) = args.text("module") {
         task.module_id = context.module_id(&module)?;
     }
-    let mut labels = task.label_ids.clone();
-    if let Some(names) = args.list("labels") {
-        labels = context.label_ids(&names)?;
-    }
-    for id in args.list("add_labels").map(|names| context.label_ids(&names)).transpose()?.unwrap_or_default() {
-        if !labels.contains(&id) {
-            labels.push(id);
-        }
-    }
-    let removed = args.list("remove_labels").map(|names| context.label_ids(&names)).transpose()?.unwrap_or_default();
-    labels.retain(|id| !removed.contains(id));
+    let label_ids = |key| args.list(key).map(|names| context.label_ids(&names)).transpose();
+    let (labels, added) = (label_ids("labels")?, label_ids("add_labels")?.unwrap_or_default());
+    let removed = label_ids("remove_labels")?.unwrap_or_default();
     let lane =
         args.text("status").filter(|s| !s.is_empty()).map(|status| context.lane(&status).cloned()).transpose()?;
     let session = args.text("agent_session").filter(|s| !s.is_empty()).map(|s| parse_session(&s)).transpose()?;
@@ -1155,16 +1145,19 @@ fn update_task(store: &ProjectStore, args: &Args, claims: &dyn Claims) -> Result
         ));
     }
 
-    if task != saved {
+    if task != saved || paragraph.is_some() {
         // Only what the call names: a sync or another agent may have changed the rest since it was read.
-        task = store.update_task_from(saved.clone(), task)?;
+        task = store.update_task_appending(saved.clone(), task, paragraph.as_deref())?;
     }
-    let mut sorted_old = saved.label_ids.clone();
-    sorted_old.sort();
-    let mut sorted_new = labels.clone();
-    sorted_new.sort();
-    if sorted_old != sorted_new {
-        task = store.set_task_labels(task.id.clone(), labels)?;
+    if let Some(mut labels) = labels {
+        labels.extend(added);
+        labels.retain(|id| !removed.contains(id));
+        let sorted = |ids: &[String]| ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        if sorted(&labels) != sorted(&task.label_ids) {
+            task = store.set_task_labels(task.id.clone(), labels)?;
+        }
+    } else if !added.is_empty() || !removed.is_empty() {
+        task = store.change_task_labels(task.id.clone(), &added, &removed)?;
     }
     if let Some(session) = session {
         task = claims.set_session(task.id.clone(), session, agent, claim)?;
@@ -1903,6 +1896,45 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn additions_by_two_agents_at_the_same_moment_all_stay() {
+        let folder = std::env::temp_dir().join(format!("openboard-agents-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("store.sqlite").to_string_lossy().into_owned();
+        let store = ProjectStore::open(path.clone()).unwrap();
+        store.create_project("Website".into()).unwrap();
+        run(&store, "create_task", json!({ "project": "WEB", "title": "Item" })).unwrap();
+        const EACH: usize = 20;
+        for agent in ["one", "two"] {
+            for index in 0..EACH {
+                run(&store, "create_label", json!({ "project": "WEB", "name": format!("{agent} {index}") })).unwrap();
+            }
+        }
+        std::thread::scope(|scope| {
+            for agent in ["one", "two"] {
+                let path = path.clone();
+                scope.spawn(move || {
+                    let store = ProjectStore::open(path).unwrap();
+                    for index in 0..EACH {
+                        let name = format!("{agent} {index}");
+                        let more = json!({ "id": "WEB-1", "append_notes": format!("({name})"), "add_labels": [name] });
+                        run(&store, "update_task", more).unwrap();
+                    }
+                });
+            }
+        });
+        let item = run(&store, "get_task", json!({ "id": "WEB-1" })).unwrap();
+        let notes = item["notes"].as_str().unwrap();
+        for agent in ["one", "two"] {
+            for index in 0..EACH {
+                assert!(notes.contains(&format!("({agent} {index})")), "{agent} {index} is gone from the notes");
+            }
+        }
+        assert_eq!(item["labels"].as_array().unwrap().len(), 2 * EACH, "{item}");
+        drop(store);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn an_edit_leaves_what_others_change_meanwhile() {
         let folder = std::env::temp_dir().join(format!("openboard-meanwhile-{}", uuid::Uuid::new_v4()));

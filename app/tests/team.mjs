@@ -13,7 +13,7 @@
 //
 // Nothing of the user's is touched: each app has a data folder of its own in the output folder
 // (OPENBOARD_TEST_FOLDER, which also keeps sign-ins in files), its own web view profile, and listens on
-// 127.0.0.1 only. OPENBOARD_E2E_ONLY runs one part, and OPENBOARD_E2E_PORT moves the debugging ports.
+// 127.0.0.1 only. OPENBOARD_E2E_ONLY runs one part. The debugging ports are free ones, or those from OPENBOARD_E2E_PORT on.
 
 import { execFile, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -25,7 +25,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { screens } from "./screens.mjs";
-import { startBrowser, teamServer } from "./team-server.mjs";
+import { debugPort, freePort, startBrowser, teamServer } from "./team-server.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 // OPENBOARD_E2E_BUILD=release measures what a user gets.
@@ -38,7 +38,6 @@ const out = resolve(process.argv[2] ?? join(tmpdir(), "openboard-e2e-team"));
 rmSync(out, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 mkdirSync(out, { recursive: true });
 const only = process.env.OPENBOARD_E2E_ONLY ? new RegExp(process.env.OPENBOARD_E2E_ONLY, "i") : null;
-let debugPort = Number(process.env.OPENBOARD_E2E_PORT) || 9500;
 
 const PASSWORD = "a long password";
 const PROJECT = "OpenBoard App";
@@ -56,13 +55,6 @@ async function until(read, test, what, wait = 10_000) {
   }
   throw new Error(`${what}: ${JSON.stringify(seen)?.slice(0, 300)}`);
 }
-async function freePort() {
-  const probe = createServer();
-  await new Promise((done) => probe.listen(0, "127.0.0.1", done));
-  const { port } = probe.address();
-  await new Promise((done) => probe.close(done));
-  return port;
-}
 
 // MARK: Apps
 
@@ -72,6 +64,7 @@ process.on("exit", () => running.forEach((child) => child.kill()));
 /** One computer: a data folder, and the app on it. */
 class Computer {
   constructor(part, name) {
+    this.endedAt = 0;
     this.name = `${part}-${name}`;
     this.folder = join(out, this.name);
     this.data = join(this.folder, "data");
@@ -95,12 +88,12 @@ class Computer {
 
   /** Starts the app, with an invite link as its argument when there is one. */
   async start(link) {
-    const port = debugPort++;
+    const port = await debugPort();
     const env = { ...this.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` };
     this.child = spawn(exe, link ? [link] : [], { env, stdio: "ignore", windowsHide: true });
     running.add(this.child);
     this.ended = new Promise((done) => this.child.once("exit", done));
-    this.ended.then(() => running.delete(this.child));
+    this.ended.then(() => ((this.endedAt = Date.now()), running.delete(this.child)));
     this.browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null), Boolean, `${this.name}: no debugging port`, 40_000);
     this.page = await until(() => this.browser.contexts()[0]?.pages().find((page) => /^(https?|tauri):/.test(page.url())), Boolean, `${this.name}: no page`);
     const complain = (text) => {
@@ -123,17 +116,29 @@ class Computer {
 
   /** Leaves the app, by its menu or as the window's own button does; answers how long it took to end. */
   async quit(way) {
-    const start = Date.now();
-    // Asks the main window to close, as its button does. `taskkill` without /F said it had, and the window
-    // sometimes never heard: the app has hidden windows too. The menu can be clicked in debug builds.
+    let start = Date.now();
+    // Asks the app's window to close, as its button does, by its title: the app has two more windows that
+    // Windows takes for visible (tao's and the single-instance plugin's). `taskkill` and .NET's main window
+    // take whichever is in front, and those two hear nothing. The menu can be clicked in debug builds.
     if (way === "window" || release) {
-      const close = `(Get-Process -Id ${this.child.pid}).CloseMainWindow()`;
-      const { stdout } = await promisify(execFile)("powershell", ["-NoProfile", "-Command", close], { encoding: "utf8", windowsHide: true });
-      expect(stdout.trim() === "True", "the window can't be asked to close");
+      const close = `
+        Add-Type -Namespace E2E -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int process); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);'
+        $window = [IntPtr]::Zero
+        do {
+          $window = [E2E.Native]::FindWindowEx([IntPtr]::Zero, $window, [NullString]::Value, 'OpenBoard')
+          $owner = 0
+          [void][E2E.Native]::GetWindowThreadProcessId($window, [ref]$owner)
+        } while ($window -ne [IntPtr]::Zero -and $owner -ne ${this.child.pid})
+        [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $window -ne [IntPtr]::Zero -and [E2E.Native]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)`;
+      const { stdout } = await promisify(execFile)("powershell", ["-NoProfile", "-NonInteractive", "-Command", close], { encoding: "utf8", windowsHide: true });
+      const [at, asked] = stdout.trim().split(/\s+/);
+      expect(asked === "True", "the window can't be asked to close");
+      start = Number(at);
     }
     else await this.page.evaluate(() => void window.__TAURI_INTERNALS__.invoke("menu_click", { id: "app-quit" })).catch(() => undefined);
     expect((await Promise.race([this.ended.then(() => "ended"), sleep(10_000, "it still runs")])) === "ended", "the app doesn't end");
-    return Date.now() - start;
+    return this.endedAt - start;
   }
 
   async stop() {

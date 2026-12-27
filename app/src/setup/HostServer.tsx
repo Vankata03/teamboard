@@ -55,25 +55,38 @@ export function HostServer({ share, onBack }: { share?: boolean; onBack(): void 
   if (!host) return <div className="window" />;
   if (!host.made) return <NewServer share={share} onBack={onBack} />;
   if (share && host.running) return <ServerSteps purpose="share" known={{ server: host.server, cert: host.cert, setup_needed: false, invite: null }} onBack={onBack} />;
-  return <Hosting running={host.running} onBack={onBack} />;
+  return <Hosting host={host} onHost={setHost} onBack={onBack} />;
 }
 
-/** This app has a server already: more workspaces come to it by sharing. */
-function Hosting({ running, onBack }: { running: boolean; onBack(): void }) {
+/** This app has a server already: more workspaces come to it by sharing, and signing in opens one that is there. */
+function Hosting({ host, onHost, onBack }: { host: HostStatus; onHost(host: HostStatus): void; onBack(): void }) {
   const { workspaces, present } = useModel();
+  const [signIn, setSignIn] = useState(false);
+  const { busy, error, submit } = useSubmit(async () => {
+    const now = await desktop!.teams.hostSet({ running: true });
+    if (!now.running) throw new Error(now.error ?? "The server didn't start.");
+    onHost(now);
+  });
+  if (host.running && signIn) return <ServerSteps purpose="join" known={{ server: host.server, cert: host.cert, setup_needed: false, invite: null }} onBack={() => setSignIn(false)} />;
   return (
     <EntranceBox
-      title={running ? "This app hosts a server already" : "Your server is off"}
-      lead={running ? "To put another workspace on it, create one just for you, then share it from Settings › Workspace." : "Turn it on in Settings › Hosting, then try again."}
+      title={host.running ? "This app hosts a server already" : "Your server is off"}
+      lead={host.running ? "Sign in to open a workspace that is on it. To put another one there, create one just for you, then share it from Settings › Workspace." : "Turn it on to open its workspaces or to share one there."}
     >
+      <form className="setup-choice" onSubmit={host.running ? (event) => (event.preventDefault(), setSignIn(true)) : submit}>
+        {error}
+        <button className="button prominent" autoFocus disabled={busy}>
+          {host.running ? "Sign in to your server…" : busy ? "Starting the server…" : "Turn it on"}
+        </button>
+      </form>
       <div className="entrance-buttons">
         {/* Settings opens over a workspace. */}
         {workspaces?.current && (
-          <button className="button prominent" autoFocus onClick={() => present({ kind: "settings", pane: "hosting" })}>
+          <button className="button" onClick={() => present({ kind: "settings", pane: "hosting" })}>
             Hosting settings
           </button>
         )}
-        <button className="button" autoFocus={!workspaces?.current} onClick={onBack}>
+        <button className="button" onClick={onBack}>
           Back
         </button>
       </div>

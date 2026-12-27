@@ -12,8 +12,8 @@ struct Candidate {
     outward: bool,
 }
 
-/// `https://<address>:<port>` for each address, for a server that listens on all of them. Empty without a
-/// network.
+/// `https://<address>:<port>` for each IPv4 address, for a server that listens on all of them. Empty without a
+/// network, and on one that has only IPv6, where the server can't be reached.
 pub fn reachable(port: u16) -> Vec<String> {
     let outward = outward();
     let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
@@ -24,14 +24,7 @@ pub fn reachable(port: u16) -> Vec<String> {
         outward: outward == Some(each.ip()),
         name: each.name,
     });
-    order(candidates.collect()).into_iter().map(|ip| url(ip, port)).collect()
-}
-
-pub fn url(ip: IpAddr, port: u16) -> String {
-    match ip {
-        IpAddr::V4(ip) => format!("https://{ip}:{port}"),
-        IpAddr::V6(ip) => format!("https://[{ip}]:{port}"),
-    }
+    order(candidates.collect()).into_iter().map(|ip| format!("https://{ip}:{port}")).collect()
 }
 
 /// The address the system would send from. Nothing is sent: connecting a UDP socket only picks a route, and
@@ -42,15 +35,11 @@ fn outward() -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
-/// Private IPv4 addresses of real adapters first, then the rest; IPv6 only when there is nothing else.
+/// Private addresses of real adapters first, then the rest. The server listens on IPv4 only.
 fn order(mut candidates: Vec<Candidate>) -> Vec<IpAddr> {
-    candidates.retain(|each| match each.ip {
-        IpAddr::V4(ip) => !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified(),
-        IpAddr::V6(ip) => !ip.is_loopback() && !ip.is_unicast_link_local() && !ip.is_unspecified(),
-    });
-    if candidates.iter().any(|each| each.ip.is_ipv4()) {
-        candidates.retain(|each| each.ip.is_ipv4());
-    }
+    candidates.retain(
+        |each| matches!(each.ip, IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified()),
+    );
     let private = |ip: IpAddr| matches!(ip, IpAddr::V4(ip) if ip.is_private());
     // Stable, so adapters stay in the system's order otherwise.
     candidates.sort_by_key(|each| (is_virtual(each), !private(each.ip), !each.outward));
@@ -121,10 +110,8 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_is_only_for_networks_without_ipv4() {
+    fn an_address_the_server_does_not_listen_on_is_not_named() {
         assert_eq!(ordered(&[("eth0", "2001:db8::7", false), ("eth0", "10.0.0.7", true)]), ["10.0.0.7"]);
-        assert_eq!(ordered(&[("eth0", "2001:db8::7", false)]), ["2001:db8::7"]);
-        assert_eq!(url("2001:db8::7".parse().unwrap(), 7443), "https://[2001:db8::7]:7443");
-        assert!(ordered(&[("lo", "127.0.0.1", false)]).is_empty());
+        assert!(ordered(&[("eth0", "2001:db8::7", false), ("lo", "127.0.0.1", false)]).is_empty());
     }
 }

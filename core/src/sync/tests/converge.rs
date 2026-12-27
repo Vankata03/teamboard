@@ -132,12 +132,18 @@ fn edit(store: &ProjectStore, random: &mut Random, files: &mut Vec<String>) -> &
                 let _ = store.update_task(task);
                 // Typed back.
                 done!("undo a task edit", store.update_task(saved))
+            } else if random.chance(20) {
+                done!("append to notes", store.update_task_appending(saved, task, Some(&random.word())))
             } else {
                 done!("edit task", store.update_task(task))
             }
         }
         55..=58 => {
-            let ids = labels.iter().filter(|_| random.chance(50)).map(|label| label.id.clone()).collect();
+            let ids: Vec<String> = labels.iter().filter(|_| random.chance(50)).map(|label| label.id.clone()).collect();
+            if random.chance(40) {
+                let (add, remove) = ids.split_at(ids.len().div_ceil(2));
+                return done!("change labels", store.change_task_labels(some!(&tasks).id, add, remove));
+            }
             done!("label task", store.set_task_labels(some!(&tasks).id, ids))
         }
         59..=68 => done!("move task", store.move_task(some!(&tasks).id, some!(&lanes).id, place)),

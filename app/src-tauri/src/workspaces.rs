@@ -43,6 +43,9 @@ pub struct Workspace {
     pub kind: Kind,
     /// The store file. Machine-local: never synced or exported.
     pub path: PathBuf,
+    /// The user had it removed, and its files are going. It is a workspace no more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removing: bool,
     /// None for a local one, and for one on a server that hasn't said anything yet.
     #[serde(flatten)]
     pub team: Option<Team>,
@@ -100,10 +103,7 @@ impl Registry {
     pub fn save(&self, folder: &Path) -> Result<(), String> {
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
-        // Written whole to a temporary file and renamed, so a crash never leaves half a registry.
-        let temporary = folder.join("workspaces.json.tmp");
-        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        std::fs::rename(&temporary, Self::file(folder)).map_err(|error| error.to_string())
+        write_whole(&Self::file(folder), &text).map_err(|error| error.to_string())
     }
 
     pub fn get(&self, id: &str) -> Option<&Workspace> {
@@ -135,8 +135,19 @@ impl Registry {
     /// A blank name becomes "Workspace".
     fn push(&mut self, id: String, name: &str, path: PathBuf) {
         let name = if name.trim().is_empty() { "Workspace" } else { name.trim() };
-        self.workspaces.push(Workspace { id, name: name.into(), kind: Kind::Local, path, team: None });
+        self.workspaces.push(Workspace { id, name: name.into(), kind: Kind::Local, path, removing: false, team: None });
     }
+}
+
+/// Writes a file whole or not at all, also when the computer loses power: to a temporary one beside it, which
+/// is on the disk before it takes the name.
+pub fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let temporary = file.with_extension("json.tmp");
+    let mut part = std::fs::File::create(&temporary)?;
+    std::io::Write::write_all(&mut part, text.as_bytes())?;
+    part.sync_all()?;
+    drop(part);
+    std::fs::rename(temporary, file)
 }
 
 /// The store file of a workspace that has a folder of its own.
