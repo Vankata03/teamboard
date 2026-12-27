@@ -49,9 +49,11 @@ impl Clock {
     }
 
     /// The clock this device moves to on taking `incoming` from another device at `now`: past both
-    /// `last` and `incoming`. An incoming clock more than [`MAX_AHEAD_MS`] ahead of `now` is refused.
+    /// `last` and `incoming`. An incoming clock more than [`MAX_AHEAD_MS`] ahead of `now` is refused, unless
+    /// `last` is there already (this device's own time went back) and has nothing to lose by it.
     pub fn receive(last: Option<&Clock>, incoming: &Clock, now: i64, device: &str) -> Result<Self, CoreError> {
-        if incoming.wall - now > MAX_AHEAD_MS {
+        let follows = last.is_none_or(|last| (last.wall, last.counter) < (incoming.wall, incoming.counter));
+        if follows && incoming.wall - now > MAX_AHEAD_MS {
             return Err(CoreError::invalid(format!(
                 "A change from device {} is dated more than a day ahead of this device's clock.",
                 incoming.device

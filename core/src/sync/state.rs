@@ -119,7 +119,8 @@ pub(super) fn links_of(
     let mut statement = conn.prepare_cached(
         "SELECT l.id, a.project_id, b.project_id FROM item_link l
            JOIN task a ON a.id = l.source_item LEFT JOIN task b ON b.id = l.target_item
-          WHERE a.project_id = ?1 OR b.project_id = ?1",
+          WHERE l.id IN (SELECT x.id FROM task t JOIN item_link x ON x.source_item = t.id WHERE t.project_id = ?1
+                         UNION SELECT x.id FROM task t JOIN item_link x ON x.target_item = t.id WHERE t.project_id = ?1)",
     )?;
     let ends: Vec<(String, String, Option<String>)> = statement
         .query_map([project_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?

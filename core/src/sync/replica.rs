@@ -6,7 +6,7 @@
 //! same, or it names the project in `missing` and everything comes back.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
@@ -107,10 +107,44 @@ pub(super) fn new_device(conn: &Connection) -> Result<(), CoreError> {
 
 // MARK: Sending
 
+/// A line that waits to be sent, without its values: those can be large, and few of them are needed.
+struct Unsent {
+    seq: i64,
+    clock: String,
+    entity: String,
+    entity_id: String,
+    project_id: String,
+    op: String,
+    field: String,
+}
+
 /// This store's own lines after `after`.
-fn unsent(conn: &Connection, after: i64) -> Result<Vec<(i64, Line)>, CoreError> {
-    let device = db::device_id(conn)?;
-    crate::discard::lines(conn, "seq > ?1 AND origin = '' AND device = ?2 ORDER BY seq", params![after, device])
+fn unsent(conn: &Connection, after: i64) -> Result<Vec<Unsent>, CoreError> {
+    let mut statement = conn.prepare_cached(
+        "SELECT seq, clock, entity, entity_id, project_id, op, field FROM change_feed
+          WHERE seq > ?1 AND origin = '' AND device = (SELECT id FROM device) ORDER BY seq",
+    )?;
+    let rows = statement.query_map([after], |row| {
+        Ok(Unsent {
+            seq: row.get(0)?,
+            clock: row.get(1)?,
+            entity: row.get(2)?,
+            entity_id: row.get(3)?,
+            project_id: row.get(4)?,
+            op: row.get(5)?,
+            field: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The same lines with their values.
+fn whole<'a>(conn: &Connection, lines: impl IntoIterator<Item = &'a Unsent>) -> Result<Vec<Line>, CoreError> {
+    let mut found = Vec::new();
+    for line in lines {
+        found.extend(crate::discard::lines(conn, "seq = ?1", [line.seq])?.into_iter().map(|(_, line)| line));
+    }
+    Ok(found)
 }
 
 pub(super) fn pending(conn: &Connection) -> Result<u32, CoreError> {
@@ -143,6 +177,22 @@ pub(super) fn request(conn: &Connection, limit: usize) -> Result<Outgoing, CoreE
             lines.push(line);
             last = *seq;
         }
+        // A commit and its time go together: the server doesn't keep one without the other.
+        let sent = lines.len();
+        if let Some([(before, a), (after, b)]) = next.get(sent.saturating_sub(1)..sent + 1)
+            && a.entity == "task"
+            && a.entity_id == b.entity_id
+            && [a, b].iter().all(|line| line.op == "set" && ["commit_id", "commit_date"].contains(&line.field.as_str()))
+            && a.field != b.field
+        {
+            if sent == 1 {
+                lines.push(as_json(b));
+                last = *after;
+            } else {
+                lines.pop();
+                last = before - 1;
+            }
+        }
         Ok(Outgoing {
             more: lines.len() < next.len(),
             pushed: binding.pushed,
@@ -163,10 +213,24 @@ fn as_json(line: &Line) -> Value {
 // MARK: Taking
 
 pub(super) fn take(conn: &Connection, asked: &Outgoing, answer: &SyncAnswer) -> Result<Taken, CoreError> {
+    let taken = take_in(conn, asked, answer)?;
+    if !taken.forgotten.is_empty() {
+        // `forget` has overwritten what it deleted. Older copies of the same text can be left in the unused
+        // parts of other pages, and all of it is in the log beside the file: write both anew. When
+        // somebody else is using the file that fails, and a later time will do.
+        let _ = conn.execute_batch("VACUUM");
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    Ok(taken)
+}
+
+fn take_in(conn: &Connection, asked: &Outgoing, answer: &SyncAnswer) -> Result<Taken, CoreError> {
     transaction(conn, true, || {
         let binding = bound(conn)?;
+        // Projects can come and go with the user's access, which moves neither of the other two.
         if binding.cursor != asked.request.cursor
             || binding.pushed != asked.pushed
+            || binding.have != asked.request.have
             || db::device_id(conn)? != asked.request.device
         {
             return Ok(Taken { dropped: true, ..Taken::default() });
@@ -191,8 +255,8 @@ pub(super) fn take(conn: &Connection, asked: &Outgoing, answer: &SyncAnswer) -> 
         // A project made here that the server hasn't heard of yet stays.
         let made_here: BTreeSet<&str> = unsent
             .iter()
-            .filter(|(_, line)| line.entity == "project" && line.op == "create")
-            .map(|(_, line)| line.entity_id.as_str())
+            .filter(|line| line.entity == "project" && line.op == "create")
+            .map(|line| line.entity_id.as_str())
             .collect();
         let forgotten: Vec<String> = state::order(conn, "project", "", "projects")?
             .into_iter()
@@ -200,9 +264,9 @@ pub(super) fn take(conn: &Connection, asked: &Outgoing, answer: &SyncAnswer) -> 
             .collect();
         for project in &forgotten {
             let (lost, kept): (Vec<_>, Vec<_>) =
-                unsent.into_iter().partition(|(_, line)| line.project_id == *project || line.entity_id == *project);
+                unsent.into_iter().partition(|line| line.project_id == *project || line.entity_id == *project);
             unsent = kept;
-            let lost: Vec<(Line, &str)> = lost.into_iter().map(|(_, line)| (line, NO_ACCESS)).collect();
+            let lost: Vec<(Line, &str)> = whole(conn, &lost)?.into_iter().map(|line| (line, NO_ACCESS)).collect();
             taken.refused += refuse(conn, &lost)?;
             let gone = answer.changes.gone.iter().find(|gone| gone.entity == "project" && gone.id == *project);
             let (actor, at) = gone.map_or(("", db::now_millis()), |gone| (gone.actor.as_str(), gone.at));
@@ -258,8 +322,8 @@ pub(super) fn take_project(conn: &Connection, state: &ProjectState) -> Result<Ta
         // What the state doesn't have is gone, but for what was made here and not sent yet.
         let mut stays: BTreeSet<(&str, &str)> = unsent
             .iter()
-            .filter(|(_, line)| line.op == "create")
-            .map(|(_, line)| (line.entity.as_str(), line.entity_id.as_str()))
+            .filter(|line| line.op == "create")
+            .map(|line| (line.entity.as_str(), line.entity_id.as_str()))
             .collect();
         for (entity, rows) in &state.changes.rows {
             stays.extend(rows.iter().map(|row| (entity.as_str(), text(&row.row, "id"))));
@@ -426,16 +490,33 @@ pub(super) fn clear_refused(conn: &Connection, ids: &[i64]) -> Result<(), CoreEr
 // MARK: Forgetting a project
 
 /// Removes every trace of a project: its rows, History, feed rows and clocks, and what other projects'
-/// History says about its items. One feed row says that it's gone.
+/// History says about its items. One feed row says that it's gone. What is deleted is overwritten too, or
+/// its text would stay in the file.
 fn forget(conn: &Connection, project: &str, stamp: &Stamp) -> Result<(), CoreError> {
+    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+    let forgotten = forget_all(conn, project, stamp);
+    conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(()))?;
+    forgotten
+}
+
+fn forget_all(conn: &Connection, project: &str, stamp: &Stamp) -> Result<(), CoreError> {
     let mut items: BTreeSet<(String, String)> =
         state::ids_of(conn, project)?.into_iter().map(|(entity, id)| (entity.to_string(), id)).collect();
     let mut statement = conn.prepare("SELECT DISTINCT entity, entity_id FROM change_feed WHERE project_id = ?1")?;
     for row in statement.query_map([project], |row| Ok((row.get(0)?, row.get(1)?)))? {
         items.insert(row?);
     }
+    // Links of other projects' items to one of these are rows of those projects.
+    let mut statement =
+        conn.prepare("SELECT entity_id FROM entity_change WHERE entity = 'link' AND target_project = ?1")?;
+    for row in statement.query_map([project], |row| row.get(0))? {
+        items.insert(("link".into(), row?));
+    }
     for (entity, id) in &items {
         conn.prepare_cached("DELETE FROM field_clock WHERE entity = ?1 AND entity_id = ?2")?.execute([entity, id])?;
+    }
+    for (_, link) in items.iter().filter(|(entity, _)| entity == "link") {
+        conn.prepare_cached("DELETE FROM change_feed WHERE entity = 'link' AND entity_id = ?1")?.execute([link])?;
     }
     conn.execute("DELETE FROM task_change WHERE target_project = ?1", [project])?;
     conn.execute("DELETE FROM entity_change WHERE project_id = ?1 OR target_project = ?1", [project])?;
@@ -483,10 +564,13 @@ type Key = (String, String);
 
 /// Writes the server's rows, orders and History, puts the unsent lines back on top, and records what
 /// is different afterwards in the feed.
+///
+/// What the server didn't change is here as it was, with the unsent lines on it, and stays out of this:
+/// a take costs what the answer has, however much waits to be sent.
 fn write(
     conn: &Connection,
     changes: &Changes,
-    unsent: &[(i64, Line)],
+    unsent: &[Unsent],
     have: &BTreeSet<String>,
     origin: &str,
 ) -> Result<(), CoreError> {
@@ -509,31 +593,60 @@ fn write(
     }
     let mut containers: BTreeSet<(String, String, String)> =
         changes.orders.iter().map(|order| (order.entity.clone(), order.id.clone(), order.field.clone())).collect();
-    for (_, line) in unsent {
-        if line.op == "order" {
-            containers.insert((line.entity.clone(), line.entity_id.clone(), line.field.clone()));
-        } else {
-            items.insert((line.entity.clone(), line.entity_id.clone()));
-        }
+    let mut projects: BTreeSet<String> = changes.gone.iter().map(|gone| gone.project_id.clone()).collect();
+    for (entity, rows) in &changes.rows {
+        let field = if entity == "project" { "id" } else { "project_id" };
+        projects.extend(rows.iter().map(|row| text(&row.row, field).to_string()));
     }
-    // Tasks left in a lane that goes move out of it; they are here because of unsent edits.
-    for gone in changes.gone.iter().filter(|gone| gone.entity == "lane") {
-        items.extend(db::task_ids_in_lane(conn, &gone.id)?.into_iter().map(|task| ("task".to_string(), task)));
+    for (entity, id, _) in &containers {
+        projects.extend(state::projects_of(conn, entity, id)?);
     }
-    let snapshot = || -> Result<BTreeMap<Key, Row>, CoreError> {
-        let mut rows = BTreeMap::new();
-        for (entity, id) in &items {
-            if let Some(fields) = state::row(conn, entity, id)? {
-                let project_id = state::projects_of(conn, entity, id)?.into_iter().next().unwrap_or_default();
-                rows.insert((entity.clone(), id.clone()), Row { fields, project_id });
+    for (entity, id) in items.iter().filter(|(entity, _)| entity == "link" || entity == "outside") {
+        projects.extend(state::projects_of(conn, entity, id)?);
+    }
+    let any_project = items.iter().any(|(entity, _)| entity == "project");
+    // Of a project that changed, everything small that waits goes on top again: a pin of the server takes
+    // the place of one made here, and a lane or an order says something about its tasks. An outside link
+    // can push out one of any project, and a project take the key of another.
+    for line in unsent {
+        let near = projects.contains(&line.project_id);
+        let key = (line.entity.clone(), line.entity_id.clone());
+        match (line.op.as_str(), line.entity.as_str()) {
+            ("order", _) if near || (any_project && line.field == "projects") => {
+                containers.insert((key.0, key.1, line.field.clone()));
             }
+            ("order", _) | (_, "task") => {}
+            (_, "link" | "outside") => {
+                items.insert(key);
+            }
+            (_, entity) if near || (any_project && entity == "project") => {
+                items.insert(key);
+            }
+            _ => {}
         }
-        Ok(rows)
-    };
+    }
+    // Tasks left in a lane that goes move out of it, and those in a lane with a new status follow it.
+    let mut new_status = Vec::new();
+    for row in changes.rows.get("lane").into_iter().flatten() {
+        let lane = text(&row.row, "id");
+        let here = state::row(conn, "lane", lane)?;
+        if here.is_some_and(|here| text(&here, "status") != text(&row.row, "status")) {
+            new_status.push(lane);
+        }
+    }
+    let gone = changes.gone.iter().filter(|gone| gone.entity == "lane").map(|gone| gone.id.as_str());
+    for lane in gone.chain(new_status.iter().copied()) {
+        items.extend(db::task_ids_in_lane(conn, lane)?.into_iter().map(|task| ("task".to_string(), task)));
+    }
+
+    let mut before = BTreeMap::new();
+    for key in &items {
+        before.extend(snapshot(conn, key)?.map(|row| (key.clone(), row)));
+    }
     let orders = || -> Result<Vec<Vec<String>>, CoreError> {
         containers.iter().map(|(entity, id, field)| state::order(conn, entity, id, field)).collect()
     };
-    let (before, orders_before) = (snapshot()?, orders()?);
+    let orders_before = orders()?;
     let last_entry: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM task_change", [], |row| row.get(0))?;
 
     // Deleted first, so that a new pin or link can take the place of an old one.
@@ -553,7 +666,29 @@ fn write(
         for order in &changes.orders {
             write_order(conn, order)?;
         }
-        put_back(conn, unsent)?;
+        put_back(conn, &whole(conn, on_top(unsent, &items, &containers))?)?;
+        // A lane's status can be the server's while a task in it came from here, or the other way round.
+        for (_, id) in items.iter().filter(|(entity, _)| entity == "task") {
+            let Some(task) = state::missing_is_none(db::task(conn, id))? else { continue };
+            let status = db::lane(conn, &task.lane_id)?.status;
+            if task.status != status {
+                db::write_task(conn, &task.with_status(status))?;
+            }
+        }
+        for task in taken_numbers(conn, changes, unsent)? {
+            let key = ("task".to_string(), task);
+            if !items.contains(&key) {
+                before.extend(snapshot(conn, &key)?.map(|row| (key.clone(), row)));
+            }
+            let task = db::task(conn, &key.1)?;
+            db::sync_next_number(conn, &task.project_id)?;
+            let number = db::take_task_number(conn, &task.project_id)?;
+            db::write_task(conn, &TaskItem { number, ..task })?;
+            items.insert(key);
+        }
+        for (_, id) in items.iter().filter(|(entity, _)| entity == "cycle") {
+            fit_dates(conn, id, unsent)?;
+        }
     }
     // Moving a claimed task to Done ended its claim just now; the server says so itself.
     conn.execute("DELETE FROM task_change WHERE seq > ?1", [last_entry])?;
@@ -564,7 +699,11 @@ fn write(
         db::sync_next_number(conn, project)?;
     }
 
-    let (after, orders_after) = (snapshot()?, orders()?);
+    let mut after = BTreeMap::new();
+    for key in &items {
+        after.extend(snapshot(conn, key)?.map(|row| (key.clone(), row)));
+    }
+    let orders_after = orders()?;
     record(conn, &items, &before, &after, &stamps, origin)?;
     let stamp = Stamp { origin, actor: "", at: db::now_millis() };
     for (((entity, id, field), before), after) in containers.iter().zip(&orders_before).zip(&orders_after) {
@@ -580,6 +719,12 @@ fn write(
 struct Row {
     fields: Map<String, Value>,
     project_id: String,
+}
+
+fn snapshot(conn: &Connection, (entity, id): &Key) -> Result<Option<Row>, CoreError> {
+    let Some(fields) = state::row(conn, entity, id)? else { return Ok(None) };
+    let project_id = state::projects_of(conn, entity, id)?.into_iter().next().unwrap_or_default();
+    Ok(Some(Row { fields, project_id }))
 }
 
 /// The net difference, so that connectors here see it. New rows after what they name, deletes last.
@@ -760,10 +905,75 @@ fn write_order(conn: &Connection, order: &Order) -> Result<(), CoreError> {
 
 // MARK: Unsent edits on top
 
+/// The unsent lines about `items` and `containers` that still count: of the lines that set one field, or
+/// one order, the last.
+fn on_top<'a>(
+    unsent: &'a [Unsent],
+    items: &BTreeSet<Key>,
+    containers: &BTreeSet<(String, String, String)>,
+) -> Vec<&'a Unsent> {
+    let (mut later, mut deleted) = (HashSet::new(), HashSet::new());
+    let mut lines = Vec::new();
+    for line in unsent.iter().rev() {
+        let item = (line.entity.clone(), line.entity_id.clone());
+        let counts = if line.op == "order" {
+            containers.contains(&(item.0.clone(), item.1.clone(), line.field.clone()))
+        } else {
+            items.contains(&item)
+        };
+        if !counts {
+            continue;
+        }
+        let kept = match line.op.as_str() {
+            "create" => true,
+            "delete" => {
+                deleted.insert(item);
+                true
+            }
+            op => !deleted.contains(&item) && later.insert((item, op == "order", feed::clock_key(op, &line.field))),
+        };
+        if kept {
+            lines.push(line);
+        }
+    }
+    lines.reverse();
+    lines
+}
+
+/// Work items made or numbered here (by a file) and not sent yet, whose number the server has given to another one meanwhile, in
+/// the order they were made.
+fn taken_numbers(conn: &Connection, changes: &Changes, unsent: &[Unsent]) -> Result<Vec<String>, CoreError> {
+    let made: Vec<&str> = unsent
+        .iter()
+        .filter(|line| line.entity == "task" && (line.op == "create" || line.field == "number"))
+        .map(|line| line.entity_id.as_str())
+        .collect();
+    if made.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut others = HashSet::new();
+    let mut statement =
+        conn.prepare_cached("SELECT id FROM task WHERE project_id = ?1 AND number = ?2 AND id != ?3")?;
+    for row in changes.rows.get("task").into_iter().flatten() {
+        let number = row.row.get("number").and_then(Value::as_i64).unwrap_or_default();
+        let same = params![text(&row.row, "project_id"), number, text(&row.row, "id")];
+        for id in statement.query_map(same, |row| row.get::<_, String>(0))? {
+            others.insert(id?);
+        }
+    }
+    let mut taken = Vec::new();
+    for id in made {
+        if others.remove(id) {
+            taken.push(id.to_string());
+        }
+    }
+    Ok(taken)
+}
+
 /// Makes the unsent changes again, in their order. One that doesn't fit any more is left out; the
 /// server decides about it when it gets there.
-fn put_back(conn: &Connection, unsent: &[(i64, Line)]) -> Result<(), CoreError> {
-    for (_, line) in unsent {
+fn put_back(conn: &Connection, lines: &[Line]) -> Result<(), CoreError> {
+    for line in lines {
         conn.execute_batch("SAVEPOINT put_back")?;
         match put_back_line(conn, line) {
             Ok(()) => conn.execute_batch("RELEASE put_back")?,
@@ -783,7 +993,8 @@ fn put_back_line(conn: &Connection, line: &Line) -> Result<(), CoreError> {
     }
     let here = apply::exists(conn, entity, &line.entity_id)?;
     match line.op.as_str() {
-        "create" if here => still_unique(conn, line),
+        "create" if here && entity == "project" => still_unique(conn, &line.entity_id),
+        "create" if here => Ok(()),
         "create" => {
             let mut line = line.clone();
             if entity == "task"
@@ -824,46 +1035,49 @@ fn put_back_line(conn: &Connection, line: &Line) -> Result<(), CoreError> {
     }
 }
 
-/// A new item that is still here as it was made, but whose number or key the server has given to
-/// another one meanwhile.
-fn still_unique(conn: &Connection, line: &Line) -> Result<(), CoreError> {
-    if line.entity == "project" {
-        let project = db::project(conn, &line.entity_id)?;
-        let key = db::unique_key(conn, &project.key, &project.id)?;
-        return if key == project.key { Ok(()) } else { db::write_project(conn, &Project { key, ..project }) };
+/// One date that waits to be sent and the server's other one can be the wrong way round. The one set here
+/// shows, and the other on the same day; the server decides which of the two edits is the later one.
+fn fit_dates(conn: &Connection, id: &str, unsent: &[Unsent]) -> Result<(), CoreError> {
+    let Some(cycle) = state::missing_is_none(db::cycle(conn, id))? else { return Ok(()) };
+    if cycle.start_date <= cycle.end_date {
+        return Ok(());
     }
-    if line.entity == "task" {
-        let task = db::task(conn, &line.entity_id)?;
-        if number_is_taken(conn, &task.project_id, task.number, &task.id)? {
-            db::sync_next_number(conn, &task.project_id)?;
-            let number = db::take_task_number(conn, &task.project_id)?;
-            db::write_task(conn, &TaskItem { number, ..task })?;
-        }
-    }
-    Ok(())
+    let start_is_ours =
+        unsent.iter().any(|line| line.entity == "cycle" && line.entity_id == id && line.field == "start_date");
+    let day = if start_is_ours { cycle.start_date.clone() } else { cycle.end_date.clone() };
+    db::write_cycle(conn, &Cycle { start_date: day.clone(), end_date: day, ..cycle })
+}
+
+/// A new project that is still here as it was made, but whose key the server has given to another one
+/// meanwhile, gets a new key.
+fn still_unique(conn: &Connection, id: &str) -> Result<(), CoreError> {
+    let project = db::project(conn, id)?;
+    let key = db::unique_key(conn, &project.key, id)?;
+    if key == project.key { Ok(()) } else { db::write_project(conn, &Project { key, ..project }) }
 }
 
 // MARK: History and claims
 
 /// Deletes entries made here for changes that the server has by now, in the projects that are here
 /// whole: its own entries for them take their place. An entry is newer than the lines it is about.
-fn drop_own_history(conn: &Connection, have: &BTreeSet<String>, unsent: &[(i64, Line)]) -> Result<(), CoreError> {
-    let next = unsent.first().map(|(_, line)| line.clock.as_str());
-    let sent = |clock: &str| next.is_none_or(|next| clock < next);
+fn drop_own_history(conn: &Connection, have: &BTreeSet<String>, unsent: &[Unsent]) -> Result<(), CoreError> {
+    // Found by an index that has all of this: an entry can hold two versions of long notes.
     for (table, sql) in [
         (
             "task_change",
-            "SELECT c.seq, c.clock, t.project_id FROM task_change c JOIN task t ON t.id = c.task_id WHERE c.number = 0",
+            "SELECT c.seq, t.project_id FROM task_change c JOIN task t ON t.id = c.task_id
+              WHERE c.number = 0 AND (?1 IS NULL OR c.clock < ?1)",
         ),
-        ("entity_change", "SELECT seq, clock, project_id FROM entity_change WHERE number = 0"),
+        ("entity_change", "SELECT seq, project_id FROM entity_change WHERE number = 0 AND (?1 IS NULL OR clock < ?1)"),
     ] {
-        let own: Vec<(i64, String, String)> = conn
+        let next = unsent.first().map(|line| line.clock.as_str());
+        let own: Vec<(i64, String)> = conn
             .prepare_cached(sql)?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([next], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut delete = conn.prepare_cached(&format!("DELETE FROM {table} WHERE seq = ?1"))?;
-        for (seq, clock, project) in own {
-            if sent(&clock) && (project.is_empty() || have.contains(&project)) {
+        for (seq, project) in own {
+            if project.is_empty() || have.contains(&project) {
                 delete.execute([seq])?;
             }
         }

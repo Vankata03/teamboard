@@ -24,15 +24,20 @@ struct Place {
     /// Admins see History entries that nobody else can be shown, so a new role loads everything again.
     admin: bool,
     feed: i64,
+    /// The clock and time of that feed row (`ROW_MARK`).
     clock: String,
     tasks: i64,
     items: i64,
 }
 
+/// Tells a feed row from another one with its number, after a backup replaced the store. The time too:
+/// while the edit clock is ahead of it, a restored store counts its clock up just as it did before.
+const ROW_MARK: &str = "clock || '.' || at";
+
 impl Place {
     fn now(conn: &Connection, core: u32, who: &dyn Permits) -> Result<Self, CoreError> {
         let last: Option<(i64, String)> = conn
-            .prepare_cached("SELECT seq, clock FROM change_feed ORDER BY seq DESC LIMIT 1")?
+            .prepare_cached(&format!("SELECT seq, {ROW_MARK} FROM change_feed ORDER BY seq DESC LIMIT 1"))?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         let (feed, clock) = last.unwrap_or_default();
@@ -63,7 +68,7 @@ impl Place {
     /// Whether this place is still in the store, which it isn't once a backup replaced it.
     fn holds(&self, conn: &Connection, core: u32, who: &dyn Permits) -> Result<bool, CoreError> {
         let clock: Option<String> = conn
-            .prepare_cached("SELECT clock FROM change_feed WHERE seq = ?1")?
+            .prepare_cached(&format!("SELECT {ROW_MARK} FROM change_feed WHERE seq = ?1"))?
             .query_row([self.feed], |row| row.get(0))
             .optional()?;
         Ok(self.core == core
@@ -174,7 +179,7 @@ pub(super) fn answer(conn: &Connection, request: &SyncRequest, who: &dyn Permits
 }
 
 fn answer_in(conn: &Connection, request: &SyncRequest, who: &dyn Permits) -> Result<SyncAnswer, SyncError> {
-    merge::check_ids(conn, &request.lines)?;
+    merge::check_ids(conn, &request.lines, &request.device)?;
     let mut results = Vec::with_capacity(request.lines.len());
     let mut lines = Vec::with_capacity(request.lines.len());
     for value in &request.lines {
@@ -182,6 +187,7 @@ fn answer_in(conn: &Connection, request: &SyncRequest, who: &dyn Permits) -> Res
         results.push(result);
         lines.extend(line);
     }
+    merge::settle(conn, &lines)?;
 
     let projects: Vec<SyncProject> = state::order(conn, "project", "", "projects")?
         .into_iter()
@@ -256,7 +262,8 @@ fn clock(conn: &Connection) -> Result<String, CoreError> {
 
 fn claims(conn: &Connection, who: &dyn Permits) -> Result<Vec<Claim>, CoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, agent, agent_session, project_id FROM task WHERE agent_session IN ('working', 'blocked') ORDER BY id",
+        "SELECT id, agent, agent_session, project_id FROM task 
+          WHERE (agent != '' OR agent_session != '') AND agent_session IN ('working', 'blocked') ORDER BY id",
     )?;
     let held: Vec<(Claim, String)> = statement
         .query_map([], |row| Ok((Claim { task: row.get(0)?, agent: row.get(1)?, session: row.get(2)? }, row.get(3)?)))?
@@ -462,12 +469,17 @@ pub(super) fn project(conn: &Connection, project_id: &str, who: &dyn Permits) ->
         let existing: BTreeSet<&String> = all.iter().collect();
         let admin = who.role() >= SyncRole::Admin;
         // Its own entries, and those of other projects' items that name one of its items.
-        let mut history =
-            state::history(conn, HistoryKind::Task, "t.project_id = ?1 OR c.target_project = ?1", [project_id])?;
+        let mut history = state::history(conn, HistoryKind::Task, "t.project_id = ?1", [project_id])?;
+        history.extend(state::history(
+            conn,
+            HistoryKind::Task,
+            "c.target_project = ?1 AND c.target_project != '' AND t.project_id != ?1",
+            [project_id],
+        )?);
         history.extend(state::history(
             conn,
             HistoryKind::Item,
-            "project_id = ?1 OR target_project = ?1",
+            "project_id = ?1 OR (target_project = ?1 AND target_project != '')",
             [project_id],
         )?);
         history.retain(|entry| {

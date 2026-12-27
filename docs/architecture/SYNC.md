@@ -77,17 +77,24 @@ Only a line that is `applied` or `older` moves the revision, so a request that i
 In order, each on a savepoint of its own:
 
 1. A line whose `device` is not the request's is refused, and so is one whose id isn't `<device>:<number>` or that can't be read. The others go on. A device id belongs to the user who first synced with it in that workspace; for anybody else the whole request answers `conflict`.
-2. A line whose id the server has already, with the same clock, is `known`. With another clock, the replica is a copy or was restored from a backup, and the whole request answers `device_conflict` (409) with nothing applied. The client then takes a new device id (see below) and tries again.
+2. A line whose id the server has already is `known` when it is the same edit: the same clock, time, item, kind of change and field. Otherwise the replica is a copy or was restored from a backup, and the whole request answers `device_conflict` (409) with nothing applied. The client then takes a new device id (see below) and tries again.
 3. The projects the line touches are read from the store, never from the line: the item's, the lane's, both ends of a link, and for a create also the ones its row names. The user needs `member` in each, and `admin` to delete a project. A line that touches something hidden is refused as if the item didn't exist. The order of projects needs `member` in the workspace, and hidden projects keep their places. A new project needs `member` in the workspace and goes last.
-4. `actor` becomes the user's handle, or `<handle>/<actor>` when the line has one (`sam/claude`).
+4. `actor` becomes the user's handle, or `<handle>/<actor>` when the line has one (`sam/claude`), of at most 100 characters and without control characters. `at` is kept between 1970 and a day from now. A line whose clock is more than a day ahead of the server's counts as made now: it gets the server's next clock, so a device with a wrong date neither loses its edits nor wins every later one.
 5. `apply` merges it, with these differences from `openboard apply`:
    - A delete deletes, as it does in the browser, when nothing newer was written to the item. Otherwise it is `older` and the item stays. For an item that is gone or hidden it is `applied` and does nothing.
    - A lane that has work items isn't deleted, because the replica hadn't seen them. The backlog isn't either, and a project has one.
-   - An item created with a number that is taken gets the next free one. The item the server had keeps its number, whichever was made first. A `set` of a number is `older`.
+   - Values keep the rules of the store's own methods. A new item's id has 1 to 64 letters, digits, `-` or `_`, `sort_order` is 0 to 1,000,000,000, and dates, colors, a theme, a connector's name and what it last agreed on have their form.
+   - The backlog stays the first lane, whatever an order says.
+   - An item created with a number that is taken, or that a deleted item had, gets the next free one. The item the server had keeps its number, whichever was made first. A `set` of a number is `older`.
    - An item created in, or moved to, a lane that is gone goes to the project's backlog.
    - A module, cycle or label that is gone is left off a new item. A `set` that names one is refused.
    - Something that somebody else made meanwhile is `older`: the same link, a pin of the same item. So is a create of an item that was deleted later, an order of a container that is gone or hidden, and a `status` that isn't its lane's. These leave nothing in the feed or in History.
    - History reads as if the edit was made in the browser. An order leaves no entry, title and notes edits of one person on one device within a minute are one entry, and a link or an outside link is in its item's History.
+
+When all lines are merged, the server puts right what belongs together but came as two edits, in feed rows of its own with the clock of the later edit, so that the other half of that edit still wins when it comes in the next request:
+
+- A cycle that would end before it starts keeps the date that was set last, and its other date moves to the same day. Every store stays valid, and a file exported from it can be imported.
+- A commit without its time, or a time without its commit, is unlinked. A client sends the two in one request.
 
 A refused line changes nothing and its reason is a sentence for the user. It isn't kept in the server's History. A link refused because of a hidden item says only "That link can't be added."
 
@@ -95,7 +102,7 @@ A refused line changes nothing and its reason is a sentence for the user. It isn
 
 ### What comes back
 
-- **The cursor** names a place in the server's feed and in both History tables, with the clock of the feed row it stands on. If that row is missing or has another clock, or the History tables haven't given out those numbers, the server's store was restored or replaced: every project is in `missing`. So it is when the user became an admin or stopped being one, because admins see more of History. Clients treat a cursor as opaque.
+- **The cursor** names a place in the server's feed and in both History tables, with the clock and time of the feed row it stands on. If that row is missing or is another one, or the History tables haven't given out those numbers, the server's store was restored or replaced: every project is in `missing`. So it is when the user became an admin or stopped being one, because admins see more of History. Clients treat a cursor as opaque.
 - **`changes`** holds every item that a feed row after the cursor names, every item that a pushed line names, and every item those changed with them (the tasks of a retyped lane, both items of a settled number). An item that no longer exists, or that the user can't see, is in `gone`. `orders` has the whole order of each container that changed.
 - Only projects in `have` get `changes`. Projects the user can see that aren't in `have` are in `missing`. So is a project in which something exists that a line of the request or a feed row after the cursor deletes (a project, lane, label, cycle, module or task), whatever the line's outcome: the replica lost what went with it. So is one created after the cursor, and any project when `core` differs from what the cursor was made with.
 - `rows`, `history` and links leave out what the user can't see, by the rules in SERVER-API.md. A History entry that names another project's item shows only while that project exists and the user sees it. One from before entries kept that project shows to admins only.
@@ -105,13 +112,13 @@ A refused line changes nothing and its reason is a sentence for the user. It isn
 
 ### What the client does with an answer
 
-In one transaction, for the cursor and the lines it asked with. If another process has synced meanwhile (the stored cursor or `pushed` differs), it drops the answer.
+In one transaction, for the cursor and the lines it asked with. If another process has synced meanwhile (the stored cursor, `pushed` or `have` differs), it drops the answer.
 
 1. Refused lines go to `sync_refused`, with the reason and the item's title, for the user to read and copy. A task's `status` and `completed_at` follow its lane and aren't listed, and an order is only listed when nothing else of its project was refused.
 2. `pushed` moves to the last line sent. Local History entries older than the first line that is still pending are deleted in the projects that are loaded; the server's entries take their place. `have` becomes what this answer covered.
-3. A project the replica has that isn't in `projects` is **forgotten**: its rows, History, feed rows and clocks are deleted, nothing is sent, and its pending lines go to `sync_refused`. What other projects' History says about it goes too. One feed row, without a name, says that it's gone. A project whose create is still pending stays.
+3. A project the replica has that isn't in `projects` is **forgotten**: its rows, History, feed rows and clocks are deleted, nothing is sent, and its pending lines go to `sync_refused`. What other projects' History says about it goes too. The deleted text is overwritten, and then the client writes the file and its log anew (`VACUUM`), so nothing of it stays on the disk. When another process is using the file at that moment, the last step is left out. One feed row, without a name, says that it's gone. A project whose create is still pending stays.
 4. Rows are written, gone items deleted, orders set and History added, by the server's numbers so that nothing is added twice. A link whose other end isn't here is left out.
-5. Pending edits are put back on top, without a feed row or History entry. An edit that no longer fits is left out; the server will decide about it. A pending new item whose number is now taken shows the next free one. Rows of a project whose delete is pending are left out.
+5. Pending edits are put back on top, without a feed row or History entry. An edit that no longer fits is left out; the server will decide about it. Only the pending edits of what the answer changed are looked at, and of several to one field only the last, so a take costs what the answer has and not what waits. A pending new item whose number is now taken shows the next free one. A task shows its lane's status, and a cycle whose pending date doesn't fit the server's other one shows both on the pending one's day. Rows of a project whose delete is pending are left out.
 6. Claims are set to exactly `claims`, but for tasks that a pending edit finished or archived.
 7. The net difference between before and after goes into the feed with an `origin` of `sync:<cursor>`, the server's actor and time, so connectors see it and it is never sent back. No difference, no row.
 8. The replica's clock moves past `clock`, however far ahead that is, so an edit made after seeing the server's state wins over it.
@@ -259,5 +266,4 @@ impl ProjectStore {
 - Sharing leaves the History of projects, lanes, labels, cycles, modules and deleted items in the copy of the store. Carrying it to the server needs a place for it in the export format.
 - The server's feed is never compacted. A cursor from before a compaction would already be handled: every project is loaded again.
 - The digest reads the whole project, so an edit in a project of 5,000 items costs both sides tens of milliseconds.
-- The two dates of a cycle are two lines. Edits of one each, made at the same time, can leave a cycle that ends before it starts.
 - Lines for fields that an older server doesn't know are refused, and stay in the refused list.
