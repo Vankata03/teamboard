@@ -270,9 +270,19 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     }
 
     // Numbered tasks first, so tasks from older files get numbers above every number already in use.
-    let (numbered, unnumbered): (Vec<&TaskItem>, Vec<&TaskItem>) = file.tasks.iter().partition(|t| t.number > 0);
+    let (numbered, mut unnumbered): (Vec<&TaskItem>, Vec<&TaskItem>) = file.tasks.iter().partition(|t| t.number > 0);
+    let mut used = numbers_kept(&transaction, &file)?;
     for task in &numbered {
-        place_task(&transaction, task, task.number, file.version)?;
+        // A number that another task has here stays with that one: people know it by its id.
+        let saved = db::task(&transaction, &task.id).ok().map(|saved| saved.number);
+        let free = |number: &i64| !used.contains(&(task.project_id.clone(), *number));
+        match std::iter::once(task.number).chain(saved).find(free) {
+            Some(number) => {
+                used.insert((task.project_id.clone(), number));
+                place_task(&transaction, task, number, file.version)?;
+            }
+            None => unnumbered.push(task),
+        }
     }
     let project_ids: HashSet<&str> = file.tasks.iter().map(|task| task.project_id.as_str()).collect();
     for project_id in &project_ids {
@@ -281,6 +291,15 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     for task in &unnumbered {
         let number = db::take_task_number(&transaction, &task.project_id)?;
         place_task(&transaction, task, number, file.version)?;
+    }
+    // Tasks that only the store had follow a lane that the file retypes.
+    for lane in &file.lanes {
+        for task in db::task_ids_in_lane(&transaction, &lane.id)? {
+            let task = db::task(&transaction, &task)?;
+            if task.status != lane.status {
+                db::upsert_task(&transaction, &task.with_status(lane.status))?;
+            }
+        }
     }
     // A lane the file retypes to Done can finish tasks only the store had: their claims end too.
     transaction.execute(
@@ -349,6 +368,23 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     transaction.commit()?;
 
     Ok(ImportSummary { projects: file.projects.len() as u32, tasks: file.tasks.len() as u32 })
+}
+
+/// The numbers of tasks that the file doesn't have, by project.
+fn numbers_kept(connection: &Connection, file: &ExportFile) -> Result<HashSet<(String, i64)>, CoreError> {
+    let in_file: HashSet<&str> = file.tasks.iter().map(|task| task.id.as_str()).collect();
+    let projects: HashSet<&str> = file.tasks.iter().map(|task| task.project_id.as_str()).collect();
+    let mut kept = HashSet::new();
+    let mut statement = connection.prepare("SELECT id, number FROM task WHERE project_id = ?1")?;
+    for project in projects {
+        for row in statement.query_map([project], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+            let (id, number) = row?;
+            if !in_file.contains(id.as_str()) {
+                kept.insert((project.to_string(), number));
+            }
+        }
+    }
+    Ok(kept)
 }
 
 fn place_task(connection: &Connection, task: &TaskItem, number: i64, version: u32) -> Result<(), CoreError> {
@@ -493,6 +529,38 @@ mod tests {
 
     fn lane(store: &ProjectStore, project_id: &str, status: TaskStatus) -> Lane {
         store.lanes(project_id.into()).unwrap().into_iter().find(|lane| lane.status == status).unwrap()
+    }
+
+    #[test]
+    fn a_file_retypes_a_lane_with_the_items_that_only_the_store_has() {
+        let store = ProjectStore::open(IN_MEMORY.into()).unwrap();
+        let project = store.create_project("Website".into()).unwrap();
+        let todo = lane(&store, &project.id, TaskStatus::Todo);
+        store.set_lane_status(todo.id.clone(), TaskStatus::Doing).unwrap();
+        let file = store.export_json().unwrap();
+        store.set_lane_status(todo.id.clone(), TaskStatus::Done).unwrap();
+        let task = store.create_task(todo.id, "Later".into(), false).unwrap();
+        store.import_json(file, ImportMode::Merge).unwrap();
+        let task = store.task(task.id).unwrap().unwrap();
+        assert_eq!((task.status, task.completed_at), (TaskStatus::Doing, None));
+    }
+
+    #[test]
+    fn a_number_that_another_item_has_here_stays_with_it() {
+        let store = ProjectStore::open(IN_MEMORY.into()).unwrap();
+        let project = store.create_project("Website".into()).unwrap();
+        let empty = store.export_json().unwrap();
+        let todo = lane(&store, &project.id, TaskStatus::Todo);
+        let theirs = store.create_task(todo.id.clone(), "In the file".into(), false).unwrap();
+        let file = store.export_json().unwrap();
+        store.import_json(empty, ImportMode::Replace).unwrap();
+        let ours = store.create_task(todo.id, "Made since".into(), false).unwrap();
+        assert_eq!(ours.number, theirs.number);
+        for _ in 0..2 {
+            store.import_json(file.clone(), ImportMode::Merge).unwrap();
+            assert_eq!(store.task(ours.id.clone()).unwrap().unwrap().number, 1);
+            assert_eq!(store.task(theirs.id.clone()).unwrap().unwrap().number, 2);
+        }
     }
 
     fn seeded_store() -> std::sync::Arc<ProjectStore> {

@@ -294,7 +294,7 @@ pub(crate) fn lines(
         "SELECT seq, origin, clock, at, device, actor, entity, entity_id, project_id, op, field, old, new
          FROM change_feed WHERE {filter}"
     );
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(&sql)?;
     let rows = statement.query_map(values, |row| {
         let seq: i64 = row.get(0)?;
         let origin: String = row.get(1)?;

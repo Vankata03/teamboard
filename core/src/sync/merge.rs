@@ -5,6 +5,8 @@
 //! store and checked against the user's role, a hidden item answers like one that doesn't exist, a
 //! delete deletes, and what a line names that is gone meanwhile is replaced where that keeps the edit.
 
+use std::collections::{BTreeMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
@@ -17,8 +19,8 @@ use crate::db;
 use crate::error::CoreError;
 use crate::feed;
 use crate::model::{
-    ItemLink, OutsideLink, Pin, PinKind, TaskStatus, normalized_key, normalized_theme_colors, validate_commit_metadata,
-    validate_date,
+    ItemLink, OutsideLink, Pin, PinKind, TaskStatus, normalize_agent, normalized_key, normalized_theme_colors,
+    required_text, validate_commit_metadata, validate_cycle_dates, validate_date,
 };
 use crate::scope::Hidden;
 
@@ -59,21 +61,49 @@ impl From<Outcome> for Done {
     }
 }
 
-/// Refuses the whole request when the store has another change under one of its ids.
-pub(super) fn check_ids(conn: &Connection, lines: &[Value]) -> Result<(), SyncError> {
+/// Refuses the whole request when the store has another change under one of its ids. The clock alone
+/// doesn't tell: while everybody's runs ahead of the time, two copies of a replica count it up alike.
+pub(super) fn check_ids(conn: &Connection, lines: &[Value], device: &str) -> Result<(), SyncError> {
     for line in lines {
-        let of = |key: &str| line.get(key).and_then(Value::as_str).unwrap_or_default();
-        if !of("id").is_empty() && known_clock(conn, of("id"))?.is_some_and(|clock| clock != of("clock")) {
+        // One that can't be read, or has an id of another device, is refused by itself.
+        let Some(line) = Line::parse(line).ok().filter(|line| number_in(&line.id, device).is_some()) else { continue };
+        let known = conn
+            .prepare_cached(
+                "SELECT clock, at, entity, entity_id, op, field FROM change_feed WHERE origin = ?1 AND origin != ''",
+            )
+            .and_then(|mut statement| {
+                let read = |row: &rusqlite::Row| {
+                    let texts: [String; 5] = [row.get(0)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?];
+                    Ok((texts, row.get::<_, i64>(1)?))
+                };
+                statement.query_row([&line.id], read).optional()
+            })
+            .map_err(CoreError::from)?;
+        let at = sane_time(line.at);
+        if known.is_some_and(|known| known != ([line.clock, line.entity, line.entity_id, line.op, line.field], at)) {
             return Err(SyncError::DeviceConflict);
         }
     }
     Ok(())
 }
 
-fn known_clock(conn: &Connection, id: &str) -> Result<Option<String>, CoreError> {
-    let sql = "SELECT clock FROM change_feed WHERE origin = ?1 AND origin != ''";
-    Ok(conn.prepare_cached(sql)?.query_row([id], |row| row.get(0)).optional()?)
+/// The number in a line's id, when the id is one of `device`.
+fn number_in(id: &str, device: &str) -> Option<i64> {
+    id.strip_prefix(device)?.strip_prefix(':')?.parse().ok()
 }
+
+fn is_known(conn: &Connection, id: &str) -> Result<bool, CoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM change_feed WHERE origin = ?1 AND origin != '')";
+    Ok(conn.prepare_cached(sql)?.query_row([id], |row| row.get(0))?)
+}
+
+/// A time as a device gave it, but not before 1970 or more than a day from now: past some point it
+/// isn't a date any more where people read it.
+fn sane_time(at: i64) -> i64 {
+    at.clamp(0, db::now_millis() + MAX_AHEAD_MS)
+}
+
+const MAX_ACTOR: usize = 100;
 
 /// Merges one line. Also returns it as it was read, when it could be, for the answer to name its item.
 pub(super) fn merge(
@@ -91,18 +121,16 @@ pub(super) fn merge(
         }
     };
     // The number counts too: an id of another device would later stand in for that device's own change.
-    let numbered = line.id.strip_prefix(device).and_then(|rest| rest.strip_prefix(':'));
-    if line.device != device || !numbered.is_some_and(|number| number.parse::<i64>().is_ok()) {
+    if line.device != device || number_in(&line.id, device).is_none() {
         let reason = "This change was made on another device.".to_string();
         return Ok((result(&line.id, LineOutcome::Refused, Some(reason)), None));
     }
     let handle = who.handle();
-    line.actor = if line.actor.is_empty() || line.actor == handle {
-        handle.to_string()
-    } else {
-        format!("{handle}/{}", line.actor)
-    };
-    if known_clock(conn, &line.id)?.is_some() {
+    let actor: String = line.actor.chars().filter(|c| !c.is_control()).take(MAX_ACTOR).collect();
+    let actor = actor.trim();
+    line.actor = if actor.is_empty() || actor == handle { handle.to_string() } else { format!("{handle}/{actor}") };
+    line.at = sane_time(line.at);
+    if is_known(conn, &line.id)? {
         return Ok((result(&line.id, LineOutcome::Known, None), Some(line)));
     }
     feed::set_actor(conn, &line.actor)?;
@@ -140,7 +168,11 @@ pub(super) fn merge(
 
 fn merge_line(conn: &Connection, line: &mut Line, who: &dyn Permits) -> Result<Done, CoreError> {
     if Clock::parse(&line.clock).is_some_and(|clock| clock.wall - db::now_millis() > MAX_AHEAD_MS) {
-        return Err(CoreError::invalid("This device's clock is more than a day ahead of the server's."));
+        // One of the two clocks is wrong, and the edit is no less an edit: it counts as made now.
+        // Followed, it would take everybody's clock along.
+        let now = db::next_clock(conn)?;
+        line.clock =
+            Clock::parse(&now).map(|now| Clock { device: line.device.clone(), ..now }.to_string()).unwrap_or(now);
     }
     if line.op == "order" {
         return order(conn, line, who);
@@ -195,31 +227,32 @@ fn order(conn: &Connection, line: &mut Line, who: &dyn Permits) -> Result<Done, 
             return Ok(Done::Nothing(LineOutcome::Older));
         };
         need(who, &project, SyncRole::Member)?;
+        if line.field == "lanes" {
+            line.new = json!(backlog_first(conn, from_value(line.new.clone(), "order")?, &project)?);
+        }
         line.project_id = project;
     }
     let _quiet = Quiet::start();
     merge_with_apply(conn, line)
 }
 
+fn backlog_first(conn: &Connection, wanted: Vec<String>, project: &str) -> Result<Vec<String>, CoreError> {
+    let Some(backlog) = db::first_lane_with_status(conn, project, TaskStatus::Backlog)? else { return Ok(wanted) };
+    let others = wanted.into_iter().filter(|lane| *lane != backlog.id);
+    Ok(std::iter::once(backlog.id.clone()).chain(others).collect())
+}
+
 /// The order of all projects when the ones the user sees go in the order they want and the hidden ones
 /// keep their places.
 fn order_around_hidden(conn: &Connection, wanted: Vec<String>, who: &dyn Permits) -> Result<Vec<String>, CoreError> {
     let now = state::order(conn, "project", "", "projects")?;
-    let seen: Vec<&String> = now.iter().filter(|project| who.role_in(project).is_some()).collect();
-    let mut ordered: Vec<String> = Vec::with_capacity(seen.len());
-    for project in wanted.iter().chain(seen.iter().copied()) {
-        if seen.contains(&project) && !ordered.contains(project) {
-            ordered.push(project.clone());
-        }
-    }
+    let seen: HashSet<&String> = now.iter().filter(|project| who.role_in(project).is_some()).collect();
+    let mut left = seen.clone();
+    let ordered: Vec<&String> = wanted.iter().chain(&now).filter(|project| left.remove(project)).collect();
     let mut next = ordered.into_iter();
     Ok(now
         .iter()
-        .map(
-            |project| {
-                if seen.contains(&project) { next.next().unwrap_or_else(|| project.clone()) } else { project.clone() }
-            },
-        )
+        .map(|project| if seen.contains(project) { next.next().unwrap_or(project) } else { project }.clone())
         .collect())
 }
 
@@ -247,10 +280,20 @@ fn create(conn: &Connection, line: &mut Line, who: &dyn Permits) -> Result<Done,
         // Deleted here since.
         return Ok(Done::Nothing(LineOutcome::Older));
     }
-    for (field, value) in &row {
-        check_form(&line.entity, field, value)?;
+    check_id(&line.entity_id)?;
+    fit_form(&line.entity, &mut row)?;
+    for field in ["agent", "agent_session", "agent_claim"] {
+        row.remove(field);
+    }
+    if line.entity == "cycle" {
+        validate_cycle_dates(text(&row, "start_date"), text(&row, "end_date"))?;
     }
     if line.entity == "project" {
+        for (field, what) in [("key", "a key"), ("color", "a color")] {
+            if text(&row, field).is_empty() {
+                return Err(CoreError::invalid(format!("A project needs {what}.")));
+            }
+        }
         if who.role() < SyncRole::Member {
             return Err(CoreError::invalid("You can look at this workspace, but not change it."));
         }
@@ -278,7 +321,13 @@ fn create(conn: &Connection, line: &mut Line, who: &dyn Permits) -> Result<Done,
                 return Err(CoreError::invalid("A project has one backlog."));
             }
         }
-        "task" => fit_task(conn, &mut row)?,
+        "task" => {
+            let number = row.get("number").and_then(Value::as_i64).unwrap_or_default();
+            if was_deleted(conn, &project, number, &line.entity_id)? {
+                row.remove("number");
+            }
+            fit_task(conn, &mut row)?;
+        }
         "pin" => {
             let pin: Pin = from_value(Value::Object(row.clone()), "pin")?;
             let entity = pinned_entity(pin.kind);
@@ -315,9 +364,7 @@ fn create_again(conn: &Connection, line: &mut Line, mut row: Map<String, Value>)
             row.remove(field);
         }
     }
-    for (field, value) in &row {
-        check_form(&line.entity, field, value)?;
-    }
+    fit_form(&line.entity, &mut row)?;
     if line.entity == "task" {
         fit_references(conn, &mut row, &line.project_id)?;
     }
@@ -345,6 +392,20 @@ pub(super) fn fit_task(conn: &Connection, row: &mut Map<String, Value>) -> Resul
         row.insert("number".into(), json!(db::take_task_number(conn, &project)?));
     }
     Ok(())
+}
+
+/// Whether another item had this number and is deleted: numbers aren't given out again. A replica that
+/// came later doesn't know.
+fn was_deleted(conn: &Connection, project: &str, number: i64, but: &str) -> Result<bool, CoreError> {
+    // A new number needs no look into History.
+    let next = "SELECT next_number FROM project WHERE id = ?1";
+    if number >= conn.prepare_cached(next)?.query_row([project], |row| row.get(0))? {
+        return Ok(false);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM entity_change
+                               WHERE entity = 'task' AND field = 'deleted' AND project_id = ?1 AND entity_id != ?3
+                                 AND json_valid(old_raw) AND json_extract(old_raw, '$.number') = ?2)";
+    Ok(conn.prepare_cached(sql)?.query_row(params![project, number, but], |row| row.get(0))?)
 }
 
 pub(super) fn number_is_taken(conn: &Connection, project: &str, number: i64, but: &str) -> Result<bool, CoreError> {
@@ -450,9 +511,13 @@ fn record_on_task(
 fn create_outside(
     conn: &Connection,
     line: &mut Line,
-    row: Map<String, Value>,
+    mut row: Map<String, Value>,
     who: &dyn Permits,
 ) -> Result<Done, CoreError> {
+    // As it is stored, or a hidden item's link would be found only after the check below.
+    let connector = normalize_agent(text(&row, "connector"))?;
+    row.insert("connector".into(), json!(connector));
+    line.new = Value::Object(row.clone());
     let link: OutsideLink = from_value(Value::Object(row), "outside link")?;
     let project = state::task_project(conn, &link.task_id)?.filter(|project| who.role_in(project).is_some());
     let project = project.ok_or_else(|| gone("task"))?;
@@ -496,7 +561,7 @@ fn set(conn: &Connection, line: &mut Line, who: &dyn Permits) -> Result<Done, Co
     {
         return Err(CoreError::invalid(format!("A {}'s {field} isn't changed this way.", noun(&entity))));
     }
-    check_form(&entity, &field, &line.new)?;
+    line.new = fitted(&entity, &field, line.new.take())?;
     let project = line.project_id.clone();
     match (entity.as_str(), field.as_str()) {
         // It follows the lane, whichever that is by now.
@@ -587,16 +652,58 @@ fn tidy_history(conn: &Connection, line: &Line) -> Result<(), CoreError> {
     db::delete_change(conn, new.seq)
 }
 
+/// Ids as every store makes them, with room for others. A comma would split a label's id in two where a
+/// work item's labels are read, and an id is part of an address.
+fn check_id(id: &str) -> Result<(), CoreError> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+    if (1..=64).contains(&id.len()) && id.bytes().all(plain) {
+        return Ok(());
+    }
+    Err(CoreError::invalid("An item's id is 1 to 64 letters, digits, dashes or underscores."))
+}
+
+fn fit_form(entity: &str, row: &mut Map<String, Value>) -> Result<(), CoreError> {
+    for (field, value) in row.iter_mut() {
+        *value = fitted(entity, field, value.take())?;
+    }
+    Ok(())
+}
+
+/// The value as the store may keep it: a time within reason, and otherwise as it came, when its form is
+/// right.
+fn fitted(entity: &str, field: &str, value: Value) -> Result<Value, CoreError> {
+    check_form(entity, field, &value)?;
+    let time = ["created_at", "completed_at", "archived_at", "updated_at"].contains(&field);
+    Ok(value.as_i64().filter(|_| time).map(|at| json!(sane_time(at))).unwrap_or(value))
+}
+
 /// What the store's own methods check and `apply` leaves to the device that made the change. Two dates
-/// of a cycle come as two lines, so only each one's form is checked.
+/// of a cycle come as two lines, and so do a commit and its time: only each one's form is checked here,
+/// and `settle` looks at the two together.
 fn check_form(entity: &str, field: &str, value: &Value) -> Result<(), CoreError> {
     let text = value.as_str().unwrap_or_default();
     match (entity, field) {
+        // Far from the largest number there is, which would leave no room for the next item.
+        (_, "sort_order") if !value.as_i64().is_some_and(|place| (0..1_000_000_000).contains(&place)) => {
+            Err(CoreError::invalid("An item's place is a number from 0 to a billion."))
+        }
+        ("cycle", "name") => required_text(text, "Cycle name").map(drop),
+        ("project", "color") => required_text(text, "Project color").map(drop),
+        ("outside", "outside_id") if text.trim() != text || text.is_empty() => {
+            Err(CoreError::invalid("An outside id can't be empty or have spaces around it."))
+        }
+        ("outside", "agreed") if !text.is_empty() && !serde_json::from_str::<Map<String, Value>>(text).is_ok() => {
+            Err(CoreError::invalid("The agreed values are a JSON object."))
+        }
         ("project", "key") if normalized_key(text)? != text => {
             Err(CoreError::invalid("A project key is 1 to 5 capital letters or digits."))
         }
         ("project", "theme_colors") => {
-            normalized_theme_colors(&from_value::<Vec<String>>(value.clone(), "list of colors")?).map(drop)
+            let colors: Vec<String> = from_value(value.clone(), "list of colors")?;
+            if normalized_theme_colors(&colors)? == colors {
+                return Ok(());
+            }
+            Err(CoreError::invalid("A theme's colors are written like #1A2B3C."))
         }
         ("project", "theme_intensity" | "theme_grain") if !value.as_i64().is_some_and(|n| (0..=100).contains(&n)) => {
             Err(CoreError::invalid("A theme's intensity and grain are 0 to 100."))
@@ -608,6 +715,58 @@ fn check_form(entity: &str, field: &str, value: &Value) -> Result<(), CoreError>
         ("task", "commit_date") if !value.is_null() => validate_commit_metadata(Some(&"0".repeat(40)), Some(text)),
         _ => Ok(()),
     }
+}
+
+// MARK: Two fields that belong together
+
+/// Puts right what two people's edits, or half of one, left of a cycle's dates and of a commit and its
+/// time. Of the dates, the one that was set last stays and the other moves to the same day; a commit
+/// without its time, or a time without its commit, goes.
+///
+/// The server does it in changes of its own, with the clock of the edit that stays: the other half of
+/// that edit may still be on its way, and has to win over this.
+pub(super) fn settle(conn: &Connection, lines: &[Line]) -> Result<(), CoreError> {
+    let mut last: BTreeMap<(&str, &str), &Line> = BTreeMap::new();
+    for line in lines {
+        let dates = line.entity == "cycle" && ["start_date", "end_date", ""].contains(&line.field.as_str());
+        let commit = line.entity == "task" && ["commit_id", "commit_date", ""].contains(&line.field.as_str());
+        if ["create", "set"].contains(&line.op.as_str()) && (dates || commit) {
+            last.insert((&line.entity, &line.entity_id), line);
+        }
+    }
+    for ((entity, id), line) in last {
+        let Some(row) = state::row(conn, entity, id)? else { continue };
+        let fields = if entity == "cycle" { ["start_date", "end_date"] } else { ["commit_id", "commit_date"] };
+        let [first, second] = fields.map(|field| row.get(field).unwrap_or(&Value::Null));
+        let fine =
+            if entity == "cycle" { first.as_str() <= second.as_str() } else { first.is_null() == second.is_null() };
+        if fine {
+            continue;
+        }
+        let first_clock = feed::current_clock(conn, entity, id, fields[0])?;
+        let second_clock = feed::current_clock(conn, entity, id, fields[1])?;
+        let (field, new) = match entity {
+            "cycle" if first_clock > second_clock => (fields[1], first.clone()),
+            "cycle" => (fields[0], second.clone()),
+            _ => (if first.is_null() { fields[1] } else { fields[0] }, Value::Null),
+        };
+        let device = db::device_id(conn)?;
+        let Some(clock) = Clock::parse(&first_clock.max(second_clock)) else { continue };
+        let ours = Line {
+            id: String::new(),
+            clock: Clock { device: device.clone(), ..clock }.to_string(),
+            device,
+            project_id: state::projects_of(conn, entity, id)?.into_iter().next().unwrap_or_default(),
+            op: "set".into(),
+            field: field.into(),
+            old: row.get(field).cloned().unwrap_or_default(),
+            new,
+            ..line.clone()
+        };
+        apply::set(conn, &ours, &mut Summary::default())?;
+        feed::insert_line(conn, &ours)?;
+    }
+    Ok(())
 }
 
 // MARK: Delete

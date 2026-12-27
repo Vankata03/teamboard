@@ -246,7 +246,7 @@ pub(crate) fn older(conn: &Connection, line: &Line) -> Result<Outcome, CoreError
 
 pub(crate) fn exists(conn: &Connection, entity: &str, id: &str) -> Result<bool, CoreError> {
     let sql = format!("SELECT 1 FROM {} WHERE id = ?1", table(entity)?);
-    Ok(conn.query_row(&sql, [id], |_| Ok(())).optional()?.is_some())
+    Ok(conn.prepare_cached(&sql)?.exists([id])?)
 }
 
 pub(crate) fn table(entity: &str) -> Result<&'static str, CoreError> {
@@ -634,8 +634,8 @@ pub(crate) fn order(conn: &Connection, line: &Line) -> Result<(), CoreError> {
     };
     let present: Vec<String> =
         conn.prepare(sql)?.query_map([&line.entity_id], |row| row.get(0))?.collect::<Result<_, _>>()?;
-    let mut ordered: Vec<String> = wanted.into_iter().filter(|id| present.contains(id)).collect();
-    ordered.extend(present.into_iter().filter(|id| !ordered.contains(id)).collect::<Vec<_>>());
+    let mut left: std::collections::HashSet<&String> = present.iter().collect();
+    let ordered: Vec<String> = wanted.iter().chain(&present).filter(|id| left.remove(id)).cloned().collect();
     write(conn, &ordered)?;
     if line.entity == "lane" {
         record(conn, line, "applied", Shown::text("order", "", ""), "")?;

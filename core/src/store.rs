@@ -3232,8 +3232,10 @@ mod tests {
         }
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
-            conn.execute_batch("ALTER TABLE task DROP COLUMN agent; ALTER TABLE task DROP COLUMN agent_session;")
-                .unwrap();
+            conn.execute_batch(
+                "DROP INDEX task_held; ALTER TABLE task DROP COLUMN agent; ALTER TABLE task DROP COLUMN agent_session;",
+            )
+            .unwrap();
             let ensure = db::ensure_task_agent as *const ();
             let stop = db::MIGRATIONS.iter().position(|m| *m as *const () == ensure).unwrap();
             conn.pragma_update(None, "user_version", stop as i64).unwrap();

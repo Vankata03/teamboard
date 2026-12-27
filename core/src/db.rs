@@ -38,6 +38,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     ensure_task_agent,
     add_link_target_project,
     add_device_sync,
+    add_sync_indexes,
 ];
 
 pub(crate) const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
@@ -58,6 +59,8 @@ const TASK_COLUMNS: &str = "t.id, t.project_id, t.lane_id, t.title, t.notes, t.s
      t.kind, t.cycle_id, t.module_id, t.archived_at, t.agent, t.agent_session, t.agent_claim, t.commit_id, t.commit_date";
 
 pub(crate) fn prepare(conn: &Connection) -> Result<(), CoreError> {
+    // Sync runs some fifty different statements for each item.
+    conn.set_prepared_statement_cache_capacity(64);
     // The app and the `openboard` command can write at once; wait for the other instead of failing.
     // A 512 KB page cache instead of SQLite's 2 MB: a store is small, and the system's file cache
     // holds the rest.
@@ -450,7 +453,8 @@ pub(crate) fn outside_links(
 }
 
 pub(crate) fn outside_link(conn: &Connection, id: &str) -> Result<OutsideLink, CoreError> {
-    conn.query_row(&format!("SELECT {OUTSIDE_COLUMNS} FROM outside_link WHERE id = ?1"), [id], outside_link_from_row)
+    conn.prepare_cached(&format!("SELECT {OUTSIDE_COLUMNS} FROM outside_link WHERE id = ?1"))?
+        .query_row([id], outside_link_from_row)
         .optional()?
         .ok_or_else(|| CoreError::not_found(id))
 }
@@ -506,11 +510,10 @@ pub(crate) fn upsert_outside_link(conn: &Connection, link: &OutsideLink) -> Resu
 }
 
 pub(crate) fn item_link(conn: &Connection, id: &str) -> Result<ItemLink, CoreError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT id, source_item, kind, target_item, target_ref, created_at FROM item_link WHERE id = ?1",
-        [id],
-        item_link_from_row,
-    )
+    )?
+    .query_row([id], item_link_from_row)
     .optional()?
     .ok_or_else(|| CoreError::not_found(id))
 }
@@ -718,6 +721,26 @@ fn add_device_sync(conn: &Connection) -> Result<(), CoreError> {
         );
         CREATE INDEX IF NOT EXISTS task_change_made_here ON task_change (seq) WHERE number = 0;
         CREATE INDEX IF NOT EXISTS entity_change_by_number ON entity_change (number) WHERE number != 0;
+        ",
+    )?;
+    Ok(())
+}
+
+/// What sync looks up again and again, without reading rows that can hold long notes.
+fn add_sync_indexes(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        r"
+        CREATE INDEX IF NOT EXISTS task_by_number ON task (project_id, number, id);
+        CREATE INDEX IF NOT EXISTS task_held ON task (id, agent, agent_session, project_id)
+            WHERE agent != '' OR agent_session != '';
+        CREATE INDEX IF NOT EXISTS change_feed_by_project ON change_feed (project_id, entity, entity_id, op);
+        DROP INDEX IF EXISTS task_change_made_here;
+        CREATE INDEX IF NOT EXISTS task_change_own ON task_change (clock, task_id) WHERE number = 0;
+        CREATE INDEX IF NOT EXISTS task_change_by_target ON task_change (target_project) WHERE target_project != '';
+        CREATE INDEX IF NOT EXISTS entity_change_own ON entity_change (clock, project_id) WHERE number = 0;
+        CREATE INDEX IF NOT EXISTS entity_change_by_project ON entity_change (project_id);
+        CREATE INDEX IF NOT EXISTS entity_change_by_target ON entity_change (target_project)
+            WHERE target_project != '';
         ",
     )?;
     Ok(())
@@ -1143,7 +1166,7 @@ pub(crate) fn cycles(conn: &Connection, project_id: Option<&str>) -> Result<Vec<
 
 pub(crate) fn cycle(conn: &Connection, id: &str) -> Result<Cycle, CoreError> {
     let sql = format!("SELECT {CYCLE_COLUMNS} FROM cycle WHERE id = ?1");
-    conn.query_row(&sql, [id], cycle_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], cycle_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn write_cycle(conn: &Connection, cycle: &Cycle) -> Result<(), CoreError> {
@@ -1175,7 +1198,7 @@ pub(crate) fn modules(conn: &Connection, project_id: Option<&str>) -> Result<Vec
 
 pub(crate) fn module(conn: &Connection, id: &str) -> Result<Module, CoreError> {
     let sql = format!("SELECT {MODULE_COLUMNS} FROM module WHERE id = ?1");
-    conn.query_row(&sql, [id], module_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], module_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn write_module(conn: &Connection, module: &Module) -> Result<(), CoreError> {
@@ -1203,7 +1226,7 @@ pub(crate) fn projects(conn: &Connection, include_archived: bool) -> Result<Vec<
 
 pub(crate) fn project(conn: &Connection, id: &str) -> Result<Project, CoreError> {
     let sql = format!("SELECT {PROJECT_COLUMNS} FROM project WHERE id = ?1");
-    conn.query_row(&sql, [id], project_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], project_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn project_exists(conn: &Connection, id: &str) -> Result<bool, CoreError> {
@@ -1265,10 +1288,7 @@ pub(crate) fn unique_key(conn: &Connection, base: &str, project_id: &str) -> Res
 }
 
 pub(crate) fn key_is_taken(conn: &Connection, key: &str, project_id: &str) -> Result<bool, CoreError> {
-    Ok(conn
-        .query_row("SELECT 1 FROM project WHERE key = ?1 AND id != ?2", params![key, project_id], |_| Ok(()))
-        .optional()?
-        .is_some())
+    Ok(conn.prepare_cached("SELECT 1 FROM project WHERE key = ?1 AND id != ?2")?.exists(params![key, project_id])?)
 }
 
 /// Hands out the project's next task number and advances the counter.
@@ -1306,7 +1326,7 @@ pub(crate) fn all_labels(conn: &Connection) -> Result<Vec<TaskLabel>, CoreError>
 
 pub(crate) fn label(conn: &Connection, id: &str) -> Result<TaskLabel, CoreError> {
     let sql = format!("SELECT {LABEL_COLUMNS} FROM label WHERE id = ?1");
-    conn.query_row(&sql, [id], label_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], label_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn write_label(conn: &Connection, label: &TaskLabel) -> Result<(), CoreError> {
@@ -1369,7 +1389,7 @@ pub(crate) fn all_lanes(conn: &Connection) -> Result<Vec<Lane>, CoreError> {
 
 pub(crate) fn lane(conn: &Connection, id: &str) -> Result<Lane, CoreError> {
     let sql = format!("SELECT {LANE_COLUMNS} FROM lane WHERE id = ?1");
-    conn.query_row(&sql, [id], lane_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], lane_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn first_lane_with_status(
@@ -1460,7 +1480,7 @@ pub(crate) fn all_tasks_of(conn: &Connection, project_id: &str) -> Result<Vec<Ta
 
 pub(crate) fn task(conn: &Connection, id: &str) -> Result<TaskItem, CoreError> {
     let sql = format!("SELECT {TASK_COLUMNS} FROM task t WHERE t.id = ?1");
-    conn.query_row(&sql, [id], task_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+    conn.prepare_cached(&sql)?.query_row([id], task_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
 }
 
 pub(crate) fn write_task(conn: &Connection, task: &TaskItem) -> Result<(), CoreError> {
@@ -1581,7 +1601,7 @@ pub(crate) fn in_write<T>(conn: &Connection, write: impl FnOnce() -> Result<T, C
 
 pub(crate) fn pin(conn: &Connection, id: &str) -> Result<Option<Pin>, CoreError> {
     let sql = format!("SELECT {PIN_COLUMNS} FROM pin WHERE id = ?1");
-    Ok(conn.query_row(&sql, [id], pin_from_row).optional()?)
+    Ok(conn.prepare_cached(&sql)?.query_row([id], pin_from_row).optional()?)
 }
 
 pub(crate) fn ids(conn: &Connection, sql: &str, key: &str) -> Result<Vec<String>, CoreError> {

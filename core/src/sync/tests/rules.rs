@@ -541,15 +541,6 @@ fn fields_that_never_change_and_wrong_forms_are_refused() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let line = made_up(&client, 110, "task", &item.id, "set", "commit_id", json!(commit));
     assert_eq!(say(&server, &client, &line).outcome, LineOutcome::Applied);
-    let mut ahead = made_up(&client, 111, "task", &item.id, "set", "title", json!("Tomorrow's"));
-    let clock = crate::clock::Clock {
-        wall: crate::db::now_millis() + 3 * 86_400_000,
-        counter: 0,
-        device: client.store.device().unwrap(),
-    };
-    ahead["clock"] = json!(clock.to_string());
-    let result = say(&server, &client, &ahead);
-    assert_eq!(result.reason.as_deref(), Some("This device's clock is more than a day ahead of the server's."));
 }
 
 #[test]
@@ -1028,4 +1019,552 @@ fn a_renamed_module_is_one_row() {
     assert_eq!(answer.changes.rows.values().map(Vec::len).sum::<usize>(), 1);
     client.sync(&server);
     assert_same(&server, &client, "after the rename");
+}
+
+// MARK: Lines nobody's own store would make
+
+/// What a store makes of a server's export; an error when it can't be brought in again.
+fn import_again(server: &Server) -> Result<crate::transfer::ImportSummary, CoreError> {
+    ProjectStore::open(IN_MEMORY.into()).unwrap().import_json(server.store.export_json().unwrap(), ImportMode::Replace)
+}
+
+#[test]
+fn a_line_meets_the_rules_of_the_stores_own_methods() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let s = &server.store;
+    let item = task(s, &project, "Item");
+    let label = s.create_label(project.id.clone(), "Bug".into(), "red".into()).unwrap();
+    let cycle = s.create_cycle(project.id.clone(), "One".into(), "2026-01-01".into(), "2026-01-31".into()).unwrap();
+    s.connect_task(item.id.clone(), "github".into(), "o/r#1".into(), String::new()).unwrap();
+    let outside = s.outside_links(None, None).unwrap().remove(0);
+    client.sync(&server);
+    let before = view(s, &client.user, "seq");
+    let (p, todo) = (&project.id, lane(s, &project, TaskStatus::Todo).id);
+    let max = i64::MAX;
+    let lines = [
+        ("cycle", cycle.id.as_str(), "set", "name", json!(" ")),
+        (
+            "cycle",
+            "c",
+            "create",
+            "",
+            json!({"id": "c", "project_id": p, "name": "", "start_date": "2026-01-01", "end_date": "2026-01-02", "sort_order": 1}),
+        ),
+        (
+            "cycle",
+            "c",
+            "create",
+            "",
+            json!({"id": "c", "project_id": p, "name": "x", "start_date": "2026-01-03", "end_date": "2026-01-02", "sort_order": 1}),
+        ),
+        ("label", label.id.as_str(), "set", "sort_order", json!(max)),
+        (
+            "label",
+            "l",
+            "create",
+            "",
+            json!({"id": "l", "project_id": p, "name": "x", "color": "red", "sort_order": max}),
+        ),
+        (
+            "lane",
+            "n",
+            "create",
+            "",
+            json!({"id": "n", "project_id": p, "name": "x", "status": "todo", "sort_order": -5}),
+        ),
+        (
+            "pin",
+            "i",
+            "create",
+            "",
+            json!({"id": "i", "project_id": p, "kind": "task", "item_id": item.id, "sort_order": max}),
+        ),
+        (
+            "task",
+            "t",
+            "create",
+            "",
+            json!({"id": "t", "project_id": p, "lane_id": todo, "title": "x", "status": "todo", "priority": "none", "sort_order": max, "created_at": 1}),
+        ),
+        // A comma would split it in two wherever a task's labels are read.
+        (
+            "label",
+            "a,b",
+            "create",
+            "",
+            json!({"id": "a,b", "project_id": p, "name": "x", "color": "red", "sort_order": 1}),
+        ),
+        (
+            "label",
+            "a\nb",
+            "create",
+            "",
+            json!({"id": "a\nb", "project_id": p, "name": "x", "color": "red", "sort_order": 1}),
+        ),
+        (
+            "project",
+            "q",
+            "create",
+            "",
+            json!({"id": "q", "name": "No key", "color": "red", "sort_order": 1, "created_at": 1}),
+        ),
+        ("project", p.as_str(), "set", "color", json!("")),
+        ("project", p.as_str(), "set", "theme_colors", json!([" #aabbcc"])),
+        ("outside", outside.id.as_str(), "set", "agreed", json!("not an object")),
+        ("outside", outside.id.as_str(), "set", "outside_id", json!(" ")),
+    ];
+    for (seq, (entity, id, op, field, new)) in (200..).zip(lines) {
+        let result = say(&server, &client, &made_up(&client, seq, entity, id, op, field, new.clone()));
+        assert_eq!(result.outcome, LineOutcome::Refused, "{entity} {op} {field} {new}");
+        assert!(result.reason.is_some_and(|reason| reason.ends_with('.')), "{entity} {op} {field}");
+    }
+    assert_eq!(view(s, &client.user, "seq"), before);
+    s.create_label(project.id.clone(), "Next".into(), "red".into()).unwrap();
+    import_again(&server).unwrap();
+}
+
+#[test]
+fn times_and_the_agents_name_are_kept_within_reason() {
+    let (server, project, [client]) = team([SyncRole::Member]);
+    let todo = lane(&server.store, &project, TaskStatus::Todo).id;
+    let row = json!({"id": "t", "project_id": project.id, "lane_id": todo, "title": "x", "status": "todo",
+        "priority": "none", "sort_order": 1, "created_at": i64::MAX, "agent": "codex", "agent_session": "working"});
+    let mut create = made_up(&client, 300, "task", "t", "create", "", row);
+    create["at"] = json!(i64::MIN);
+    create["actor"] = json!(format!(" cla\u{0}ude{}", "e".repeat(5000)));
+    let mut edit = made_up(&client, 301, "task", "t", "set", "title", json!("y"));
+    edit["at"] = json!(i64::MAX);
+    let mut again = made_up(&client, 302, "task", "t", "set", "title", json!("z"));
+    again["at"] = json!(i64::MIN);
+    for line in [create, edit, again] {
+        assert_eq!(say(&server, &client, &line).outcome, LineOutcome::Applied);
+    }
+    let limit = crate::db::now_millis() + 2 * 86_400_000;
+    let made = server.store.task("t".into()).unwrap().unwrap();
+    assert!((0..limit).contains(&made.created_at));
+    for change in server.store.task_history("t".into()).unwrap() {
+        assert!((0..limit).contains(&change.at), "{change:?}");
+        assert!(change.actor.len() < 200 && !change.actor.contains('\0'), "{change:?}");
+    }
+    let claims = "SELECT COUNT(*) FROM change_feed WHERE new LIKE '%agent%'";
+    assert_eq!(count(&server.store, claims), 0, "a claim is never in a line");
+}
+
+#[test]
+fn the_backlog_stays_first() {
+    let (server, project, [client]) = team([SyncRole::Member]);
+    let mut lanes: Vec<String> =
+        server.store.lanes(project.id.clone()).unwrap().into_iter().map(|lane| lane.id).collect();
+    lanes.reverse();
+    let line = made_up(&client, 300, "project", &project.id, "order", "lanes", json!(lanes));
+    assert_eq!(say(&server, &client, &line).outcome, LineOutcome::Applied);
+    let statuses: Vec<_> = server.store.lanes(project.id).unwrap().into_iter().map(|lane| lane.status).collect();
+    assert_eq!(statuses, [TaskStatus::Backlog, TaskStatus::Done, TaskStatus::Doing, TaskStatus::Todo]);
+}
+
+#[test]
+fn a_hidden_outside_item_isnt_named_in_any_spelling() {
+    let (server, open, [mut client]) = team([SyncRole::Member]);
+    let secret = server.store.create_project("Secret".into()).unwrap();
+    hide(&mut client, &secret);
+    let hidden = task(&server.store, &secret, "Hidden");
+    server.store.connect_task(hidden.id, "github".into(), "o/r#1".into(), String::new()).unwrap();
+    let mine = task(&server.store, &open, "Mine");
+    client.sync(&server);
+    let row = json!({"id": "x", "task_id": mine.id, "connector": "GitHub", "outside_id": "o/r#1", "created_at": 1});
+    let result = say(&server, &client, &made_up(&client, 300, "outside", "x", "create", "", row));
+    assert_eq!(result.reason.as_deref(), Some("That link can't be added."));
+}
+
+#[test]
+fn another_devices_line_id_is_refused_alone() {
+    let (server, project, [mut ann, ben]) = team([SyncRole::Member, SyncRole::Member]);
+    let item = task(&ann.store, &project, "Item");
+    ann.sync(&server);
+    let theirs = select(&server.store, "SELECT origin FROM change_feed WHERE origin != '' LIMIT 1")[0][0].clone();
+    let mut line = made_up(&ben, 300, "task", &item.id, "set", "title", json!("x"));
+    line["id"] = theirs;
+    assert_eq!(say(&server, &ben, &line).outcome, LineOutcome::Refused);
+}
+
+// MARK: Dates and commits, which come in two lines
+
+fn set_dates(store: &ProjectStore, id: &str, start: &str, end: &str) {
+    let cycle = crate::db::cycle(&store.tests_connection(), id).unwrap();
+    store.update_cycle(crate::model::Cycle { start_date: start.into(), end_date: end.into(), ..cycle }).unwrap();
+}
+
+fn dates(store: &ProjectStore, id: &str) -> (String, String) {
+    let cycle = crate::db::cycle(&store.tests_connection(), id).unwrap();
+    (cycle.start_date, cycle.end_date)
+}
+
+#[test]
+fn a_cycle_never_ends_before_it_starts() {
+    for ann_first in [true, false] {
+        let (server, project, [mut ann, mut ben]) = team([SyncRole::Member, SyncRole::Member]);
+        let cycle = server
+            .store
+            .create_cycle(project.id.clone(), "One".into(), "2026-01-10".into(), "2026-01-20".into())
+            .unwrap();
+        ann.sync(&server);
+        ben.sync(&server);
+        set_dates(&ann.store, &cycle.id, "2026-01-10", "2026-01-12");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        // The later edit stays as it was made; the other date moves to it.
+        set_dates(&ben.store, &cycle.id, "2026-01-15", "2026-01-20");
+        let both = if ann_first { [&mut ann, &mut ben] } else { [&mut ben, &mut ann] };
+        for client in both {
+            client.sync(&server);
+        }
+        ann.sync(&server);
+        ben.sync(&server);
+        for store in [&server.store, &ann.store, &ben.store] {
+            assert_eq!(dates(store, &cycle.id), ("2026-01-15".into(), "2026-01-15".into()), "{ann_first}");
+        }
+        assert_same(&server, &ann, "after both edits");
+        assert_same(&server, &ben, "after both edits");
+        assert_eq!(ann.mismatches + ben.mismatches, 0);
+        import_again(&server).unwrap();
+    }
+}
+
+#[test]
+fn dates_sent_in_two_requests_arrive_as_they_were_set() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let cycle =
+        server.store.create_cycle(project.id.clone(), "One".into(), "2026-01-10".into(), "2026-01-20".into()).unwrap();
+    client.sync(&server);
+    for (start, end) in [("2026-01-01", "2026-01-05"), ("2026-03-01", "2026-03-05"), ("2026-02-01", "2026-02-05")] {
+        set_dates(&client.store, &cycle.id, start, end);
+        client.step(&server, 1);
+        let (first, last) = dates(&server.store, &cycle.id);
+        assert!(first <= last, "{first} to {last} between the requests");
+        assert_eq!(dates(&client.store, &cycle.id), (start.into(), end.into()), "what the user set shows");
+        client.sync(&server);
+        assert_eq!(dates(&server.store, &cycle.id), (start.into(), end.into()));
+        assert_same(&server, &client, "after the second request");
+    }
+}
+
+#[test]
+fn an_unsent_date_and_the_servers_other_one_fit_here_too() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let cycle =
+        server.store.create_cycle(project.id.clone(), "One".into(), "2026-01-10".into(), "2026-01-20".into()).unwrap();
+    client.sync(&server);
+    let asked = client.store.sync_request(MAX_LINES).unwrap();
+    set_dates(&client.store, &cycle.id, "2026-01-10", "2026-01-12");
+    set_dates(&server.store, &cycle.id, "2026-01-15", "2026-01-20");
+    let answer = server.answer(&asked.request, &client.user).unwrap();
+    client.take(&server, &asked, &answer);
+    assert_eq!(dates(&client.store, &cycle.id), ("2026-01-12".into(), "2026-01-12".into()));
+}
+
+#[test]
+fn a_commit_has_its_time_or_isnt_linked() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    client.sync(&server);
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let line = made_up(&client, 300, "task", &item.id, "set", "commit_id", json!(id));
+    say(&server, &client, &line);
+    import_again(&server).unwrap();
+    client.sync(&server);
+
+    // The store's own client never sends one without the other.
+    let link = |commit: Option<&str>| {
+        let connection = client.store.tests_connection();
+        let task = crate::db::task(&connection, &item.id).unwrap();
+        let date = commit.map(|_| "2026-12-06T12:34:56+05:30".to_string());
+        let task = TaskItem { commit_id: commit.map(str::to_string), commit_date: date, ..task };
+        crate::db::upsert_task(&connection, &task).unwrap();
+    };
+    retitle(&client.store, &item.id, "Before");
+    link(Some(id));
+    for limit in [2, 1] {
+        let asked = client.store.sync_request(limit).unwrap();
+        let answer = server.answer(&asked.request, &client.user).unwrap();
+        client.store.sync_take(&asked, &answer).unwrap();
+        import_again(&server).unwrap();
+    }
+    assert_eq!(client.store.sync_pending().unwrap(), 0);
+    assert_eq!(server.store.task(item.id.clone()).unwrap().unwrap().commit_id.as_deref(), Some(id));
+    assert_same(&server, &client, "with a commit");
+}
+
+// MARK: Copies, clocks and late answers
+
+/// Sets a store's edit clock as far ahead as it would be after an edit by a device that is.
+fn put_ahead(store: &ProjectStore, by: i64) {
+    let device = store.device().unwrap();
+    let clock = crate::clock::Clock { wall: crate::db::now_millis() + by, counter: 0, device };
+    store.tests_connection().execute("UPDATE device SET clock = ?1", [clock.to_string()]).unwrap();
+}
+
+/// A copy of a store, with its device id and clock, and the folder it is in.
+fn copy_of(store: &ProjectStore, hosted: bool) -> (Arc<ProjectStore>, std::path::PathBuf) {
+    let folder = std::env::temp_dir().join(format!("openboard-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("copy.sqlite").to_string_lossy().into_owned();
+    store.tests_connection().execute("VACUUM INTO ?1", [&path]).unwrap();
+    let copy = if hosted { ProjectStore::open_hosted(path) } else { ProjectStore::open(path) }.unwrap();
+    (copy, folder)
+}
+
+#[test]
+fn a_copy_with_the_same_clock_loses_no_edit() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    client.sync(&server);
+    // Someone's clock runs ahead, so everybody's edit clocks only count up until time gets there.
+    put_ahead(&client.store, 600_000);
+    let (copy, folder) = copy_of(&client.store, false);
+    retitle(&client.store, &item.id, "On the first");
+    client.sync(&server);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let mut second = Client { store: copy, user: client.user.clone(), mismatches: 0, conflicts: 0 };
+    retitle(&second.store, &item.id, "On the copy");
+    let of = |client: &Client| client.store.sync_request(1).unwrap().request;
+    assert_eq!(
+        of(&second).lines[0]["clock"],
+        select(&server.store, "SELECT clock FROM change_feed ORDER BY seq DESC LIMIT 1")[0][0]
+    );
+    second.sync(&server);
+    assert_eq!(second.conflicts, 1);
+    client.sync(&server);
+    assert_eq!(title(&second.store, &item.id), title(&server.store, &item.id));
+    let kept = "SELECT COUNT(*) FROM task_change WHERE new_value = 'On the copy'";
+    assert_eq!(count(&server.store, kept), 1, "the copy's edit is nowhere");
+    drop(second);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_restored_server_is_noticed_when_clocks_only_count() {
+    let (mut server, project, [mut client]) = team([SyncRole::Member]);
+    let (one, two) = (task(&server.store, &project, "One"), task(&server.store, &project, "Two"));
+    put_ahead(&server.store, 600_000);
+    let (copy, folder) = copy_of(&server.store, true);
+    retitle(&server.store, &one.id, "Lost");
+    client.sync(&server);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    server.store = copy;
+    retitle(&server.store, &two.id, "New");
+    client.sync(&server);
+    assert_same(&server, &client, "after the restore");
+    drop(server);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn an_edit_from_a_clock_days_ahead_counts_as_made_now() {
+    let (server, project, [mut ann, mut ben]) = team([SyncRole::Member, SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    ann.sync(&server);
+    ben.sync(&server);
+    put_ahead(&ann.store, 400 * 86_400_000);
+    retitle(&ann.store, &item.id, "Next year");
+    let made = task(&ann.store, &project, "Made next year");
+    ann.sync(&server);
+    assert_eq!(ann.refused(), [""; 0]);
+    assert_eq!(title(&server.store, &item.id), "Next year");
+    assert!(server.store.task(made.id).unwrap().is_some());
+    // It doesn't carry the others along, and doesn't win over what they do later.
+    ben.sync(&server);
+    let clock = select(&ben.store, "SELECT clock FROM device")[0][0].as_str().unwrap().to_string();
+    assert!(crate::clock::Clock::parse(&clock).unwrap().wall < crate::db::now_millis() + 86_400_000);
+    retitle(&ben.store, &item.id, "Today");
+    ben.sync(&server);
+    ann.sync(&server);
+    assert_eq!(title(&ann.store, &item.id), "Today");
+    assert_same(&server, &ann, "with a clock ahead");
+}
+
+#[test]
+fn a_server_whose_time_went_back_still_takes_edits() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    // Its edit clock knows a later time than the system has now.
+    put_ahead(&server.store, 3 * 86_400_000);
+    retitle(&server.store, &item.id, "Browser");
+    client.sync(&server);
+    retitle(&client.store, &item.id, "Desktop");
+    client.sync(&server);
+    assert_eq!(client.refused(), [""; 0]);
+    assert_eq!(title(&server.store, &item.id), "Desktop");
+    retitle(&server.store, &item.id, "Browser again");
+    client.sync(&server);
+    assert_eq!(title(&client.store, &item.id), "Browser again");
+}
+
+#[test]
+fn an_answer_from_before_access_was_given_is_dropped() {
+    let (server, _, [mut client]) = team([SyncRole::Member]);
+    let secret = server.store.create_project("Secret".into()).unwrap();
+    let item = task(&server.store, &secret, "Item");
+    hide(&mut client, &secret);
+    client.sync(&server);
+    let (asked, late) = send(&client, &server);
+    // Another process of the same store hears of the new access, which is no change in the feed.
+    client.user.grants.clear();
+    client.sync(&server);
+    retitle(&client.store, &item.id, "Unsent");
+    assert!(client.store.sync_take(&asked, &late).unwrap().dropped);
+    assert_eq!(title(&client.store, &item.id), "Unsent");
+    client.sync(&server);
+    assert_eq!(title(&server.store, &item.id), "Unsent");
+}
+
+#[test]
+fn a_deleted_items_number_isnt_given_again() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    task(&server.store, &project, "One");
+    let two = task(&server.store, &project, "Two");
+    let file = server.store.export_json().unwrap();
+    server.store.delete_task(two.id.clone()).unwrap();
+    client.sync(&server);
+    let new = task(&client.store, &project, "New");
+    client.sync(&server);
+    assert_eq!(client.store.task(new.id).unwrap().unwrap().number, 3);
+    // Brought back from a file, it is what it was.
+    client.store.import_json(file, ImportMode::Merge).unwrap();
+    client.sync(&server);
+    assert_eq!(server.store.task(two.id).unwrap().unwrap().number, 2);
+    assert_same(&server, &client, "with the item back");
+}
+
+#[test]
+fn items_from_a_file_keep_their_numbers() {
+    let (server, _, [mut client]) = team([SyncRole::Member]);
+    let source = ProjectStore::open(IN_MEMORY.into()).unwrap();
+    let project = source.create_project("Brought in".into()).unwrap();
+    // The file has them lane by lane, not by number.
+    for index in 0..6 {
+        let status = if index % 2 == 0 { TaskStatus::Todo } else { TaskStatus::Doing };
+        source.create_task(lane(&source, &project, status).id, format!("{}", index + 1), false).unwrap();
+    }
+    client.store.import_json(source.export_json().unwrap(), ImportMode::Merge).unwrap();
+    client.sync(&server);
+    for item in server.store.tasks(project.id).unwrap() {
+        assert_eq!(item.number.to_string(), item.title);
+    }
+}
+
+#[test]
+fn a_forgotten_project_isnt_in_the_file() {
+    let folder = std::env::temp_dir().join(format!("openboard-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("replica.sqlite");
+    let (server, open, [mut client]) = team([SyncRole::Member]);
+    client.store = ProjectStore::open(path.to_string_lossy().into_owned()).unwrap();
+    client.store.sync_bind(binding_for(&client.user)).unwrap();
+    let secret = server.store.create_project("Moonshot".into()).unwrap();
+    for index in 0..60 {
+        let item = task(&server.store, &secret, &format!("Moonshot {index}"));
+        let notes = "Moonshot notes ".repeat(if index % 9 == 0 { 900 } else { 20 });
+        server.store.update_task(TaskItem { notes, ..item }).unwrap();
+    }
+    let (mine, hidden) = (task(&server.store, &open, "Mine"), task(&server.store, &secret, "Moonshot link"));
+    let link = server.store.create_item_link(mine.id, LinkKind::Relates, Some(hidden.id.clone()), None).unwrap();
+    client.sync(&server);
+    let found = |word: &str| {
+        let holds = |name: &str| {
+            let bytes = std::fs::read(folder.join(name)).unwrap_or_default();
+            bytes.windows(word.len()).any(|window| window == word.as_bytes())
+        };
+        [holds("replica.sqlite"), holds("replica.sqlite-wal")]
+    };
+    assert_ne!(found("Moonshot"), [false; 2]);
+    hide(&mut client, &secret);
+    client.sync(&server);
+    assert_eq!(found("Moonshot"), [false; 2], "its text is still in the file or its log");
+    for id in [&hidden.id, &link.id] {
+        let sql = format!("SELECT COUNT(*) FROM change_feed WHERE entity_id = '{id}' OR new LIKE '%{id}%'");
+        assert_eq!(count(&client.store, &sql), 0, "a feed row names {id}");
+    }
+    drop(client);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A take with much waiting looks at what the server changed, not at everything that waits.
+#[test]
+fn a_take_leaves_alone_what_the_server_did_not_change() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let items: Vec<TaskItem> = (0..50).map(|index| task(&server.store, &project, &format!("{index}"))).collect();
+    client.sync(&server);
+    for item in &items {
+        for round in 0..4 {
+            retitle(&client.store, &item.id, &format!("Mine {round}"));
+        }
+    }
+    retitle(&server.store, &items[0].id, "Theirs");
+    let asked = client.store.sync_request(1).unwrap();
+    let answer = server.answer(&asked.request, &client.user).unwrap();
+    let before = client.store.rows_written();
+    client.take(&server, &asked, &answer);
+    let written = client.store.rows_written() - before;
+    assert!(written < 30, "{written} rows written for one item");
+    assert!(items.iter().all(|item| title(&client.store, &item.id) == "Mine 3"));
+}
+
+#[test]
+fn a_new_item_in_a_lane_retyped_there_has_the_lanes_status() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    client.sync(&server);
+    let todo = lane(&server.store, &project, TaskStatus::Todo);
+    let item = task(&client.store, &project, "New here");
+    server.store.set_lane_status(todo.id, TaskStatus::Doing).unwrap();
+    // Sends nothing yet, so the item still waits.
+    let mut asked = client.store.sync_request(1).unwrap();
+    asked.request.lines.clear();
+    asked.last = asked.pushed;
+    let answer = server.answer(&asked.request, &client.user).unwrap();
+    client.take(&server, &asked, &answer);
+    let status = client.store.task(item.id).unwrap().unwrap().status;
+    assert_eq!(status, TaskStatus::Doing);
+    client.sync(&server);
+    assert_same(&server, &client, "at the end");
+}
+
+/// The server's row takes the place of a link made here, which waits behind the delete of that row.
+#[test]
+fn an_outside_link_made_anew_here_stays_when_the_server_changes_the_old_one() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    server.store.connect_task(item.id.clone(), "github".into(), "o/r#1".into(), String::new()).unwrap();
+    client.sync(&server);
+    client.store.disconnect_task(item.id.clone(), "github".into()).unwrap();
+    client.store.connect_task(item.id.clone(), "github".into(), "o/r#2".into(), String::new()).unwrap();
+    server.store.set_outside_state(item.id.clone(), "github".into(), "{\"a\":1}".into()).unwrap();
+    let mut asked = client.store.sync_request(1).unwrap();
+    asked.request.lines.clear();
+    asked.last = asked.pushed;
+    let answer = server.answer(&asked.request, &client.user).unwrap();
+    client.take(&server, &asked, &answer);
+    let links = select(&client.store, "SELECT outside_id FROM outside_link");
+    assert_eq!(links, [[json!("o/r#2")]]);
+}
+
+/// A file can bring an item that is here with another number.
+#[test]
+fn a_waiting_number_from_a_file_makes_way_for_the_servers() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    client.sync(&server);
+    let file = client.store.export_json().unwrap().replace("\"number\": 1,", "\"number\": 7,");
+    client.store.import_json(file, crate::transfer::ImportMode::Merge).unwrap();
+    assert_eq!(client.store.task(item.id.clone()).unwrap().unwrap().number, 7);
+    for index in 2..=7 {
+        assert_eq!(task(&server.store, &project, "Theirs").number, index);
+    }
+    let mut asked = client.store.sync_request(1).unwrap();
+    asked.request.lines.clear();
+    asked.last = asked.pushed;
+    let answer = server.answer(&asked.request, &client.user).unwrap();
+    client.take(&server, &asked, &answer);
+    assert_eq!(count(&client.store, "SELECT count(DISTINCT number) FROM task"), 7);
+    client.sync(&server);
+    assert_eq!(client.store.task(item.id).unwrap().unwrap().number, 1);
+    assert_same(&server, &client, "at the end");
 }

@@ -11,6 +11,7 @@ use rusqlite::types::Value as Sql;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::db;
 use crate::model::{Lane, Project, TaskItem, TaskStatus};
 use crate::store::IN_MEMORY;
 
@@ -332,4 +333,188 @@ fn speed() {
     eprintln!("of which a digest: {:?} ({} characters)", started.elapsed(), digest.len());
     drop(connection);
     assert_same(&server, &client, "at the end");
+}
+
+/// How long a take is with many edits waiting, and how that grows. Run like `speed`.
+#[test]
+#[ignore = "measures; run it in release"]
+fn speed_with_edits_waiting() {
+    for (items, waiting, big) in [(1000, 250, 0), (1000, 1000, 0), (1000, 4000, 0), (4000, 4000, 0), (1000, 1000, 2)] {
+        let server = Server::new();
+        let project = server.store.create_project("Big".into()).unwrap();
+        let lanes = server.store.lanes(project.id.clone()).unwrap();
+        let tasks: Vec<TaskItem> = (0..items)
+            .map(|index| server.store.create_task(lanes[index % 4].id.clone(), format!("{index}"), false).unwrap())
+            .collect();
+        let mut client = Client::new(User::new("ann", SyncRole::Member));
+        client.sync(&server);
+        for index in 0..waiting {
+            let task = client.store.task(tasks[index % items].id.clone()).unwrap().unwrap();
+            client.store.update_task(TaskItem { title: format!("Edit {index}"), ..task }).unwrap();
+        }
+        for task in tasks.iter().take(big) {
+            let task = client.store.task(task.id.clone()).unwrap().unwrap();
+            client.store.update_task(TaskItem { notes: "n".repeat(10_000_000), ..task }).unwrap();
+        }
+        let (mut asks, mut takes) = (Vec::new(), Vec::new());
+        for index in 0..5 {
+            let other = &tasks[items - 1 - index];
+            server.store.update_task(TaskItem { title: "There".into(), ..other.clone() }).unwrap();
+            let started = std::time::Instant::now();
+            let asked = client.store.sync_request(1).unwrap();
+            asks.push(started.elapsed());
+            let answer = server.store.sync_answer(&asked.request, &client.user).unwrap();
+            let started = std::time::Instant::now();
+            client.store.sync_take(&asked, &answer).unwrap();
+            takes.push(started.elapsed());
+        }
+        asks.sort();
+        takes.sort();
+        eprintln!(
+            "{items} items, {waiting} edits and {big} notes of 10 MB waiting: ask {:?}, take {:?}",
+            asks[2], takes[2]
+        );
+    }
+}
+
+/// A big workspace joined project by project, a month of changes, an import and long orders. Run like
+/// `speed`.
+#[test]
+#[ignore = "measures; run it in release"]
+fn speed_of_a_big_workspace() {
+    let timed = |what: &str, started: std::time::Instant| eprintln!("{what}: {:?}", started.elapsed());
+    let server = Server::new();
+    let source = big_store();
+    let file = source.export_json().unwrap();
+    let started = std::time::Instant::now();
+    server.store.import_json(file.clone(), crate::transfer::ImportMode::Merge).unwrap();
+    timed("20,000 items in 200 projects, imported on the server", started);
+    let tasks: Vec<TaskItem> = server
+        .store
+        .projects(true)
+        .unwrap()
+        .into_iter()
+        .flat_map(|project| server.store.tasks(project.id).unwrap())
+        .collect();
+    let edit = |round: usize| {
+        for task in &tasks {
+            let notes = format!("Round {round}. {}", "Some notes. ".repeat(10));
+            let title = format!("{} in {round}", task.title);
+            server.store.update_task(TaskItem { notes, title, ..task.clone() }).unwrap();
+        }
+    };
+    edit(1);
+    let client = Client::new(User::new("ann", SyncRole::Member));
+    let asked = client.store.sync_request(1).unwrap();
+    let answer = server.store.sync_answer(&asked.request, &client.user).unwrap();
+    client.store.sync_take(&asked, &answer).unwrap();
+    let (mut held, mut longest, mut taking) =
+        (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
+    for project in &answer.missing {
+        let started = std::time::Instant::now();
+        let state = server.store.sync_project(project, &client.user).unwrap();
+        held += started.elapsed();
+        longest = longest.max(started.elapsed());
+        let started = std::time::Instant::now();
+        client.store.sync_take_project(&state).unwrap();
+        taking += started.elapsed();
+    }
+    eprintln!("joined: the server was held {held:?}, at most {longest:?} at a time; the client took {taking:?}");
+    edit(2);
+    let asked = client.store.sync_request(1).unwrap();
+    let started = std::time::Instant::now();
+    let answer = server.store.sync_answer(&asked.request, &client.user).unwrap();
+    timed("the answer when every item has changed", started);
+    let started = std::time::Instant::now();
+    client.store.sync_take(&asked, &answer).unwrap();
+    timed("taking it", started);
+
+    let project = server.store.projects(true).unwrap().remove(0);
+    let lane = lane(&server.store, &project, TaskStatus::Todo);
+    let ids: Vec<String> = {
+        let connection = server.store.tests_connection();
+        connection.execute_batch("BEGIN").unwrap();
+        let ids = (0..20_000)
+            .map(|index| {
+                let task = TaskItem {
+                    id: format!("long-{index}"),
+                    project_id: project.id.clone(),
+                    lane_id: lane.id.clone(),
+                    number: 1000 + index,
+                    sort_order: index,
+                    ..tasks[0].clone()
+                };
+                db::write_task(&connection, &task).unwrap();
+                task.id
+            })
+            .collect();
+        connection.execute_batch("COMMIT").unwrap();
+        ids
+    };
+    let device = "0123456789abcdef";
+    let line = |seq: i64, new: Value| {
+        let clock = crate::clock::Clock { wall: db::now_millis() + 1000 * seq, counter: 0, device: device.into() };
+        json!({"id": format!("{device}:{seq}"), "clock": clock.to_string(), "at": 1, "device": device, "actor": "",
+            "entity": "lane", "entity_id": lane.id, "op": "order", "field": "tasks", "old": null, "new": new})
+    };
+    let again = vec![ids[19_999].clone(); 400_000];
+    for (what, seq, order) in [("an order of 20,000 items", 1, ids), ("one id 400,000 times", 2, again)] {
+        let request = SyncRequest {
+            device: device.into(),
+            core: CORE_VERSION,
+            cursor: None,
+            have: vec![],
+            lines: vec![line(seq, json!(order))],
+        };
+        let started = std::time::Instant::now();
+        server.store.sync_answer(&request, &client.user).unwrap();
+        timed(what, started);
+    }
+}
+
+/// A workspace of 20,000 items that joins a server, sent 500 lines at a time. Run like `speed`.
+#[test]
+#[ignore = "measures; run it in release"]
+fn speed_of_sharing_a_big_workspace() {
+    let source = big_store();
+    let file = source.export_json().unwrap();
+    let shared = Client::new(User::new("ben", SyncRole::Member));
+    let other = Server::new();
+    shared.store.import_json(file, crate::transfer::ImportMode::Merge).unwrap();
+    let waiting = shared.store.sync_pending().unwrap();
+    let zero = std::time::Duration::ZERO;
+    let (mut asks, mut answers, mut takes, mut loads, mut loaded) = (zero, zero, zero, zero, 0);
+    for _ in 0..12 {
+        let at = std::time::Instant::now();
+        let asked = shared.store.sync_request(MAX_LINES).unwrap();
+        asks += at.elapsed();
+        let at = std::time::Instant::now();
+        let answer = other.store.sync_answer(&asked.request, &shared.user).unwrap();
+        answers += at.elapsed();
+        let at = std::time::Instant::now();
+        let taken = shared.store.sync_take(&asked, &answer).unwrap();
+        takes += at.elapsed();
+        for project in &taken.missing {
+            let state = other.store.sync_project(project, &shared.user).unwrap();
+            let at = std::time::Instant::now();
+            shared.store.sync_take_project(&state).unwrap();
+            loads += at.elapsed();
+            loaded += 1;
+        }
+    }
+    eprintln!(
+        "12 requests of {waiting} waiting lines: ask {asks:?}, answer {answers:?}, take {takes:?}, {loaded} projects {loads:?}"
+    );
+}
+
+fn big_store() -> std::sync::Arc<ProjectStore> {
+    let source = ProjectStore::open(IN_MEMORY.into()).unwrap();
+    for index in 0..200 {
+        let project = source.create_project(format!("Project {index}")).unwrap();
+        let lanes = source.lanes(project.id).unwrap();
+        for at in 0..100 {
+            source.create_task(lanes[at % 4].id.clone(), format!("Item {at}"), false).unwrap();
+        }
+    }
+    source
 }

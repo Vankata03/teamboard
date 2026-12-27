@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::model::{Cycle, LinkKind, Module, NewProject, PinKind, Priority, SwimlaneMove, TaskKind, TaskLabel};
+use crate::model::{LinkKind, Module, NewProject, PinKind, Priority, SwimlaneMove, TaskKind, TaskLabel};
 use crate::transfer::ImportMode;
 
 /// SplitMix64: small, and the same on every platform.
@@ -100,14 +100,21 @@ fn edit(store: &ProjectStore, random: &mut Random, files: &mut Vec<String>) -> &
             let start = format!("2026-01-{:02}", 1 + random.below(20));
             done!("create cycle", store.create_cycle(id, random.word(), start, "2026-02-01".into()))
         }
-        25 => {
-            let start_date = format!("2025-01-{:02}", 1 + random.below(20));
-            let cycle = Cycle { start_date, end_date: "2025-03-01".into(), ..some!(&cycles) };
+        25 | 42 => {
+            // Often one date alone, so that two devices each move another one.
+            let mut cycle = some!(&cycles);
+            let both = random.chance(20);
+            if both || random.chance(50) {
+                cycle.start_date = format!("2026-01-{:02}", 1 + random.below(28));
+            }
+            if both || random.chance(50) {
+                cycle.end_date = format!("2026-01-{:02}", 1 + random.below(28));
+            }
             done!("update cycle", store.update_cycle(cycle))
         }
-        26 => done!("delete cycle", store.delete_cycle(some!(&cycles).id)),
-        27..=39 => done!("create task", store.create_task(some!(&lanes).id, random.word(), random.chance(50))),
-        40..=54 => {
+        26 if random.chance(50) => done!("delete cycle", store.delete_cycle(some!(&cycles).id)),
+        26..=39 => done!("create task", store.create_task(some!(&lanes).id, random.word(), random.chance(50))),
+        40 | 41 | 43..=54 => {
             let saved = some!(&tasks);
             let mut task = saved.clone();
             match random.below(7) {
@@ -202,17 +209,54 @@ fn claim(store: &ProjectStore, random: &mut Random) {
 fn assert_unsent_edits_show(client: &Client, when: &str) {
     let texts = ["title", "notes", "name", "description", "color", "priority", "kind", "due_date"];
     let lines = client.store.sync_request(MAX_LINES).unwrap().request.lines;
-    let newest: BTreeMap<_, _> = lines
-        .iter()
-        .filter(|line| line["op"] == "set" && texts.contains(&line["field"].as_str().unwrap()))
-        .map(|line| ((line["entity"].to_string(), line["entity_id"].to_string(), line["field"].to_string()), line))
-        .collect();
+    let mut newest: BTreeMap<(String, String, String), Value> = BTreeMap::new();
+    for line in &lines {
+        let of = |key: &str| line[key].as_str().unwrap().to_string();
+        let (entity, id) = (of("entity"), of("entity_id"));
+        if of("op") == "set" && texts.contains(&of("field").as_str()) {
+            newest.insert((entity, id, of("field")), line.clone());
+        } else if of("op") == "create" {
+            // From a file, after a delete: what was typed before went with the old one. If the server has
+            // the item, its row shows until the server has compared the two, field by field.
+            newest.retain(|key, _| (&key.0, &key.1) != (&entity, &id));
+        }
+    }
     for line in newest.values() {
         let of = |key: &str| line[key].as_str().unwrap();
         // Not there any more when the server or a later edit deleted it.
         if let Some(row) = state::row(&client.store.tests_connection(), of("entity"), of("entity_id")).unwrap() {
             assert_eq!(row[of("field")], line["new"], "{when}: an unsent edit is gone: {line}");
         }
+    }
+}
+
+/// What holds in every store at any time, also between two halves of what somebody did.
+fn assert_sound(store: &ProjectStore, when: &str) {
+    for (what, sql) in [
+        (
+            "an item without its lane's status",
+            "SELECT t.id FROM task t JOIN lane l ON l.id = t.lane_id WHERE l.status != t.status",
+        ),
+        (
+            "an item in a lane of another project",
+            "SELECT t.id FROM task t JOIN lane l ON l.id = t.lane_id WHERE l.project_id != t.project_id",
+        ),
+        ("a cycle that ends before it starts", "SELECT id FROM cycle WHERE start_date > end_date"),
+        (
+            "a number given twice",
+            "SELECT project_id, number, group_concat(id) FROM task GROUP BY 1, 2 HAVING count(*) > 1",
+        ),
+        ("a key given twice", "SELECT key FROM project GROUP BY 1 HAVING count(*) > 1"),
+    ] {
+        assert_eq!(select(store, sql), Vec::<Vec<Value>>::new(), "{when}: {what}");
+    }
+}
+
+/// Whatever people did, the file they get can be read again.
+fn assert_file_loads(store: &ProjectStore, when: &str) {
+    let fresh = ProjectStore::open(crate::store::IN_MEMORY.into()).unwrap();
+    if let Err(error) = fresh.import_json(store.export_json().unwrap(), ImportMode::Merge) {
+        panic!("{when}: the export file can't be imported: {error}");
     }
 }
 
@@ -263,11 +307,13 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
         Client::new(User::new("ben", SyncRole::Member)),
         Client::new(User::new("cat", if seed.is_multiple_of(4) { SyncRole::Viewer } else { SyncRole::Member })),
     ];
-    // One device's clock runs ten minutes ahead, from its first edit on.
+    // One device's clock runs ten minutes ahead, from its first edit on, or days, which the server
+    // doesn't believe.
     {
         let store = &clients[1].store;
         let device = store.device().unwrap();
-        let ahead = crate::clock::Clock { wall: crate::db::now_millis() + 600_000, counter: 0, device };
+        let ahead = if seed.is_multiple_of(5) { 3 * 86_400_000 } else { 600_000 };
+        let ahead = crate::clock::Clock { wall: crate::db::now_millis() + ahead, counter: 0, device };
         store.tests_connection().execute("UPDATE device SET clock = ?1", [ahead.to_string()]).unwrap();
     }
     let mut backups: Vec<Option<PathBuf>> = vec![None; clients.len()];
@@ -286,6 +332,7 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
             let what = edit(&server.store, &mut random, &mut files);
             if trace {
                 eprintln!("{round} server: {what}");
+                assert_sound(&server.store, &format!("{round} server: {what}"));
             }
         }
         if random.chance(20) {
@@ -315,6 +362,7 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
                 let what = edit(&client.store, &mut random, &mut files);
                 if trace {
                     eprintln!("{round} {name}: {what}");
+                    assert_sound(&client.store, &format!("{round} {name}: {what}"));
                 }
             }
             if random.chance(3) {
@@ -344,6 +392,7 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
                         let what = edit(&client.store, &mut random, &mut files);
                         if trace {
                             eprintln!("{round} {name}, meanwhile: {what}");
+                            assert_sound(&client.store, &format!("{round} {name}, meanwhile: {what}"));
                         }
                     }
                     if random.chance(30) {
@@ -351,6 +400,8 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
                     }
                     client.take(&server, &asked, &answer);
                     assert_unsent_edits_show(client, &format!("seed {seed}, round {round}"));
+                    assert_sound(&client.store, &format!("seed {seed}, round {round}, {name}"));
+                    assert_sound(&server.store, &format!("seed {seed}, round {round}, the server"));
                 }
                 // Merged, and the answer lost.
                 6 => {
@@ -366,6 +417,7 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
                         eprintln!("{round} {name}: synced");
                     }
                     assert_same(&server, client, &format!("seed {seed}, round {round}"));
+                    assert_sound(&client.store, &format!("seed {seed}, round {round}, {name}"));
                 }
             }
         }
@@ -378,8 +430,10 @@ fn run(seed: u64, rounds: usize, went: &mut Went) {
     for client in &mut clients {
         client.sync(&server);
     }
+    assert_file_loads(&server.store, &format!("seed {seed}, the server"));
     for client in &mut clients {
         client.sync(&server);
+        assert_file_loads(&client.store, &format!("seed {seed}, {}", client.user.handle));
         assert_eq!(client.store.sync_pending().unwrap(), 0);
         assert_same(&server, client, &format!("seed {seed}, at the end"));
         assert_eq!(client.mismatches, 0, "seed {seed}: a digest had to repair {}", client.user.handle);
@@ -406,7 +460,7 @@ fn every_client_ends_with_what_the_server_has() {
     let (first, last) = std::env::var("SYNC_SEEDS")
         .ok()
         .and_then(|range| range.split_once("..").map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())))
-        .unwrap_or((13, 19));
+        .unwrap_or((31, 37));
     let next = std::sync::atomic::AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(2, |count| count.get().min(8));
     let threads = std::env::var("SYNC_THREADS").map_or(threads, |count| count.parse().unwrap());
