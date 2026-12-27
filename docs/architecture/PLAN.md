@@ -223,7 +223,10 @@ Each phase ends with a working product.
 
 ### Phase 3: Desktop sync
 
-The core, the server and `openboard-sync` are built and tested against each other; connecting them to the desktop shell, and hosting in the app, is next.
+Everything below is built, and connected in the desktop app. `app/tests/team.mjs` runs the scenario of "Done when" on Windows, with two real apps and a browser, once with a separate server and once with one of the apps hosting; its client is offline for seconds, not a day. Still open before the phase is reached:
+
+- joining, hosting, invite links and the keep-awake option by hand on macOS and Linux, and between two computers on a real network with a firewall
+- a client that was really away for a day
 
 - `openboard-sync`: device sign-in, push, pull, refusal handling, the "forget project" operation, and claims as server calls.
 - **Join a team server** in setup and in Add workspace; invite links; Share this workspace (local to remote server); Leave server.
@@ -247,7 +250,7 @@ The core, the server and `openboard-sync` are built and tested against each othe
 
 ## Trade-offs accepted
 
-- **Size and memory.** The Mac app ships at 3.6 MB and idles at about 26 MB for an empty window. A Tauri app on the system web view is larger and needs more memory, on the order of 100 MB at idle. One code base for every platform and the browser is worth that.
+- **Size and memory.** The Mac app ships at 3.6 MB and idles at about 26 MB for an empty window. A Tauri app on the system web view is larger and needs more memory, on the order of 100 MB at idle. Embedding the server and the sync client grew the Windows installer from 6.2 to 7.7 MB and left idle memory at about 120 MB (private working set, web view included), also while it hosts. One code base for every platform and the browser is worth that.
 - **Platform look.** The native apps follow each platform's controls (Liquid Glass, Fluent, GTK). The new app has one design of its own on every platform.
 - **Web view differences.** WebKit on macOS and Linux and WebView2 on Windows differ in small ways. Linux's WebKitGTK is the weakest of the three. The UI tests run on all three.
 
