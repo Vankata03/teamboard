@@ -107,7 +107,8 @@ fn a_day_offline_ends_with_the_same_data_and_history_everywhere() {
     mac.store().move_lane(done, 0).unwrap();
     pc.store().rename_project(website.clone(), "Website, renamed".into()).unwrap();
     mac.settled();
-    assert!(pc.state().pending > 0);
+    // The state follows the store a moment later.
+    within(SECOND, "unsent edits", || (pc.state().pending > 0).then_some(()));
     assert_eq!(pc.task(&tasks[0]).unwrap().title, "Offline");
 
     network.up();

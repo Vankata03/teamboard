@@ -16,7 +16,7 @@ use crate::account::{Account, Me};
 use crate::error::{Error, Result};
 use crate::replica::{Progress, Replica, ServerInfo, not_bound};
 use crate::tokens::Tokens;
-use crate::transport::{Client, Ended, runtime};
+use crate::transport::{Client, Ended, Events, runtime};
 
 /// How often the store is asked whether another connection changed it. That reads a few bytes of a file
 /// that is in memory.
@@ -35,7 +35,7 @@ const ACCOUNT_AGE: Duration = Duration::from_secs(10 * 60);
 const BUSY_ACCOUNT_AGE: Duration = Duration::from_secs(1);
 /// Live updates that lasted this long were well, so the next attempt needn't wait.
 const LASTED: Duration = Duration::from_secs(60);
-/// Between two revisions taken from the socket, whatever the server sends.
+/// Between two revisions that the engine hears of, whatever the server sends.
 const APART: Duration = Duration::from_millis(10);
 /// A tick that took this much longer than it should: the computer slept.
 const SLEPT: Duration = Duration::from_secs(10);
@@ -506,6 +506,28 @@ impl Running {
     }
 }
 
+/// The next revision, `APART` from the last one at the earliest. It reads on meanwhile and keeps only the
+/// newest: when edits come faster than that, those left unread would hold up what comes after them.
+async fn newest(socket: &mut Events) -> std::result::Result<u64, Ended> {
+    let pause = tokio::time::sleep(APART);
+    tokio::pin!(pause);
+    let mut read = None;
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut pause => break,
+            next = socket.next() => match next {
+                Ok(revision) => read = Some(revision),
+                Err(ended) => return Err(ended),
+            },
+        }
+    }
+    match read {
+        Some(revision) => Ok(revision),
+        None => socket.next().await,
+    }
+}
+
 /// Keeps the socket open until it's aborted, or the server ended it for good.
 async fn follow(client: Client, workspace: String, events: Sender<Event>) {
     let mut wait = FIRST_WAIT;
@@ -514,14 +536,15 @@ async fn follow(client: Client, workspace: String, events: Sender<Event>) {
         if let Ok(mut socket) = client.events(&workspace).await {
             let opened = Instant::now();
             let mut first = true;
+            let mut next = socket.next().await;
             ended = loop {
-                match socket.next().await {
+                match next {
                     Ok(revision) => {
                         if events.send(Event::Revision { revision, first }).is_err() {
                             return;
                         }
                         first = false;
-                        tokio::time::sleep(APART).await;
+                        next = newest(&mut socket).await;
                     }
                     Err(ended) => break ended,
                 }
