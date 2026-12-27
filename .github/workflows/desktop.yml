@@ -129,7 +129,8 @@ jobs:
         run: plutil -extract CFBundleURLTypes json -o - "$(dirname "$APP")/../Info.plist" | grep teamboard
       - name: Check that the installed app takes invite links (Linux)
         if: runner.os == 'Linux'
-        run: dpkg -L "$(dpkg -S "$APP" | cut -d: -f1)" | grep '\.desktop$' | xargs grep x-scheme-handler/teamboard
+        run: |
+          dpkg -L "$(dpkg -S "$APP" | cut -d: -f1)" | grep '\.desktop$' | xargs grep x-scheme-handler/teamboard
 
       # Names without the version, so the site's download links never change.
       - name: Collect the installers
