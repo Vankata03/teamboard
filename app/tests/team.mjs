@@ -346,17 +346,23 @@ async function live(name, pages, id) {
   for (const [who, page] of Object.entries(pages)) {
     const others = Object.entries(pages).filter(([other]) => other !== who);
     const took = Object.fromEntries(others.map(([other]) => [other, []]));
+    const late = {};
     for (let round = 1; round <= 5; round++) {
       const title = `${who} changed this, ${round}`;
       const seen = others.map(async ([other, each]) => [other, await shows(each, title)]);
       const start = await rename(page, id, title);
-      for (const [other, at] of await Promise.all(seen)) took[other].push(at - start);
+      for (const [other, at] of await Promise.all(seen)) {
+        took[other].push(at - start);
+        // One delivery in hundreds is slow, and nobody knows why yet. This tells the sync from the screen.
+        const synced = at - start < LIVE_MS ? null : await pages[other].evaluate(() => window.__TAURI_INTERNALS__?.invoke("team_state"));
+        if (synced) late[other] = `Its last sync ended ${synced.last_sync - start} ms after the change, in the phase ${synced.phase}.`;
+      }
       await card(page, title).waitFor();
     }
     for (const [other, times] of Object.entries(took)) {
       const sorted = times.toSorted((a, b) => a - b);
       measured.push(`${name}: from ${who} to ${other}: ${sorted[2]} ms in the middle, ${sorted[4]} ms at most, of 5`);
-      expect(sorted[4] < LIVE_MS, `a change by ${who} took ${sorted[4]} ms to ${other}`);
+      expect(sorted[4] < LIVE_MS, `a change by ${who} took ${sorted[4]} ms to ${other} (${times.join(", ")}). ${late[other] ?? ""}`);
     }
   }
 }

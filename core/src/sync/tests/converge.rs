@@ -470,7 +470,7 @@ fn every_client_ends_with_what_the_server_has() {
     let next = std::sync::atomic::AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(2, |count| count.get().min(8));
     let threads = std::env::var("SYNC_THREADS").map_or(threads, |count| count.parse().unwrap());
-    let went: Vec<Went> = std::thread::scope(|scope| {
+    let mut went: Vec<Went> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
@@ -491,6 +491,21 @@ fn every_client_ends_with_what_the_server_has() {
             .collect();
         workers.into_iter().map(|worker| worker.join().unwrap()).collect()
     });
+    // A seed doesn't settle everything: ids are random and clocks real. Now and then the few runs miss
+    // something rare, and then more follow until it has happened.
+    if last - first >= 6 {
+        let all: [fn(&Went) -> usize; 4] =
+            [|went| went.refused, |went| went.conflicts, |went| went.server_restores, |went| went.renumbered];
+        for seed in last..last + 30 {
+            if all.iter().all(|of| went.iter().map(of).sum::<usize>() > 0) {
+                break;
+            }
+            let mut more = Went::default();
+            eprintln!("one more, seed {seed}");
+            run(seed, 40, &mut more);
+            went.push(more);
+        }
+    }
     let total = |of: fn(&Went) -> usize| went.iter().map(of).sum::<usize>();
     eprintln!(
         "{} refused, {} conflicts, {} server restores, {} renumbered",
@@ -506,7 +521,7 @@ fn every_client_ends_with_what_the_server_has() {
             ("server restores", total(|went| went.server_restores)),
             ("renumbered items", total(|went| went.renumbered)),
         ] {
-            assert!(times > 0, "no {what} in {} runs", last - first);
+            assert!(times > 0, "no {what} in {} runs", last - first + 30);
         }
     }
 }
