@@ -244,7 +244,7 @@ impl Running {
         self.observer.state(&self.state);
         let mut tick = SystemTime::now();
         loop {
-            let mut event = match events.recv_timeout(LOOK) {
+            let mut event = match events.recv_timeout(self.until_next()) {
                 Ok(event) => Some(event),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -268,6 +268,12 @@ impl Running {
             tick = SystemTime::now();
         }
         self.end_socket();
+    }
+
+    /// How long to wait for news: until the next look at the store, or less when a sync is due before.
+    fn until_next(&self) -> Duration {
+        let next = self.held_until.map_or(self.due, |held| held.max(self.due));
+        LOOK.min(next.saturating_duration_since(Instant::now()))
     }
 
     fn on_event(&mut self, event: Event) {
