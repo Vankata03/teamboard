@@ -124,8 +124,13 @@ class Computer {
   /** Leaves the app, by its menu or as the window's own button does; answers how long it took to end. */
   async quit(way) {
     const start = Date.now();
-    // Without /F it only asks the window to close. The menu can be clicked in debug builds.
-    if (way === "window" || release) spawn("taskkill", ["/PID", String(this.child.pid)], { stdio: "ignore", windowsHide: true });
+    // Asks the main window to close, as its button does. `taskkill` without /F said it had, and the window
+    // sometimes never heard: the app has hidden windows too. The menu can be clicked in debug builds.
+    if (way === "window" || release) {
+      const close = `(Get-Process -Id ${this.child.pid}).CloseMainWindow()`;
+      const { stdout } = await promisify(execFile)("powershell", ["-NoProfile", "-Command", close], { encoding: "utf8", windowsHide: true });
+      expect(stdout.trim() === "True", "the window can't be asked to close");
+    }
     else await this.page.evaluate(() => void window.__TAURI_INTERNALS__.invoke("menu_click", { id: "app-quit" })).catch(() => undefined);
     expect((await Promise.race([this.ended.then(() => "ended"), sleep(10_000, "it still runs")])) === "ended", "the app doesn't end");
     return Date.now() - start;

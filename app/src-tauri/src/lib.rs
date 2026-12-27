@@ -62,11 +62,14 @@ impl App {
     /// Ends what runs. Everything typed is in the store by now, and stays pending there until it's sent.
     fn end(&self) {
         let (hub, hosting) = (self.hub.clone(), self.hosting.clone());
+        let store = self.desk.current().ok().map(|open| open.store.clone());
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let start = Instant::now();
-            let sending = |state: TeamState| state.pending > 0 && matches!(state.phase, Phase::Synced | Phase::Sending);
-            while start.elapsed() < LAST_EDITS && hub.state().is_some_and(sending) {
+            // The store's own count: the engine looks only now and then, and hasn't seen the last edit yet.
+            let pending = || store.as_ref().is_some_and(|store| store.sync_pending().is_ok_and(|count| count > 0));
+            let online = |state: TeamState| matches!(state.phase, Phase::Synced | Phase::Sending);
+            while start.elapsed() < LAST_EDITS && hub.state().is_some_and(online) && pending() {
                 std::thread::sleep(Duration::from_millis(20));
             }
             hub.stop();
