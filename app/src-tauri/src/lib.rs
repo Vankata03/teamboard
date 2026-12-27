@@ -1,187 +1,114 @@
 //! The desktop shell. The front end reaches the open workspace's store through one command,
 //! `store_call`, which runs a store method by name with JSON arguments over the core's
 //! JSON bridge (`openboard_core::ffi::call`), so every rule stays in the core. The
-//! `workspace_*` commands list, create, and open workspaces (`workspaces.rs`); `export_file` and
+//! `workspace_*` commands list, create, and open workspaces (`desk.rs`, and `workspaces.rs` for the
+//! list's file); `team_call`, `team_state` and `team_link_take` are about team servers: the hub of
+//! `openboard_sync` answers them, `hosting.rs` the `host_*` methods, and `links.rs` keeps invite links; `export_file` and
 //! `import_file` move data through files the user picks (`files.rs`); `open_url`, `reveal_path`,
 //! `show_data_file` and `show_backups` hand links and files to the system (`open.rs`); `set_menu`
 //! draws the menu bar the front end describes (`menu.rs`); `command_status` and
 //! `command_set_installed` find the `openboard` command shipped with the app and put it on the
 //! user's PATH (`command.rs`); `app_icon` and `set_app_icon` keep and show the icon picked in
-//! Settings (`icon.rs`); `connector_call` lists, sets up and runs the workspace's connectors
+//! Settings (`icon.rs`); `closing.rs` lets the page save what was typed before the window goes; `connector_call` lists, sets up and runs the workspace's connectors
 //! through the core's `ffi::connector_call`. `ready.rs` tells the packaged-app
 //! check what the page shows.
 
+mod addresses;
+mod awake;
+mod closing;
 mod command;
+mod desk;
 mod files;
+mod hosting;
 mod icon;
+mod links;
 mod menu;
 mod open;
 mod ready;
+mod testing;
 mod workspaces;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use openboard_core::ProjectStore;
-use openboard_core::connector::app::ConnectorHub;
-use serde::Serialize;
-use serde_json::Value;
-use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use workspaces::{Registry, Workspace};
+use openboard_sync::{Hub, Phase, TeamState, team_call as call_team};
+use serde_json::{Value, json};
+use tauri::{Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+use desk::{Desk, Workspaces};
+use hosting::Hosting;
+use links::Links;
+use workspaces::Workspace;
+
+/// How long the end of the app may wait for the network and for the server in it.
+const END_WITHIN: Duration = Duration::from_secs(3);
+/// Of that, for edits that are on their way. What doesn't get out is sent on the next start.
+const LAST_EDITS: Duration = Duration::from_millis(700);
 
 struct App {
-    /// Where the registry and new workspace files live: the default store's folder.
-    folder: PathBuf,
-    default_store: PathBuf,
-    /// `OPENBOARD_STORE`, when set: one workspace on that file, no registry. For tests and trials.
-    pinned: Option<PathBuf>,
-    open: Mutex<Option<Open>>,
-    /// Why no workspace opened on start; cleared once one opens.
-    failure: Mutex<Option<Failure>>,
-}
-
-/// A start that opened no workspace, for the front end to show in place of the window.
-#[derive(Debug, Clone, Serialize)]
-struct Failure {
-    /// The workspace that didn't open; `None` when the registry itself can't be read.
-    workspace: Option<Workspace>,
-    /// The file that didn't open: the workspace's store, or the registry.
-    path: PathBuf,
-    message: String,
-}
-
-/// The open workspace: its store, and its connectors, which run while it is open.
-#[derive(Clone)]
-struct Open {
-    workspace: Workspace,
-    store: Arc<ProjectStore>,
-    connectors: Arc<ConnectorHub>,
+    desk: Arc<Desk>,
+    hub: Arc<Hub>,
+    hosting: Arc<Hosting>,
 }
 
 impl App {
-    fn registry(&self) -> Result<Registry, String> {
-        match &self.pinned {
-            Some(path) => {
-                let workspace = Workspace {
-                    id: "pinned".into(),
-                    name: file_name(path),
-                    kind: workspaces::Kind::Local,
-                    path: path.clone(),
-                };
-                Ok(Registry { current: Some(workspace.id.clone()), workspaces: vec![workspace] })
+    fn new(default_store: PathBuf, pinned: Option<PathBuf>) -> Self {
+        let (desk, hub) = Desk::new(default_store, pinned);
+        let hosting = Arc::new(Hosting::new(desk.clone(), hub.clone()));
+        Self { desk, hub, hosting }
+    }
+
+    /// Ends what runs. Everything typed is in the store by now, and stays pending there until it's sent.
+    fn end(&self) {
+        let (hub, hosting) = (self.hub.clone(), self.hosting.clone());
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let sending = |state: TeamState| state.pending > 0 && matches!(state.phase, Phase::Synced | Phase::Sending);
+            while start.elapsed() < LAST_EDITS && hub.state().is_some_and(sending) {
+                std::thread::sleep(Duration::from_millis(20));
             }
-            None => Registry::load(&self.folder, &self.default_store),
+            hub.stop();
+            hosting.end();
+            let _ = done.send(());
+        });
+        // Connectors run only while the app does.
+        if let Ok(open) = self.desk.current() {
+            open.connectors.stop();
         }
-    }
-
-    /// Opens the workspace used last, on start and on Try Again. What went wrong is kept in
-    /// `failure`; a fresh machine has nothing to open, which is no failure.
-    fn open_last(&self) -> Result<(), String> {
-        let failure = match self.registry() {
-            Err(message) => Some(Failure { workspace: None, path: Registry::file(&self.folder), message }),
-            Ok(registry) => {
-                registry.current.as_deref().and_then(|id| registry.get(id)).cloned().and_then(|workspace| {
-                    let message = self.open(workspace.clone()).err()?;
-                    Some(Failure { path: workspace.path.clone(), workspace: Some(workspace), message })
-                })
-            }
-        };
-        *self.failure.lock().map_err(|_| "the app's state is broken")? = failure;
-        Ok(())
-    }
-
-    fn open(&self, workspace: Workspace) -> Result<(), String> {
-        if let Some(folder) = workspace.path.parent() {
-            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-        }
-        let path = workspace.path.to_string_lossy().into_owned();
-        let store = ProjectStore::open(path.clone()).map_err(|error| error.to_string())?;
-        // They start with the front end's first `connector_call` of `poll`.
-        let connectors = ConnectorHub::new(Arc::clone(&store), path);
-        let opened = Open { workspace, store, connectors };
-        let before = self.open.lock().map_err(|_| "the app's state is broken")?.replace(opened);
-        *self.failure.lock().map_err(|_| "the app's state is broken")? = None;
-        if let Some(before) = before {
-            // Waits for running connectors to end, so not on this thread.
-            std::thread::spawn(move || before.connectors.stop());
-        }
-        Ok(())
-    }
-
-    fn store(&self) -> Result<Arc<ProjectStore>, String> {
-        Ok(self.current()?.1)
-    }
-
-    fn current(&self) -> Result<(Workspace, Arc<ProjectStore>), String> {
-        let open = self.open.lock().map_err(|_| "the app's state is broken")?;
-        open.as_ref()
-            .map(|open| (open.workspace.clone(), Arc::clone(&open.store)))
-            .ok_or_else(|| "No workspace is open.".into())
-    }
-
-    fn connectors(&self) -> Result<Arc<ConnectorHub>, String> {
-        let open = self.open.lock().map_err(|_| "the app's state is broken")?;
-        open.as_ref().map(|open| Arc::clone(&open.connectors)).ok_or_else(|| "No workspace is open.".into())
+        let _ = ended.recv_timeout(END_WITHIN);
     }
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Workspace".into())
-}
-
-/// What the front end needs to draw the workspace switcher, or setup when `workspaces` is empty.
-#[derive(Serialize)]
-struct Workspaces {
-    workspaces: Vec<Workspace>,
-    current: Option<String>,
-    /// True under `OPENBOARD_STORE`: the one workspace can't be switched or added to.
-    pinned: bool,
-    failure: Option<Failure>,
+/// Runs what may wait for a file, the network or the sync engine, off the window's thread.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn workspace_list(app: State<'_, App>) -> Result<Workspaces, String> {
-    let failure = app.failure.lock().map_err(|_| "the app's state is broken")?.clone();
-    let registry = match app.registry() {
-        // A registry that can't be read is what `failure` reports.
-        Err(_) if failure.is_some() => Registry::default(),
-        registry => registry?,
-    };
-    let current =
-        app.open.lock().map_err(|_| "the app's state is broken")?.as_ref().map(|open| open.workspace.id.clone());
-    Ok(Workspaces { workspaces: registry.workspaces, current, pinned: app.pinned.is_some(), failure })
+async fn workspace_list(app: State<'_, App>) -> Result<Workspaces, String> {
+    let desk = app.desk.clone();
+    blocking(move || desk.list()).await?
 }
 
 /// Tries again to open the workspace used last, after a start that opened none.
 #[tauri::command]
-fn workspace_retry(app: State<'_, App>) -> Result<(), String> {
-    app.open_last()
+async fn workspace_retry(app: State<'_, App>) -> Result<(), String> {
+    let desk = app.desk.clone();
+    blocking(move || desk.open_last()).await
 }
 
 #[tauri::command]
-fn workspace_create_local(app: State<'_, App>, name: String) -> Result<Workspace, String> {
-    if app.pinned.is_some() {
-        return Err("This window is pinned to one store (OPENBOARD_STORE).".into());
-    }
-    let mut registry = app.registry()?;
-    let id = registry.add_local(&app.folder, &app.default_store, &name);
-    registry.current = Some(id.clone());
-    let workspace = registry.get(&id).cloned().expect("just added");
-    app.open(workspace.clone())?;
-    registry.save(&app.folder)?;
-    Ok(workspace)
+async fn workspace_create_local(app: State<'_, App>, name: String) -> Result<Workspace, String> {
+    let desk = app.desk.clone();
+    blocking(move || desk.create_local(&name)).await?
 }
 
 #[tauri::command]
-fn workspace_open(app: State<'_, App>, id: String) -> Result<Workspace, String> {
-    let mut registry = app.registry()?;
-    let workspace = registry.get(&id).cloned().ok_or_else(|| format!("No workspace {id}."))?;
-    app.open(workspace.clone())?;
-    if app.pinned.is_none() {
-        registry.current = Some(id);
-        registry.save(&app.folder)?;
-    }
-    Ok(workspace)
+async fn workspace_open(app: State<'_, App>, id: String) -> Result<Workspace, String> {
+    let desk = app.desk.clone();
+    blocking(move || desk.switch_to(&id)).await?
 }
 
 /// `{"ok": …}` or `{"error": {"kind", "message"}}`, as `ffi::call` answers.
@@ -192,23 +119,52 @@ async fn store_call(
     method: String,
     args: Value,
 ) -> Result<Value, String> {
-    let store = app.store()?;
-    let answer = tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::call(&store, &method, &args))
-        .await
-        .map_err(|error| error.to_string())?;
+    let store = app.desk.current()?.store;
+    let hub = app.hub.clone();
+    let answer = blocking(move || {
+        // A team server decides who holds an item; the store of its replica refuses this.
+        if method == "release_task" && hub.on_team() {
+            return call_team(&hub, &method, &args);
+        }
+        openboard_core::ffi::call(&store, &method, &args)
+    })
+    .await?;
     if answer.get("ok").is_some() {
         ready::after_store_call(&window);
     }
     Ok(answer)
 }
 
+/// The team servers of `docs/architecture/SYNC.md`, "Desktop shell commands", answering as `store_call`.
+#[tauri::command]
+async fn team_call(app: State<'_, App>, method: String, args: Value) -> Result<Value, String> {
+    let (hub, hosting) = (app.hub.clone(), app.hosting.clone());
+    blocking(
+        move || {
+            if method.starts_with("host_") { hosting.call(&method, &args) } else { call_team(&hub, &method, &args) }
+        },
+    )
+    .await
+}
+
+/// How the open workspace's sync goes; null for a local one.
+#[tauri::command]
+async fn team_state(app: State<'_, App>) -> Result<Value, String> {
+    let hub = app.hub.clone();
+    blocking(move || json!(hub.state())).await
+}
+
+/// The invite link the app was opened with, once. The page hears later ones as `team_link`.
+#[tauri::command]
+fn team_link_take(links: State<'_, Links>) -> Option<String> {
+    links.take()
+}
+
 /// The open workspace's connectors: `ffi::connector_call`, answering as `store_call` does.
 #[tauri::command]
 async fn connector_call(app: State<'_, App>, method: String, args: Value) -> Result<Value, String> {
-    let connectors = app.connectors()?;
-    tauri::async_runtime::spawn_blocking(move || openboard_core::ffi::connector_call(&connectors, &method, &args))
-        .await
-        .map_err(|error| error.to_string())
+    let connectors = app.desk.current()?.connectors;
+    blocking(move || openboard_core::ffi::connector_call(&connectors, &method, &args)).await
 }
 
 /// Asks for a file or folder (a connector's setting, a project's repository), starting near `current`. `None` when cancelled.
@@ -229,7 +185,7 @@ async fn export_file(
     project_id: Option<String>,
     suggested: String,
 ) -> Result<Option<String>, String> {
-    let store = app.store()?;
+    let store = app.desk.current()?.store;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = files::save_path(&handle, &suggested) else { return Ok(None) };
         files::export(&store, project_id, &path)?;
@@ -251,8 +207,8 @@ async fn pick_import_file(handle: tauri::AppHandle) -> Result<Option<String>, St
 /// backup a replace made.
 #[tauri::command]
 async fn import_file(app: State<'_, App>, path: String, mode: String) -> Result<Value, String> {
-    let (workspace, store) = app.current()?;
-    tauri::async_runtime::spawn_blocking(move || files::import(&store, &workspace.path, Path::new(&path), &mode))
+    let desk::Open { path: file, store, .. } = app.desk.current()?;
+    tauri::async_runtime::spawn_blocking(move || files::import(&store, &file, Path::new(&path), &mode))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -260,20 +216,18 @@ async fn import_file(app: State<'_, App>, path: String, mode: String) -> Result<
 /// Backs up the open workspace now (`Backups/` beside its file) and answers the file's path.
 #[tauri::command]
 async fn backup_now(app: State<'_, App>) -> Result<String, String> {
-    let (workspace, store) = app.current()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        files::back_up(&store, &workspace.path).map(|p| p.display().to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let desk::Open { path: file, store, .. } = app.desk.current()?;
+    tauri::async_runtime::spawn_blocking(move || files::back_up(&store, &file).map(|p| p.display().to_string()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Backs up when the last automatic backup is a day old; the new file's path, or null.
 #[tauri::command]
 async fn backup_if_due(app: State<'_, App>) -> Result<Option<String>, String> {
-    let (workspace, store) = app.current()?;
+    let desk::Open { path: file, store, .. } = app.desk.current()?;
     tauri::async_runtime::spawn_blocking(move || {
-        files::back_up_if_due(&store, &workspace.path).map(|p| p.map(|p| p.display().to_string()))
+        files::back_up_if_due(&store, &file).map(|p| p.map(|p| p.display().to_string()))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -300,15 +254,15 @@ async fn reveal_path(handle: tauri::AppHandle, path: String) -> Result<(), Strin
 /// Shows the open workspace's data file in the file manager.
 #[tauri::command]
 async fn show_data_file(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(), String> {
-    let (workspace, _) = app.current()?;
-    open::reveal(&handle, &workspace.path)
+    let file = app.desk.current()?.path;
+    open::reveal(&handle, &file)
 }
 
 /// Opens the open workspace's `Backups` folder, making it when no backup has been made yet.
 #[tauri::command]
 async fn show_backups(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(), String> {
-    let (workspace, _) = app.current()?;
-    let folder = files::backups_folder(&workspace.path);
+    let file = app.desk.current()?.path;
+    let folder = files::backups_folder(&file);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     open::open_folder(&handle, &folder)
 }
@@ -317,7 +271,7 @@ async fn show_backups(handle: tauri::AppHandle, app: State<'_, App>) -> Result<(
 /// open workspace.
 #[tauri::command]
 async fn command_status(app: State<'_, App>) -> Result<command::CommandStatus, String> {
-    let store = app.current().ok().map(|(workspace, _)| workspace.path).filter(|path| *path != app.default_store);
+    let store = app.desk.current().ok().map(|open| open.path).filter(|path| *path != app.desk.default_store);
     tauri::async_runtime::spawn_blocking(move || command::status(store.as_deref()))
         .await
         .map_err(|error| error.to_string())?
@@ -331,42 +285,68 @@ async fn command_set_installed(on: bool) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let default_store = openboard_core::place::default_store_path();
-    let app = App {
-        folder: default_store.parent().map(Path::to_path_buf).unwrap_or_default(),
-        default_store,
-        pinned: std::env::var_os("OPENBOARD_STORE").filter(|value| !value.is_empty()).map(PathBuf::from),
-        open: Mutex::new(None),
-        failure: Mutex::new(None),
+    testing::prepare();
+    let default_store = match testing::folder() {
+        Some(folder) => folder.join("OpenBoard.sqlite"),
+        None => openboard_core::place::default_store_path(),
     };
-    // A failure leaves no workspace open, and the front end shows why.
-    let _ = app.open_last();
-    let testing = std::env::var_os("OPENBOARD_TEST_WINDOW").is_some();
-    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
+    let pinned = std::env::var_os("OPENBOARD_STORE").filter(|value| !value.is_empty()).map(PathBuf::from);
+    let links = Links::default();
+    let mut context = tauri::generate_context!();
+    if let Some(name) = testing::instance() {
+        context.config_mut().identifier = format!("dev.teamboard.test.{name}");
+    }
+    let mut builder = tauri::Builder::default();
+    // Before everything else: a second start ends here, and has touched no file.
+    if testing::one_instance() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            links::come_forward(app);
+            if let Some(link) = links::among(arguments) {
+                links::arrived(app, link);
+            }
+        }));
+    }
+    builder = builder.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
     // The window comes back at the size and place it was closed in; test windows are placed by
     // `open_window` instead, and don't touch what the user's window remembers.
-    if !testing {
+    if !testing::window() {
         builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
     }
     builder
-        .setup(|app| {
-            open_window(app)?;
+        .setup(move |handle| {
+            let app = App::new(default_store, pinned);
+            // A failure leaves no workspace open, and the front end shows why.
+            app.desk.open_last();
+            let page = handle.handle().clone();
+            app.desk.tell(move |event, payload| drop(page.emit(event, payload)));
+            let hosting = app.hosting.clone();
+            std::thread::spawn(move || hosting.resume());
+            handle.manage(app);
+            if let Some(link) = links::among(std::env::args()) {
+                links::arrived(handle.handle(), link);
+            }
+            open_window(handle)?;
             Ok(())
         })
-        .manage(app)
+        .manage(links)
+        .manage(closing::Closing::default())
         .manage(menu::MenuState::default())
-        // Another screen can need the icon at another size.
         .on_window_event(|window, event| {
-            if let WindowEvent::ScaleFactorChanged { .. } = event
-                && let Some(window) = window.get_webview_window(window.label())
-            {
-                icon::restore(&window);
+            let Some(window) = window.get_webview_window(window.label()) else { return };
+            match event {
+                // Another screen can need the icon at another size.
+                WindowEvent::ScaleFactorChanged { .. } => icon::restore(&window),
+                WindowEvent::CloseRequested { api, .. } => closing::requested(&window, api),
+                _ => {}
             }
         })
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             store_call,
             connector_call,
+            team_call,
+            team_state,
+            team_link_take,
             pick_path,
             workspace_list,
             workspace_create_local,
@@ -384,21 +364,33 @@ pub fn run() {
             show_backups,
             command_status,
             command_set_installed,
+            closing::close_ready,
+            closing::close_window,
             icon::app_icon,
             icon::set_app_icon,
             menu::set_menu,
             menu::menu_items,
             menu::menu_click
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the app starts")
-        .run(|handle, event| {
-            // Connectors run only while the app does.
-            if let RunEvent::Exit = event
-                && let Ok(connectors) = handle.state::<App>().connectors()
-            {
-                connectors.stop();
+        .run(|handle, event| match event {
+            // macOS hands an invite link to the running app, or to the one it starts for it.
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                if let Some(link) = links::among(urls.iter().map(|url| url.to_string())) {
+                    links::come_forward(handle);
+                    links::arrived(handle, link);
+                }
             }
+            RunEvent::Exit => {
+                // A start from now on is a new app, which finds the data free in a moment.
+                tauri_plugin_single_instance::destroy(handle);
+                if let Some(app) = handle.try_state::<App>() {
+                    app.end();
+                }
+            }
+            _ => {}
         });
 }
 
@@ -432,75 +424,4 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     let window = builder.build()?;
     icon::restore(&window);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn app(name: &str) -> App {
-        let folder = std::env::temp_dir().join(format!("openboard-app-{name}-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&folder).unwrap();
-        App {
-            default_store: folder.join("OpenBoard.sqlite"),
-            folder,
-            pinned: None,
-            open: Mutex::new(None),
-            failure: Mutex::new(None),
-        }
-    }
-
-    fn failure(app: &App) -> Option<Failure> {
-        app.failure.lock().unwrap().clone()
-    }
-
-    #[test]
-    fn a_fresh_machine_is_no_failure() {
-        let app = app("fresh");
-        app.open_last().unwrap();
-        assert!(failure(&app).is_none());
-        assert!(app.current().is_err());
-    }
-
-    #[test]
-    fn a_store_that_does_not_open_is_named_and_left_alone_and_opens_once_it_can() {
-        let app = app("broken-store");
-        let junk = b"not a database, but somebody's file all the same".repeat(40);
-        std::fs::write(&app.default_store, &junk).unwrap();
-        app.open_last().unwrap();
-        let failed = failure(&app).unwrap();
-        assert_eq!(failed.path, app.default_store);
-        assert_eq!(failed.workspace.unwrap().name, "Personal");
-        assert!(!failed.message.is_empty());
-        assert!(app.current().is_err());
-        assert_eq!(std::fs::read(&app.default_store).unwrap(), junk);
-
-        std::fs::remove_file(&app.default_store).unwrap();
-        ProjectStore::open(app.default_store.display().to_string()).unwrap();
-        app.open_last().unwrap();
-        assert!(failure(&app).is_none());
-        assert!(app.current().is_ok());
-    }
-
-    #[test]
-    fn a_registry_that_cannot_be_read_is_a_failure_without_a_workspace() {
-        let app = app("broken-registry");
-        std::fs::write(Registry::file(&app.folder), "{ half").unwrap();
-        app.open_last().unwrap();
-        let failed = failure(&app).unwrap();
-        assert!(failed.workspace.is_none());
-        assert_eq!(failed.path, Registry::file(&app.folder));
-    }
-
-    #[test]
-    fn opening_another_workspace_ends_the_failure() {
-        let app = app("other");
-        std::fs::write(&app.default_store, b"junk".repeat(400)).unwrap();
-        app.open_last().unwrap();
-        assert!(failure(&app).is_some());
-        let mut registry = app.registry().unwrap();
-        let id = registry.add_local(&app.folder, &app.default_store, "Other");
-        app.open(registry.get(&id).unwrap().clone()).unwrap();
-        assert!(failure(&app).is_none());
-    }
 }

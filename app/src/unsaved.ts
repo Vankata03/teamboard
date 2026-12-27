@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { Task } from "./backend/types";
-import { server, useModel } from "./model";
+import { desktop, editsSettled, server, useModel } from "./model";
 
 // What is typed into a work item's title and notes, from the first key until the store has it. The
 // fields that edit them (the panel, the title in place, the rename question) keep their text here, so
@@ -175,8 +175,18 @@ export function watchUnsaved(): () => void {
   const stop = useModel.subscribe((now, before) => {
     if (now.gate !== before.gate || now.offline !== before.offline || now.workspaces?.current !== before.workspaces?.current) if (!now.gate && !now.offline) resume();
   });
-  if (!server) return stop;
-  // A browser tab can go at any moment; the desktop app's window closes through the app.
+  if (desktop) {
+    const stopAsking = desktop.machine.whenClosing(async () => {
+      const saved = await saveAllText();
+      await editsSettled();
+      return saved;
+    });
+    return () => {
+      stop();
+      stopAsking();
+    };
+  }
+  // A browser tab can go at any moment.
   const hide = () => document.visibilityState === "hidden" && void saveAllText();
   const leave = (event: BeforeUnloadEvent) => {
     if (Object.keys(texts()).length === 0) return;

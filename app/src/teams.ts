@@ -36,6 +36,8 @@ function hear(state: TeamState | null) {
   if (state && state.workspace !== list?.current) return;
   set({ team: state });
   if (!state) return;
+  // A sync ended, maybe with others' edits: they show now, not at the next look at the store.
+  if (state.last_sync !== before?.last_sync) void model().poll();
   void readTeam().catch(() => undefined);
   if (before?.phase === "loading" && state.phase !== "loading") void openFirstProject();
   if (state.phase === "synced" && Date.now() - membersRead > MEMBERS_MS) void loadMembers();

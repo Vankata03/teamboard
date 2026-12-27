@@ -234,6 +234,8 @@ export interface Machine {
   showBackups(): Promise<void>;
   /** Asks for a file or folder, starting at `current`; null when cancelled. */
   pickPath(folder: boolean, current: string | null): Promise<string | null>;
+  /** The window is about to close: `save` answers whether everything typed is saved. Returns a cleanup. */
+  whenClosing(save: () => Promise<boolean>): () => void;
 }
 
 /**

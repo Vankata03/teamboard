@@ -257,6 +257,7 @@ export function fakeShell(start) {
       return listed(open());
     },
     set_menu: ({ spec }) => void (fake.menu = spec),
+    close_ready: () => null,
     backup_if_due: () => null,
     backup_now: () => "C:\\Backups\\today.sqlite",
     app_icon: () => "default",
