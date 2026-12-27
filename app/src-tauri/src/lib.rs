@@ -18,6 +18,8 @@ mod awake;
 mod closing;
 mod command;
 mod desk;
+#[cfg(target_os = "macos")]
+mod dock;
 mod files;
 mod hosting;
 mod icon;
@@ -60,27 +62,32 @@ impl App {
     }
 
     /// Ends what runs. Everything typed is in the store by now, and stays pending there until it's sent.
+    /// This is the window's thread, so all of it together takes `END_WITHIN` at most.
     fn end(&self) {
-        let (hub, hosting) = (self.hub.clone(), self.hosting.clone());
-        let store = self.desk.current().ok().map(|open| open.store.clone());
+        let (hub, hosting, open) = (self.hub.clone(), self.hosting.clone(), self.desk.current().ok());
         let (done, ended) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        // Connectors run only while the app does. A program that doesn't stop holds up nothing else.
+        if let Some(connectors) = open.as_ref().map(|open| open.connectors.clone()) {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                connectors.stop();
+                let _ = done.send(());
+            });
+        }
         std::thread::spawn(move || {
-            let start = Instant::now();
-            // The store's own count: the engine looks only now and then, and hasn't seen the last edit yet.
-            let pending = || store.as_ref().is_some_and(|store| store.sync_pending().is_ok_and(|count| count > 0));
-            let online = |state: TeamState| matches!(state.phase, Phase::Synced | Phase::Sending);
-            while start.elapsed() < LAST_EDITS && hub.state().is_some_and(online) && pending() {
+            // By the store: the engine may not have seen yet what was typed last.
+            let waits = || open.as_ref().is_some_and(|open| open.store.sync_pending().is_ok_and(|count| count > 0));
+            let sends = |state: TeamState| matches!(state.phase, Phase::Synced | Phase::Sending);
+            while start.elapsed() < LAST_EDITS && hub.state().is_some_and(sends) && waits() {
                 std::thread::sleep(Duration::from_millis(20));
             }
             hub.stop();
             hosting.end();
             let _ = done.send(());
         });
-        // Connectors run only while the app does.
-        if let Ok(open) = self.desk.current() {
-            open.connectors.stop();
-        }
-        let _ = ended.recv_timeout(END_WITHIN);
+        // Until both have ended, which drops their senders.
+        while ended.recv_timeout(END_WITHIN.saturating_sub(start.elapsed())).is_ok() {}
     }
 }
 
@@ -329,6 +336,19 @@ pub fn run() {
                 links::arrived(handle.handle(), link);
             }
             open_window(handle)?;
+            #[cfg(target_os = "macos")]
+            {
+                let app = handle.handle().clone();
+                dock::before_quitting(move || {
+                    let asks = app.get_webview_window("main").is_some();
+                    if asks {
+                        let app = app.clone();
+                        // Not from inside the system's own question.
+                        std::thread::spawn(move || closing::quit(&app));
+                    }
+                    asks
+                });
+            }
             Ok(())
         })
         .manage(links)
@@ -427,4 +447,74 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     let window = builder.build()?;
     icon::restore(&window);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use openboard_core::ProjectStore;
+    use openboard_core::sync::NewBinding;
+    use openboard_sync::Tokens;
+
+    use super::*;
+
+    fn app(name: &str) -> App {
+        testing::secrets_in_files();
+        let folder = std::env::temp_dir().join(format!("openboard-app-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&folder).unwrap();
+        App::new(folder.join("OpenBoard.sqlite"), None)
+    }
+
+    #[test]
+    fn the_app_ends_in_time_when_the_server_takes_connections_and_never_answers() {
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", silent.local_addr().unwrap());
+        let (took, taken) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Kept, or they would close.
+            let mut held = Vec::new();
+            for stream in silent.incoming() {
+                held.push(stream);
+                let _ = took.send(());
+            }
+        });
+        let app = app("silent");
+        let made = app.desk.create_local("Team").unwrap();
+        let store = app.desk.current().unwrap().store;
+        Tokens::for_store(&made.path).set("w", "u", "a-token").unwrap();
+        store.sync_bind(NewBinding { server, workspace: "w".into(), user: "u".into(), pushed: 0 }).unwrap();
+        app.desk.switch_to(&made.id).unwrap();
+        store.create_project("Not sent".into()).unwrap();
+        taken.recv_timeout(Duration::from_secs(10)).expect("a request is under way");
+        let start = Instant::now();
+        app.end();
+        let took = start.elapsed();
+        assert!(took < END_WITHIN, "{took:?}");
+        assert!(app.hub.state().is_none(), "it still syncs");
+        // What wasn't sent waits for the next start.
+        assert!(store.sync_pending().unwrap() > 0);
+    }
+
+    #[test]
+    fn an_edit_made_right_before_the_end_still_gets_to_the_server() {
+        let app = app("last-edit");
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let made = app.hosting.call(
+            "host_start",
+            &json!({ "email": "ana@example.com", "name": "Ana", "password": "a long password", "workspace": "Team",
+                     "port": port }),
+        );
+        let id = made["ok"]["workspace_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+        let start = Instant::now();
+        while app.hub.state().is_none_or(|state| state.phase != Phase::Synced) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", app.hub.state());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.desk.current().unwrap().store.create_project("Typed last".into()).unwrap();
+        app.end();
+        let file = app.desk.folder.join("Server/workspaces").join(id).join("OpenBoard.sqlite");
+        let projects = ProjectStore::open(file.to_string_lossy().into_owned()).unwrap().projects(true).unwrap();
+        assert!(projects.iter().any(|project| project.name == "Typed last"), "it waits for the next start");
+    }
 }

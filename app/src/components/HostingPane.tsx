@@ -105,8 +105,13 @@ export function HostingPane() {
           <button className="button" disabled={!hosted} onClick={() => present({ kind: "members" })}>
             Members and invites…
           </button>
+          {!hosted && (
+            <button className="button" onClick={() => present({ kind: "addWorkspace", way: "host" })}>
+              Open a workspace on this server…
+            </button>
+          )}
         </div>
-        {!hosted && <p className="settings-path">Open the workspace on this server first.</p>}
+        {!hosted && <p className="settings-path">Open the workspace on this server first. If it isn't in the menu of workspaces, sign in to the server.</p>}
       </SettingRow>
       <SettingRow id="hostPort">
         <PortForm key={host.port} port={host.port} save={async (port) => setHost(await desktop!.teams.hostSet({ port }))} />

@@ -10,15 +10,21 @@ import { chromium } from "playwright-core";
 
 const program = join(resolve(import.meta.dirname, "../.."), "target/debug", process.platform === "win32" ? "openboard-server.exe" : "openboard-server");
 
+/** A port that nothing uses now. */
+export async function freePort() {
+  const probe = createServer();
+  await new Promise((done, failed) => probe.once("error", failed).listen(0, "127.0.0.1", done));
+  const { port } = probe.address();
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+/** The next app's debugging port: a free one, so that runs at the same time don't meet, or those from OPENBOARD_E2E_PORT on. */
+let given = Number(process.env.OPENBOARD_E2E_PORT) || 0;
+export const debugPort = async () => (given ? given++ : freePort());
+
 /** A server that keeps its data in the folder `data` and is set up with `code`; `start` runs it. */
 export async function teamServer(data, code) {
-  const port = await new Promise((done, failed) => {
-    const probe = createServer().once("error", failed);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close(() => done(port));
-    });
-  });
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   return {
     origin,

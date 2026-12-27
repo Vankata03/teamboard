@@ -234,6 +234,33 @@ impl ProjectStore {
         Ok(updated)
     }
 
+    /// Puts labels on a task and takes others off, by what it has when this is written: labels that somebody
+    /// else changes at the same moment stay as they made them.
+    pub fn change_task_labels(
+        &self,
+        task_id: String,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<TaskItem, CoreError> {
+        let mut connection = self.connection();
+        let transaction = db::write(&mut connection)?;
+        let task = db::task(&transaction, &task_id)?;
+        let mut labels = task.label_ids.clone();
+        for id in add {
+            if !labels.contains(id) {
+                labels.push(id.clone());
+            }
+        }
+        labels.retain(|id| !remove.contains(id));
+        let updated = if labels == task.label_ids {
+            task
+        } else {
+            set_task_labels_in_tx(&transaction, &task_id, &labels, &self.current_actor())?
+        };
+        transaction.commit()?;
+        Ok(updated)
+    }
+
     pub fn set_project_archived(&self, id: String, archived: bool) -> Result<Project, CoreError> {
         let connection = self.connection();
         let project = Project { archived, ..db::project(&connection, &id)? };
@@ -483,6 +510,17 @@ impl ProjectStore {
     /// `base` are saved, onto the task as it is now, so an edit made meanwhile elsewhere (an agent,
     /// the board, the command) to a field this editor didn't touch stays.
     pub fn update_task_from(&self, base: TaskItem, edited: TaskItem) -> Result<TaskItem, CoreError> {
+        self.update_task_appending(base, edited, None)
+    }
+
+    /// `update_task_from`, with a paragraph for the end of the notes as they are when it's written: one that
+    /// somebody else adds at the same moment stays.
+    pub fn update_task_appending(
+        &self,
+        base: TaskItem,
+        edited: TaskItem,
+        paragraph: Option<&str>,
+    ) -> Result<TaskItem, CoreError> {
         let mut handle = self.connection();
         let transaction = db::write(&mut handle)?;
         let saved = db::task(&transaction, &edited.id)?;
@@ -493,9 +531,15 @@ impl ProjectStore {
         } else {
             (saved.commit_id.clone(), saved.commit_date.clone())
         };
+        let notes = if edited.notes != base.notes { edited.notes } else { saved.notes.clone() };
+        let notes = match paragraph {
+            Some(more) if notes.trim().is_empty() => more.to_string(),
+            Some(more) => format!("{}\n\n{more}", notes.trim_end()),
+            None => notes,
+        };
         let patch = TaskItem {
             title: if edited.title != base.title { edited.title } else { saved.title.clone() },
-            notes: if edited.notes != base.notes { edited.notes } else { saved.notes.clone() },
+            notes,
             kind: if edited.kind != base.kind { edited.kind } else { saved.kind },
             priority: if edited.priority != base.priority { edited.priority } else { saved.priority },
             due_date: if edited.due_date != base.due_date { edited.due_date } else { saved.due_date.clone() },

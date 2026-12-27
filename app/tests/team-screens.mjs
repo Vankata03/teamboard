@@ -277,6 +277,21 @@ parts.push(
       await press(page, "Join a server…");
       expect((await page.getByLabel("Server address or invite link").inputValue()) === "", "the link is still there");
     });
+    await check("a link that comes while a form is filled in waits until it is closed", async () => {
+      await press(page, "Back");
+      if (await heading(page, "Add a workspace").count()) await press(page, "Cancel");
+      await page.locator(".lane").first().waitFor();
+      await page.getByRole("button", { name: "New work item", exact: true }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.getByLabel("Title", { exact: true }).fill("Half written");
+      await page.evaluate((link) => window.fake.emit("team_link", link), LINK);
+      await sleep(200);
+      expect((await sheet.getByLabel("Title", { exact: true }).inputValue()) === "Half written", "the draft is gone");
+      await sheet.getByLabel("Title", { exact: true }).fill("");
+      await sheet.getByRole("button", { name: "Cancel" }).click();
+      await heading(page, "Join a team server").waitFor();
+      expect((await page.getByLabel("Server address or invite link").inputValue()) === LINK, "the link is lost");
+    });
     await check("a new person joins with the link alone", async () => {
       await page.evaluate((link) => window.fake.emit("team_link", link), LINK);
       await until(() => page.getByLabel("Server address or invite link").inputValue(), (value) => value === LINK, "the link in the field");
@@ -393,11 +408,35 @@ parts.push(
       await menu(page, "Add workspace…");
       await press(page, "Host a server…");
       await heading(page, "Your server is off").waitFor();
-      await page.evaluate(() => Object.assign(window.fake.host, { running: true, error: null }));
-      await press(page, "Back");
-      await press(page, "Host a server…");
+      await page.evaluate(() => (window.fake.fails.host_set = ["app", "Port 7600 is used by another program."]));
+      await press(page, "Turn it on");
+      await page.getByRole("alert").getByText("Port 7600 is used by another program.").waitFor();
+      await page.evaluate(() => (window.fake.host.error = null));
+      await press(page, "Turn it on");
       await heading(page, "This app hosts a server already").waitFor();
       await shoot("host-again");
+    });
+    await check("a workspace on the own server opens again after its copy was removed", async () => {
+      await page.evaluate(() => {
+        const { server } = window.fake.host;
+        window.fake.servers[server] = { can_create: true, workspaces: [{ id: "w-hosted", name: "Studio", role: "owner", read_only: [] }] };
+      });
+      await press(page, "Back");
+      await press(page, "Cancel");
+      const box = await settings(page, "Workspace");
+      await box.getByRole("button", { name: "Leave server…" }).click();
+      const leaving = dialog(page, "Stop syncing Studio?");
+      await leaving.getByLabel("Remove it from this computer").click();
+      await leaving.getByText("the connectors are turned off").waitFor();
+      await leaving.getByRole("button", { name: "Remove", exact: true }).click();
+      await press(page, "Host a server…");
+      await press(page, "Sign in to your server…");
+      await heading(page, "Sign in to your server").waitFor();
+      await page.getByLabel("Email").fill("sam@example.com");
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.keyboard.press("Enter");
+      await until(() => called(page, "join"), (calls) => calls.length === 1, "join");
+      await heading(page, "Loading Studio").waitFor();
     });
   }),
 );

@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright-core";
 import { image, screens } from "./screens.mjs";
+import { debugPort } from "./team-server.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const exe = join(root, "target/debug/openboard-desktop.exe");
@@ -68,14 +69,12 @@ function refuseEdits(store) {
   return () => change("DROP TRIGGER e2e_refuse");
 }
 
-// OPENBOARD_E2E_PORT moves the debugging ports, so two runs (two worktrees) can go at once.
-let port = Number(process.env.OPENBOARD_E2E_PORT) || 9300;
 /** The registry key (under HKCU) that stands in for the user's environment. */
 const pathKey = `Software\\OpenBoardE2E-${process.pid}`;
 const reg = (...args) => execFileSync("reg", args, { encoding: "utf8", windowsHide: true, stdio: "pipe" });
 /** Starts the app with `env` and returns the page and a way to stop it. */
 async function launch(name, env) {
-  const debug = port++;
+  const debug = await debugPort();
   const data = join(out, name);
   mkdirSync(data, { recursive: true });
   const child = spawn(exe, [], {
@@ -2565,8 +2564,16 @@ else if (settings.title === "slow") {
     const file = join(out, "icon", `window-${big ? "big" : "small"}.png`);
     const script = `
       Add-Type -AssemblyName System.Drawing
-      Add-Type -Namespace E2E -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);'
-      $handle = [E2E.Native]::SendMessage((Get-Process -Id ${pid}).MainWindowHandle, 0x7F, [IntPtr]${big ? 1 : 0}, [IntPtr]0)
+      Add-Type -Namespace E2E -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int process);'
+      # Not the process's MainWindowHandle: that is whichever is in front of the windows that Windows takes
+      # for visible, and two of those are helpers without an icon (tao's and the single-instance plugin's).
+      $window = [IntPtr]::Zero
+      do {
+        $window = [E2E.Native]::FindWindowEx([IntPtr]::Zero, $window, [NullString]::Value, 'OpenBoard')
+        $owner = 0
+        [void][E2E.Native]::GetWindowThreadProcessId($window, [ref]$owner)
+      } while ($window -ne [IntPtr]::Zero -and $owner -ne ${pid})
+      $handle = [E2E.Native]::SendMessage($window, 0x7F, [IntPtr]${big ? 1 : 0}, [IntPtr]0)
       if ($handle -eq 0) { 'null'; exit }
       $bitmap = [System.Drawing.Icon]::FromHandle($handle).ToBitmap()
       $bitmap.Save('${file}')

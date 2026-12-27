@@ -920,6 +920,25 @@ fn a_shared_workspace_arrives_whole_and_loses_nothing_made_meanwhile() {
 }
 
 #[test]
+fn a_server_that_moved_is_followed_without_losing_the_place() {
+    let (server, project, [mut client]) = team([SyncRole::Member]);
+    let item = task(&server.store, &project, "Item");
+    client.sync(&server);
+    retitle(&client.store, &item.id, "Not sent yet");
+    let before = client.store.sync_binding().unwrap().unwrap();
+    client.store.sync_move("https://127.0.0.1:7444#sha256:ab").unwrap();
+    let after = client.store.sync_binding().unwrap().unwrap();
+    assert_eq!(after.server, "https://127.0.0.1:7444#sha256:ab");
+    assert_eq!((after.cursor, after.pushed, after.have), (before.cursor, before.pushed, before.have));
+    assert_eq!(client.store.sync_pending().unwrap(), 1);
+    client.sync(&server);
+    assert_eq!(title(&server.store, &item.id), "Not sent yet");
+    assert_same(&server, &client, "after the move");
+    client.store.sync_unbind().unwrap();
+    assert!(message(client.store.sync_move("https://127.0.0.1:7443")).contains("doesn't sync"));
+}
+
+#[test]
 fn a_bound_store_refuses_what_goes_around_the_server() {
     let (server, project, [mut client]) = team([SyncRole::Member]);
     task(&server.store, &project, "Item");

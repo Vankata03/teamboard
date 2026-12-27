@@ -222,7 +222,18 @@ interface TeamState {
 
 It is null for a local workspace. `team_link` is the event for an opened `teamboard://` link, with the link; `team_link_take` answers and clears one that came before the page listened. The shell also emits `team_state` when only the open workspace's entry in `workspace_list` changed (its name, role, read-only projects or user), and the page reads the list again after each event. `me` brings that entry up to date before it answers, and so do `rename` and `rename_workspace`. What changes in the store reaches the screens through `data_version`, as a change by the command does.
 
-Closing the window is the shell's and the page's own business, without a server: once the page has called `close_ready`, the shell sends the event `closing` before the window closes. The page saves what is still being typed and answers with `close_window({ saved })`. With `saved: false` the window stays open, and the next try closes it. The shell waits two seconds for the answer. Before the app ends, it gives the last edits up to 700 ms to reach the server; what doesn't make it goes out at the next start.
+Closing the window is the shell's and the page's own business, without a server: once the page has called `close_ready`, the shell sends the event `closing` before the window closes. The page saves what is still being typed and answers with `close_window({ saved })`. With `saved: false` the window stays open. The next try asks again, so that what was typed since is saved, and closes the window whatever the answer. The shell waits two seconds for the answer. Before the app ends, it gives the last edits up to 700 ms to reach the server; what doesn't make it goes out at the next start. The store says whether edits wait, not the engine, which may not have seen the last one yet. Connectors, the sync engine and the hosted server are stopped at the same time, and the app ends after 3 seconds even if one of them hasn't.
+
+What the shell does in more than one step can be cut short by a crash, and the next start puts it right:
+
+- **The workspace's kind.** The store's binding decides whether a workspace is local, joined or hosted, and `workspaces.json` follows it when the workspace opens. A workspace is hosted when its server is on this computer and has this app's certificate, even at a port the server had before.
+- **A new port of the hosted server.** The new port is saved first, then the server starts there, and then `sync_move` changes the address in the store of each workspace that is on it. Each start of the server does the last step again for a store that isn't there yet.
+- **A server that was being made.** `Server/` holds the file `unfinished` until its first workspace is there. A start that finds the file deletes nothing when a store is already bound to that server, and only takes the mark away.
+- **Removing a copy.** The entry in `workspaces.json` gets `removing` before the first file goes, and leaves the list with the last one. The next start goes on with it. A store that isn't bound to a server was made there meanwhile, and is kept.
+
+A copy with a folder of its own (`Workspaces/<id>/`) goes with that folder: its backups and its connectors. One at the default place shares the app's folder, so `Backups/` and `Connectors/` stay there and its connectors are turned off.
+
+The hosted server listens on all IPv4 addresses of the computer, and `addresses` names only those. An opened invite link only fills in the form. While a dialog holds text that isn't saved yet, the link waits until the dialog closes.
 
 The shell writes what the sync reports to `sync.log` beside `workspaces.json`, without tokens or the text of work items.
 
@@ -243,6 +254,7 @@ impl ProjectStore {
 impl ProjectStore {
     pub fn sync_binding(&self) -> Result<Option<Binding>, CoreError>;       // server, workspace, user, cursor, pushed, ...
     pub fn sync_bind(&self, binding: NewBinding) -> Result<(), CoreError>;
+    pub fn sync_move(&self, server: &str) -> Result<(), CoreError>;         // the same server at another address
     pub fn sync_unbind(&self) -> Result<(), CoreError>;
     pub fn sync_export(&self) -> Result<(String, i64), CoreError>;          // for sharing: export and feed number
     pub fn sync_request(&self, limit: usize) -> Result<Outgoing, CoreError>; // the request, and what sync_take needs
@@ -259,6 +271,7 @@ impl ProjectStore {
 - `Outgoing` is `{ request, pushed, last, more }`: `pushed` before and after the answer, and whether more lines wait.
 - `Taken` is `{ dropped, missing, pending, refused, forgotten, mismatched }`. After an answer the projects in `mismatched` aren't in `have` any more, so the next answer names them as missing. After a full load there is nothing left but the log.
 - `Binding` is `{ server, workspace, user, cursor, pushed, revision, have }`, and `NewBinding` its first three with `pushed`.
+- `sync_move` changes only the server's address. The cursor, what was sent and what is there stay, so nothing is loaded or sent twice. It is one write, so a crash leaves the old address or the new one.
 - `Permits::role_in` is also asked about projects that the same request made.
 - Device ids aren't tied to users here; the server crate does that before it calls `sync_answer`.
 - Lines that came from the server have the id `<device>:<seq>` in `openboard changes`, like the store's own.

@@ -13,7 +13,7 @@ const set = useModel.setState;
 export function followTeams(): () => void {
   if (!desktop) return () => {};
   const { teams } = desktop;
-  const stops = [teams.whenState(hear), teams.whenLink(arrive), useModel.subscribe(follow)];
+  const stops = [teams.whenState(hear), teams.whenLink(arrive), useModel.subscribe(follow), useModel.subscribe(takeWaiting)];
   teams.takeLink().then((link) => link && arrive(link), () => undefined);
   return () => stops.forEach((stop) => stop());
 }
@@ -84,8 +84,24 @@ export async function loadMembers() {
   }
 }
 
+/** Dialogs with typed text that is saved by their button only. A link can come from anyone, so it waits for them. */
+const TYPED_IN = ["newTask", "editTask", "prompt", "projectSettings", "themeEditor", "module", "shareWorkspace", "connectorQuestion"];
+let waiting: string | null = null;
+
+function takeWaiting() {
+  const { presentation } = model();
+  if (waiting === null || TYPED_IN.includes(presentation?.kind ?? "")) return;
+  const link = waiting;
+  waiting = null;
+  arrive(link);
+}
+
 /** An invite link was opened: its form comes up filled in, and nothing is sent. */
 function arrive(link: string) {
+  if (TYPED_IN.includes(model().presentation?.kind ?? "")) {
+    waiting = link;
+    return;
+  }
   if (model().workspaces?.pinned) {
     return model().present({ kind: "message", title: "Can't join from this window", message: "OpenBoard was started on one data file, so it can't add workspaces. Start it the usual way and open the invite link again." });
   }

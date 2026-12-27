@@ -295,7 +295,14 @@ export function LeaveServerDialog() {
   const some = pending + refused > 0;
   const choices = [
     { keep: true, label: "Keep a copy on this computer", hint: "It becomes a workspace of your own and no longer syncs." },
-    { keep: false, label: "Remove it from this computer", hint: workspace.kind === "hosted" ? "The server in this app keeps its own." : removed ? "The team keeps theirs." : "The server keeps its own. You can join again." },
+    {
+      keep: false,
+      label: "Remove it from this computer",
+      hint: `${workspace.kind === "hosted" ? "The server in this app keeps its own." : removed ? "The team keeps theirs." : "The server keeps its own. You can join again."} ${
+        // A workspace made later has a folder of its own, which goes as a whole. The first one lies in the app's.
+        /[\\/]Workspaces[\\/][^\\/]+[\\/]OpenBoard\.sqlite$/.test(workspace.path) ? "Its backups and connectors on this computer go too." : "Its backups and connectors stay in OpenBoard's data folder, and the connectors are turned off."
+      }`,
+    },
   ];
   return (
     <Modal title={removed ? `You're no longer in ${workspace.name}` : `Stop syncing ${workspace.name}?`}>

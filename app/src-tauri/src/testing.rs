@@ -37,6 +37,14 @@ pub fn one_instance() -> bool {
     instance().is_some() || !(on() || variable("OPENBOARD_STORE").is_some())
 }
 
+/// For tests that sign in: every one that reads this variable starts by waiting here.
+#[cfg(test)]
+pub fn secrets_in_files() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: no other thread reads or writes the environment yet, by the rule above.
+    ONCE.call_once(|| unsafe { std::env::set_var("OPENBOARD_SECRETS", "file") });
+}
+
 /// Call it first in the process, before there are other threads.
 pub fn prepare() {
     if folder().is_some() {

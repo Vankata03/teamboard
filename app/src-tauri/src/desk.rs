@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openboard_core::ProjectStore;
+use openboard_core::connector::Connectors;
 use openboard_core::connector::app::ConnectorHub;
 use openboard_sync::{Account, Error, Hub, NewPlace, Observer, Place, ServerAddress, Shell, TeamState};
 use serde::Serialize;
@@ -43,8 +44,16 @@ pub struct Desk {
     teller: OnceLock<Teller>,
     /// What was last heard of the open workspace's sync, to say again when only the list changed.
     state: Mutex<Option<TeamState>>,
-    /// The port of the server in this app, once there is one.
-    own_port: Mutex<Option<u16>>,
+    /// The server in this app, once there is one.
+    own: Mutex<Option<Own>>,
+}
+
+/// How to tell the server in this app from others.
+#[derive(Clone)]
+struct Own {
+    port: u16,
+    /// `sha256:<hex>` of its certificate. It stays the same when the port changes.
+    cert: Option<String>,
 }
 
 /// A start that opened no workspace, for the front end to show in place of the window.
@@ -98,7 +107,14 @@ impl Desk {
     pub fn new(default_store: PathBuf, pinned: Option<PathBuf>) -> (Arc<Self>, Arc<Hub>) {
         let pinned = pinned.map(|path| {
             let id = "pinned".to_string();
-            let workspace = Workspace { id: id.clone(), name: file_name(&path), kind: Kind::Local, path, team: None };
+            let workspace = Workspace {
+                id: id.clone(),
+                name: file_name(&path),
+                kind: Kind::Local,
+                path,
+                team: None,
+                removing: false,
+            };
             Mutex::new(Registry { workspaces: vec![workspace], current: Some(id) })
         });
         let desk = Arc::new(Self {
@@ -112,7 +128,7 @@ impl Desk {
             hub: OnceLock::new(),
             teller: OnceLock::new(),
             state: Mutex::default(),
-            own_port: Mutex::default(),
+            own: Mutex::default(),
         });
         let hub = Arc::new(Hub::new(desk.clone()));
         let _ = desk.hub.set(Arc::downgrade(&hub));
@@ -128,8 +144,12 @@ impl Desk {
         self.pinned.is_some()
     }
 
-    pub fn set_own_port(&self, port: Option<u16>) {
-        *lock(&self.own_port) = port;
+    pub fn set_own(&self, port: u16, cert: Option<String>) {
+        *lock(&self.own) = Some(Own { port, cert });
+    }
+
+    pub fn forget_own(&self) {
+        *lock(&self.own) = None;
     }
 
     fn hub(&self) -> Arc<Hub> {
@@ -172,7 +192,8 @@ impl Desk {
             registry => registry?,
         };
         let current = lock(&self.open).as_ref().map(|open| open.id.clone());
-        Ok(Workspaces { workspaces: registry.workspaces, current, pinned: self.is_pinned(), failure })
+        let workspaces = registry.workspaces.into_iter().filter(|each| !each.removing).collect();
+        Ok(Workspaces { workspaces, current, pinned: self.is_pinned(), failure })
     }
 
     // MARK: Opening
@@ -180,6 +201,7 @@ impl Desk {
     /// Opens the workspace used last, on start and on Try Again. What went wrong is kept in
     /// `failure`; a fresh machine has nothing to open, which is no failure.
     pub fn open_last(&self) {
+        self.finish_removing();
         let failure = match self.registry() {
             Err(message) => Some(Failure { workspace: None, path: Registry::file(&self.folder), message }),
             Ok(registry) => {
@@ -226,7 +248,8 @@ impl Desk {
 
     /// Opens a workspace on the list, and remembers it as the one used last.
     pub fn switch_to(&self, id: &str) -> Result<Workspace, String> {
-        let workspace = self.registry()?.get(id).cloned().ok_or_else(|| format!("No workspace {id}."))?;
+        let workspace = self.registry()?.get(id).filter(|each| !each.removing).cloned();
+        let workspace = workspace.ok_or_else(|| format!("No workspace {id}."))?;
         self.open(&workspace)?;
         self.change(|registry| {
             registry.current = Some(id.into());
@@ -272,10 +295,7 @@ impl Desk {
     /// between the two.
     fn agree(&self, workspace: &Workspace, server: Option<&str>) {
         let kind = match server {
-            Some(server) => {
-                let url = ServerAddress::from_binding(server).map(|address| address.url()).unwrap_or_default();
-                self.kind_on(&url)
-            }
+            Some(server) => self.kind_of(server),
             None => Kind::Local,
         };
         if kind == workspace.kind {
@@ -298,65 +318,96 @@ impl Desk {
 
     // MARK: The server in this app
 
-    /// `hosted` for the server in this app, `joined` for any other.
+    /// `hosted` for the server in this app, `joined` for any other, by its URL.
     fn kind_on(&self, server: &str) -> Kind {
-        let own = lock(&self.own_port).map(own_url);
+        let own = lock(&self.own).as_ref().map(|own| own_url(own.port));
         if own.as_deref() == Some(server) { Kind::Hosted } else { Kind::Joined }
     }
 
-    /// Whether a workspace here is on the server in this app: by the list, and by the open store, which
-    /// is ahead of a list that couldn't be written.
-    pub fn hosts_any(&self) -> bool {
-        let open = self.current().ok().and_then(|open| open.store.sync_binding().ok()?);
-        let hosted = |server: &str| {
-            ServerAddress::from_binding(server).is_ok_and(|address| self.kind_on(&address.url()) == Kind::Hosted)
-        };
-        open.is_some_and(|binding| hosted(&binding.server))
-            || self
-                .registry()
-                .is_ok_and(|registry| registry.workspaces.iter().any(|workspace| workspace.kind == Kind::Hosted))
+    /// The same for what a store is bound to. That may still be the port the server had before, when the app
+    /// ended while it moved: its certificate says that it's the same one.
+    fn kind_of(&self, binding: &str) -> Kind {
+        let Ok(address) = ServerAddress::from_binding(binding) else { return Kind::Joined };
+        let own = lock(&self.own).as_ref().and_then(|own| own.cert.clone());
+        let cert = address.cert().map(|cert| format!("sha256:{cert}"));
+        if address.host() == "127.0.0.1" && cert.is_some() && cert == own {
+            return Kind::Hosted;
+        }
+        self.kind_on(&address.url())
     }
 
-    /// The hosted workspaces' stores say at which port their server is. After it moved, they are bound to
-    /// the new one: unsent edits stay, and the first sync loads everything again.
-    pub fn follow_server(&self, address: &ServerAddress) -> Result<(), String> {
+    /// Whether a workspace here is bound to exactly this server, its certificate included. The stores say so,
+    /// and are ahead of the list when that couldn't be written.
+    pub fn uses(&self, server: &ServerAddress) -> bool {
+        let open = self.current().ok();
+        let binding = |workspace: &Workspace| {
+            let store = match open.as_ref().filter(|open| open.id == workspace.id) {
+                Some(open) => open.store.clone(),
+                None if workspace.path.is_file() => {
+                    ProjectStore::open(workspace.path.to_string_lossy().into_owned()).ok()?
+                }
+                None => return None,
+            };
+            store.sync_binding().ok()?
+        };
+        let workspaces = self.registry().map(|registry| registry.workspaces).unwrap_or_default();
+        workspaces.iter().any(|each| binding(each).is_some_and(|binding| binding.server == server.to_binding()))
+    }
+
+    /// The hosted workspaces' stores say at which port their server is. After it moved they follow, those of
+    /// them that `has` knows to be on it. One that can't leaves the others alone and is tried again at the
+    /// next start of the server.
+    pub fn follow_server(&self, address: &ServerAddress, has: impl Fn(&str) -> bool) -> Result<(), String> {
         let _turn = lock(&self.switching);
         let hosted: Vec<Workspace> =
             self.registry()?.workspaces.into_iter().filter(|workspace| workspace.kind == Kind::Hosted).collect();
         let open = lock(&self.open).clone();
+        let mut failed = None;
         for workspace in hosted.iter().filter(|workspace| workspace.path.is_file()) {
             let opened = open.as_ref().filter(|open| open.id == workspace.id);
-            let store = match opened {
-                Some(open) => open.store.clone(),
-                None => ProjectStore::open(workspace.path.to_string_lossy().into_owned())
-                    .map_err(|error| error.to_string())?,
-            };
-            let binding = store.sync_binding().map_err(|error| error.to_string())?;
-            let Some(binding) = binding.filter(|binding| binding.server != address.to_binding()) else { continue };
-            if opened.is_some() {
-                self.hub().closed();
-            }
-            let moved = store.sync_unbind().and_then(|()| {
-                store.sync_bind(openboard_core::sync::NewBinding {
-                    server: address.to_binding(),
-                    workspace: binding.workspace,
-                    user: binding.user,
-                    pushed: binding.pushed,
-                })
-            });
-            if let Some(open) = opened {
-                self.hub().opened(open.for_hub()).map_err(|error| error.to_string())?;
-            }
-            moved.map_err(|error| error.to_string())?;
-        }
-        self.change(|registry| {
-            for workspace in registry.workspaces.iter_mut().filter(|workspace| workspace.kind == Kind::Hosted) {
-                if let Some(team) = &mut workspace.team {
-                    team.server = address.url();
+            match self.follow(workspace, opened, address, &has) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.change(|registry| {
+                        if let Some(team) = registry.get_mut(&workspace.id).and_then(|entry| entry.team.as_mut()) {
+                            team.server = address.url();
+                        }
+                        Ok(())
+                    })?;
                 }
+                Err(error) => failed = Some(format!("{}: {error}", workspace.name)),
             }
-            Ok(())
-        })
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Whether the workspace is on the server at `address`, now that its store says so.
+    fn follow(
+        &self,
+        workspace: &Workspace,
+        opened: Option<&Open>,
+        address: &ServerAddress,
+        has: impl Fn(&str) -> bool,
+    ) -> Result<bool, String> {
+        let words = |error: openboard_core::CoreError| error.to_string();
+        let store = match opened {
+            Some(open) => open.store.clone(),
+            None => ProjectStore::open(workspace.path.to_string_lossy().into_owned()).map_err(words)?,
+        };
+        let Some(binding) = store.sync_binding().map_err(words)?.filter(|binding| has(&binding.workspace)) else {
+            return Ok(false);
+        };
+        if binding.server == address.to_binding() {
+            return Ok(true);
+        }
+        if opened.is_some() {
+            self.hub().closed();
+        }
+        let moved = store.sync_move(&address.to_binding()).map_err(words);
+        if let Some(open) = opened {
+            self.hub().opened(open.for_hub()).map_err(|error| error.to_string())?;
+        }
+        moved.map(|()| true)
     }
 
     // MARK: News
@@ -433,7 +484,8 @@ impl Observer for Desk {
 impl Shell for Desk {
     fn places(&self) -> openboard_sync::Result<Vec<Place>> {
         let registry = self.registry().map_err(internal)?;
-        Ok(registry.workspaces.into_iter().map(|each| Place { id: each.id, path: each.path }).collect())
+        let there = registry.workspaces.into_iter().filter(|each| !each.removing);
+        Ok(there.map(|each| Place { id: each.id, path: each.path }).collect())
     }
 
     fn new_place(&self) -> openboard_sync::Result<NewPlace> {
@@ -448,6 +500,7 @@ impl Shell for Desk {
 
     fn joined(&self, place: &Place, account: &Account) -> openboard_sync::Result<Value> {
         let mut workspace = Workspace {
+            removing: false,
             id: place.id.clone(),
             name: account.name.clone(),
             kind: Kind::Joined,
@@ -470,13 +523,16 @@ impl Shell for Desk {
         let _turn = lock(&self.switching);
         let open = lock(&self.open).clone().filter(|open| open.id == id);
         if keep {
-            self.change(|registry| {
+            let changed = self.change(|registry| {
                 if let Some(entry) = registry.get_mut(id) {
                     entry.unfollow();
                 }
                 Ok(())
-            })
-            .map_err(internal)?;
+            });
+            // The store has left already, so there is no way back: the list follows when it's opened next.
+            if let Err(error) = changed {
+                self.log(&format!("the list of workspaces: {error}"));
+            }
             // The user may have gone to another one meanwhile, which stays as it is.
             match open {
                 Some(open) => {
@@ -487,8 +543,18 @@ impl Shell for Desk {
             }
             return Ok(());
         }
-        let workspace = self.registry().map_err(internal)?.get(id).cloned();
-        let workspace = workspace.ok_or_else(|| internal(format!("No workspace {id}.")))?;
+        // Marked before the first file goes. When the app ends in between, the next start goes on, and
+        // doesn't take what is left for a workspace.
+        let (workspace, current) = self
+            .change(|registry| {
+                let current = registry.current.clone();
+                let entry = registry.get_mut(id).ok_or_else(|| format!("No workspace {id}."))?;
+                let workspace = entry.clone();
+                entry.removing = true;
+                registry.current = registry.current.take().filter(|current| current != id);
+                Ok((workspace, current))
+            })
+            .map_err(internal)?;
         let was_open = open.is_some();
         if let Some(open) = open {
             *lock(&self.open) = None;
@@ -496,6 +562,13 @@ impl Shell for Desk {
         }
         if let Err(error) = self.remove_files(&workspace) {
             // Still on the list, and open if it was.
+            let _ = self.change(|registry| {
+                if let Some(entry) = registry.get_mut(id) {
+                    entry.removing = false;
+                }
+                registry.current = current;
+                Ok(())
+            });
             if was_open {
                 let _ = self.show(&workspace);
             }
@@ -504,12 +577,7 @@ impl Shell for Desk {
                 workspace.name
             )));
         }
-        self.change(|registry| {
-            registry.workspaces.retain(|each| each.id != id);
-            registry.current = registry.current.take().filter(|current| current != id);
-            Ok(())
-        })
-        .map_err(internal)?;
+        self.unlist(id);
         if was_open {
             self.tell_local()
         } else {
@@ -525,7 +593,7 @@ impl Shell for Desk {
     fn hosted_address(&self) -> Option<String> {
         let id = lock(&self.open).as_ref()?.id.clone();
         let hosted = self.registry().ok()?.get(&id)?.kind == Kind::Hosted;
-        let port = (*lock(&self.own_port)).filter(|_| hosted)?;
+        let port = lock(&self.own).as_ref().filter(|_| hosted)?.port;
         addresses_of(port).into_iter().next()
     }
 }
@@ -536,8 +604,50 @@ pub fn addresses_of(port: u16) -> Vec<String> {
 }
 
 impl Desk {
+    /// Goes on with what the user had removed when the app ended. What another program still holds waits for
+    /// the next start.
+    fn finish_removing(&self) {
+        let _turn = lock(&self.switching);
+        let workspaces = self.registry().map(|registry| registry.workspaces).unwrap_or_default();
+        for workspace in workspaces.iter().filter(|workspace| workspace.removing) {
+            // Only a synced copy is ever removed, and it stays bound to the last. One that isn't was made
+            // there meanwhile, by the `openboard` command for one: it isn't what the user gave up.
+            let bound = |store: Arc<ProjectStore>| store.sync_binding().is_ok_and(|binding| binding.is_some());
+            let path = workspace.path.to_string_lossy().into_owned();
+            if workspace.path.is_file() && !ProjectStore::open(path).is_ok_and(bound) {
+                let kept = self.change(|registry| {
+                    if let Some(entry) = registry.get_mut(&workspace.id) {
+                        entry.removing = false;
+                        entry.unfollow();
+                    }
+                    Ok(())
+                });
+                if let Err(error) = kept {
+                    self.log(&format!("the list of workspaces: {error}"));
+                }
+                continue;
+            }
+            match self.remove_files(workspace) {
+                Ok(()) => self.unlist(&workspace.id),
+                Err(error) => self.log(&format!("a removed workspace's files are still there: {error}")),
+            }
+        }
+    }
+
+    /// Takes a workspace whose files are gone off the list. Until that can be written it stays marked there.
+    fn unlist(&self, id: &str) {
+        let changed = self.change(|registry| {
+            registry.workspaces.retain(|each| each.id != id);
+            Ok(())
+        });
+        if let Err(error) = changed {
+            self.log(&format!("the list of workspaces: {error}"));
+        }
+    }
+
     /// Deletes the workspace's store, and the folder with its backups and connectors when it has one of its
-    /// own. On the default store, what lies beside it stays: that folder is the app's.
+    /// own. On the default store, what lies beside it stays, because that folder is the app's. Its connectors
+    /// are turned off there: the next workspace on the default store would run them on its own data.
     fn remove_files(&self, workspace: &Workspace) -> std::io::Result<()> {
         let start = Instant::now();
         // The store first: while another program has it, nothing goes.
@@ -559,6 +669,14 @@ impl Desk {
             && let Some(folder) = workspace.path.parent()
         {
             let _ = std::fs::remove_dir_all(folder);
+        } else {
+            let connectors = Connectors::at(Connectors::folder_beside(&workspace.path));
+            for connector in connectors.list().unwrap_or_default().iter().filter(|each| each.saved.enabled) {
+                let id = &connector.manifest.id;
+                if let Err(error) = connectors.set_enabled(id, false, None) {
+                    self.log(&format!("the connector {id} can't be turned off: {error}"));
+                }
+            }
         }
         Ok(())
     }
@@ -566,6 +684,8 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
+    use openboard_core::sync::NewBinding;
+
     use super::*;
 
     fn desk(name: &str) -> (Arc<Desk>, Arc<Hub>) {
@@ -677,7 +797,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(desk.switch_to(&made.id).unwrap().kind, Kind::Joined);
-        desk.set_own_port(Some(9));
+        desk.set_own(9, None);
         assert_eq!(desk.switch_to(&made.id).unwrap().kind, Kind::Hosted);
         store.sync_unbind().unwrap();
         assert_eq!(desk.switch_to(&made.id).unwrap().kind, Kind::Local);
@@ -703,5 +823,53 @@ mod tests {
         assert!(!folder.exists());
         assert!(desk.current().is_err());
         assert_eq!(desk.registry().unwrap().workspaces.len(), 1);
+    }
+
+    #[test]
+    fn a_removal_that_was_cut_short_goes_on_with_the_next_start() {
+        let (desk, hub) = desk("cut-removal");
+        let first = desk.create_local("First").unwrap();
+        let second = desk.create_local("Second").unwrap();
+        let server = "https://127.0.0.1:9".to_string();
+        let binding = NewBinding { server, workspace: "w".into(), user: "u".into(), pushed: 0 };
+        desk.current().unwrap().store.sync_bind(binding).unwrap();
+        // Of a third one the store had gone, and another program has made a new one there.
+        let third = desk.create_local("Third").unwrap();
+        hub.closed();
+        let mut registry = desk.registry().unwrap();
+        registry.get_mut(&second.id).unwrap().removing = true;
+        registry.get_mut(&third.id).unwrap().removing = true;
+        registry.save(&desk.folder).unwrap();
+        *lock(&desk.open) = None;
+
+        let (again, _hub) = Desk::new(desk.default_store.clone(), None);
+        assert_eq!(again.list().unwrap().workspaces.len(), 1);
+        assert!(again.switch_to(&second.id).is_err() && again.places().unwrap().len() == 1);
+        again.open_last();
+        assert!(!second.path.parent().unwrap().exists());
+        assert_eq!(again.registry().unwrap().workspaces, [first, third]);
+    }
+
+    #[test]
+    fn a_new_workspace_on_the_default_store_does_not_run_the_connectors_of_the_removed_one() {
+        let (desk, hub) = desk("connectors");
+        let first = desk.create_local("First").unwrap();
+        assert_eq!(first.path, desk.default_store);
+        let source = desk.folder.join("a connector");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("keeper"), "").unwrap();
+        let manifest = json!({ "id": "keeper", "name": "Keeper", "version": "1.0.0", "mode": "manual",
+                               "run": { "macos": "keeper", "linux": "keeper", "windows": "keeper" },
+                               "permissions": ["read"], "contract": 1 });
+        std::fs::write(source.join("connector.json"), manifest.to_string()).unwrap();
+        let connectors = Connectors::at(Connectors::folder_beside(&first.path));
+        connectors.add(&source).unwrap();
+        connectors.set_enabled("keeper", true, None).unwrap();
+        hub.closed();
+        desk.left(&first.id, false).unwrap();
+        let next = desk.create_local("Next").unwrap();
+        assert_eq!(next.path, desk.default_store);
+        let left = connectors.list().unwrap();
+        assert_eq!((left.len(), left[0].saved.enabled), (1, false), "it stays, turned off");
     }
 }
